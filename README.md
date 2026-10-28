@@ -30,6 +30,10 @@ one file to edit, one metric and a fixed budget, and let it experiment overnight
 | Noise | one run | every evaluation averages **multiple seeds** |
 | Memory | `results.tsv` | append-only **ledger** of every experiment, failures included |
 | Duplicate work | — | **claims** on research areas, messages, handoffs |
+| Organisation | — | **roles** (lead, researcher, reviewer, analyst, or your own) with enforced permissions |
+| Parallelism inside an agent | — | registered **sub-agents** with their own workspace and budget |
+| Quality gate | — | optional independent **reviewer** approval before acceptance |
+| Runtimes | one | **any** CLI agent: Claude Code, Codex, Gemini, … mixed in one swarm |
 | Compute | — | shared hourly **budget** with a reserve for the lead |
 | Domain | LLM training | anything you can score: plug in `evaluate.py` |
 
@@ -40,16 +44,20 @@ Every rule here exists because its absence broke something.
 
 ```mermaid
 flowchart LR
-    subgraph agents[" "]
-        A["alice<br/>work/alice/"]
-        B["bob<br/>work/bob/"]
-        C["lead 🔑<br/>work/lead/"]
+    subgraph researchers[" "]
+        A["alice · researcher<br/>work/alice/"]
+        A1["alice/scout1 · sub-agent<br/>work/alice--scout1/"]
+        B["bob · researcher<br/>work/bob/"]
     end
-    A & B & C -- "claim · prereg · eval · post" --> L[("ledger.jsonl<br/>(append-only)")]
+    R["rita · reviewer"]
+    C["lead 🔑<br/>holds the lease"]
+    A1 -- "handoff" --> A
     A & B -- "handoff" --> C
-    C -- "accept (runs holdout) · rollback" --> V["versions/v0, v1, v2 …<br/>(immutable)"]
-    V -- "join · rebase" --> A & B & C
-    L --> S["CHECKPOINT.md<br/>(generated)"]
+    R -- "approve / changes" --> C
+    A & A1 & B & R & C -- "claim · prereg · eval · review · post" --> L[("ledger.jsonl<br/>append-only")]
+    C -- "accept (gate + holdout) · rollback" --> V["versions/v0, v1, …<br/>immutable"]
+    V -- "join · rebase" --> A & B
+    L --> S["CHECKPOINT.md<br/>generated"]
 ```
 
 1. Each agent gets a **private workspace** copied from the accepted version.
@@ -58,9 +66,10 @@ flowchart LR
 3. `arpp eval` snapshots the workspace (read-only, content-hashed) and scores it against the
    accepted version on the dev fixtures, across all seeds. The verdict is computed, not judged:
    `promising` · `mixed` · `no-effect` · `worse` · `invalid`.
-4. Promising work is **handed off** to the single **lease holder**, who reviews the diff and
-   runs `arpp accept`. Acceptance re-scores on **holdout fixtures** nobody iterated on, and
-   only then creates the next version. Rollback is always one command away.
+4. Promising work is **handed off** to the single **lease holder**, optionally after an
+   independent **reviewer** approves it. `arpp accept` re-scores on **holdout fixtures**
+   nobody iterated on, and only then creates the next version. Rollback is always one
+   command away.
 5. Every event (claims, plans, results, rejections, messages) goes into one locked,
    append-only ledger. State is rebuilt by replaying it, and `CHECKPOINT.md` is generated from it,
    so no agent has to maintain a growing prose log.
@@ -83,49 +92,114 @@ you start any agents.
 
 ## Running the agents
 
-Open one terminal per agent and start your coding agent of choice with a name:
+Agents are just CLI processes that can run shell commands, so **any runtime works**, and
+you can mix them in one swarm. Describe the swarm once in `research.toml`:
+
+```toml
+[[agents]]
+name = "lead"
+role = "lead"
+runtime = "claude"
+
+[[agents]]
+name = "bob"
+role = "researcher"
+runtime = "codex"
+
+[runtimes]                       # how to start each runtime; add your own
+claude = "claude {prompt_q}"
+codex  = "codex {prompt_q}"
+gemini = "gemini -i {prompt_q}"
+```
+
+Then start everyone in one go, or start them by hand:
 
 ```bash
-ARPP_AGENT=lead  claude     # the lead: holds the lease, reviews and accepts, also researches
-ARPP_AGENT=alice claude
-ARPP_AGENT=bob   codex
+python3 arpp.py launch            # one tmux window per agent:  tmux attach -t arpp
+python3 arpp.py launch --print    # just print the commands (no tmux needed)
+python3 arpp.py prompt bob        # the onboarding prompt for bob, to paste into any tool
 ```
 
-Then give each one the same prompt:
+Each agent is told its name, its role and what it may do, then reads `program.md` and
+`roles/<role>.md`. Check that each runtime template matches your installed CLI version.
+Permission flags (auto-approve and so on) are deliberately left out; add them
+yourself if you want unattended runs.
 
-```
-You are agent <name> in a multi-agent research org. Read program.md and research.toml,
-then run the loop. Keep going until I stop you.
-```
-
-`program.md` is the agent's operating manual. Like in autoresearch, it is the file **you**
-iterate on to improve your research org. Agents can run unattended, so use your agent's
-permission settings deliberately.
+`program.md` is the shared operating manual and `roles/*.md` are the job descriptions.
+Like in autoresearch, these are the files **you** iterate on to improve your research org.
 
 Check on the swarm anytime:
 
 ```bash
 python3 arpp.py status      # also rewrites CHECKPOINT.md
 python3 arpp.py log         # every experiment and its verdict
+python3 arpp.py roles       # who holds which role, seats, permissions
 ```
+
+## Roles
+
+Roles are defined in `research.toml` and **enforced on every command**. An agent without
+the right capability is refused, whatever its prompt says.
+
+| Role | Capabilities | Job |
+|---|---|---|
+| `lead` (1 seat, assigned) | everything, including `accept` | holds the lease, integrates handoffs, keeps the swarm on track |
+| `researcher` | claim, prereg, eval, handoff, spawn | finds failures and fixes them |
+| `reviewer` | review | independent critic of other agents' experiments |
+| `analyst` | claim | diagnoses failures and publishes evidence; no code changes |
+
+You can add, remove or rename roles. Each one has a seat `count`, a `self_join` flag, an
+optional per-agent `evals_per_hour` and a `prompt` file. The roster pins named agents to
+roles, so an agent cannot promote itself. The lead can `assign` roles and `handover`
+the lead role together with the lease.
+
+## Sub-agents
+
+Agents can parallelise at two levels:
+
+1. **Invisible helpers.** Your runtime's native subagents can do read-only work: diagnosis,
+   searching the ledger, critiquing a plan, reviewing a diff. They need no registration, and
+   their parent stays accountable.
+2. **Registered sub-agents.** When a helper needs to change code and evaluate it, its parent
+   registers it:
+
+   ```bash
+   python3 arpp.py --as alice spawn scout1 --task "try or-opt on clustered fixtures" --evals 5 [--launch]
+   ```
+
+   `alice/scout1` gets its own workspace and identity. Its permissions are a subset of
+   alice's, and its evals count against alice's budget. Sub-agents hand off **only to
+   their parent**, who reviews the work and forwards it to the lead. The lead cannot accept
+   sub-agent work that the parent hasn't forwarded. `spawn` prints an onboarding prompt
+   for a native subagent; `--launch` starts a new process with the parent's runtime instead.
+
+## Reviewer gate
+
+Set `[review] required = true` to make `arpp accept` require approvals from reviewers who
+are neither the author's family nor the lease holder. With the gate off, reviews are still
+recorded and shown, and a `changes` verdict still blocks acceptance until a later revision
+is approved. `--override "<reason>"` bypasses the gate, and the reason is recorded for everyone.
 
 ## Commands
 
-| Command | Who | What it does |
+| Command | Needs | What it does |
 |---|---|---|
-| `init` | lead | snapshot `target/` as `v0`, score baseline, take the lease |
-| `join [--reset]` | anyone | create (or reset) your workspace `work/<you>/` from the accepted version |
-| `rebase` | anyone | re-apply your workspace changes onto a newer accepted version |
-| `status` · `log` · `show <exp>` · `diff <exp>` | anyone | read the shared state |
-| `claim <area> [note]` · `unclaim <area>` | anyone | reserve or release a research area |
-| `prereg <exp> --area --hypothesis --criteria [...]` | anyone | write the plan **before** results |
-| `eval <exp>` | author | snapshot and score your workspace vs the accepted version |
-| `handoff <exp> --to <lead> "<note>"` | author | ask the lead to review a promising result |
-| `reject <exp> "<reason>"` | author / lead | close a failed experiment, keeping the lesson |
-| `post "<text>" [--to agent]` · `inbox` | anyone | short messages; inbox also shows decisions |
-| `lease [take\|renew\|give <agent>\|release]` | lead | the single-writer token |
-| `accept <exp>` | lead | holdout check, then adopt as the next version |
-| `rollback "<reason>" [--version vN]` | lead | return to an earlier version |
+| `init` | lead role | snapshot `target/` as `v0`, score baseline, take the lease |
+| `join [--role R] [--reset]` | — | register and create (or reset) your workspace from the accepted version |
+| `rebase` | — | re-apply your workspace changes onto a newer accepted version |
+| `status` · `log` · `roles` · `show <exp>` · `diff <exp>` | — | read the shared state |
+| `post "<text>" [--to agent]` · `inbox` | — | short messages; inbox also shows handoffs, reviews, decisions |
+| `claim <area> [note]` · `unclaim <area>` | claim | reserve or release a research area |
+| `prereg <exp> --area --hypothesis --criteria [...]` | prereg | write the plan **before** results |
+| `eval <exp>` | eval | snapshot and score your workspace vs the accepted version |
+| `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
+| `review <exp> approve\|changes "<note>"` | review | independent verdict on someone else's experiment |
+| `spawn <name> [--task] [--evals N] [--launch]` · `retire <agent>` | spawn | manage your sub-agents |
+| `reject <exp> "<reason>"` | author / parent / lead | close a failed experiment, keeping the lesson |
+| `accept <exp> [--override "<why>"]` | lease | review gate + holdout check, then adopt as the next version |
+| `rollback "<reason>" [--version vN]` | lease | return to an earlier version |
+| `lease [take\|renew\|give\|release]` · `assign <agent> <role>` · `handover <agent>` | lease | lead management |
+| `prompt <name>` · `launch [--only ...] [--print]` | — | onboard agents in any runtime |
 
 Identify yourself with `ARPP_AGENT=<name>` or `--as <name>`.
 
@@ -161,13 +235,19 @@ print(json.dumps({"scores": {"val": float(m.group(1))}, "errors": []} if m
 ```
 
 **3. Edit `research.toml`.** It holds the goal statement, metric direction, dev/holdout
-fixtures, seeds, budget and rotation rules, with comments explaining each field. Then adjust
-`program.md` to describe your domain, for example what counts as a "real failure" there.
+fixtures, seeds, budget, rotation rules, review gate, roles, roster and runtimes, with
+comments explaining each field. Then adjust `program.md` and `roles/*.md` to describe your
+domain, for example what counts as a "real failure" there.
 
 ## Design choices
 
 - **One writer for irreversible things.** Many agents can explore, but only the lease holder
   can change the accepted version. This single rule removes most multi-agent conflicts.
+- **Roles are permissions, not suggestions.** A prompt can be ignored, but a refused command
+  can't. Separating the people who propose changes from the people who judge them is the
+  cheapest quality gain a swarm can get.
+- **Hierarchy without chaos.** Sub-agents add parallelism but report through one accountable
+  parent, so the lead sees a handful of vetted handoffs instead of dozens of raw ones.
 - **Plans before results.** Pre-registration is what stops a swarm from p-hacking itself.
   Each plan allows only a few revisions. After that you need a new hypothesis, because
   endless tweaking under one plan is just a parameter sweep.
@@ -179,7 +259,7 @@ fixtures, seeds, budget and rotation rules, with comments explaining each field.
   alongside the mean, and the holdout set is only scored at acceptance.
 - **Rotate when stuck.** `status` warns an agent after repeated failures in one area, or a long
   stretch without an accepted change there.
-- **Small and hackable.** One ~800-line stdlib script, plain JSON on disk, `fcntl` file locks.
+- **Small and hackable.** One ~1200-line stdlib script, plain JSON on disk, `fcntl` file locks.
   Read it in one sitting and change whatever doesn't fit.
 
 ## Project structure
@@ -187,6 +267,7 @@ fixtures, seeds, budget and rotation rules, with comments explaining each field.
 ```
 arpp.py          coordinator CLI: ledger, lease, claims, snapshots, evaluation, checkpoint
 program.md       instructions every agent follows          ← you iterate on this
+roles/           per-role job descriptions                  ← and on these
 research.toml    goal, metric, fixtures, budget, rules      ← you configure this
 evaluate.py      scores a candidate (example: TSP)          ← replace for your domain
 target/          the code agents improve (example: solve.py)← replace for your domain
@@ -194,7 +275,7 @@ tests/           end-to-end workflow test
 
 # created at runtime (git-ignored)
 .arpp/           ledger.jsonl, immutable versions/ and candidates/, cached results/
-work/<agent>/    each agent's private workspace
+work/<agent>/    each agent's private workspace (sub-agents: work/<parent>--<name>/)
 CHECKPOINT.md    generated summary of the current state
 ```
 

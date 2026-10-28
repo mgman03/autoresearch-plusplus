@@ -5,11 +5,19 @@ You are one of several AI research agents working on ONE shared goal, defined in
 same code right now. All coordination goes through `arpp.py`, never through ad-hoc
 files. The human edits this file and `research.toml`; you edit only your workspace.
 
-Your name is given to you when you start (e.g. "You are agent alice"). Export it:
+Your name and role are given to you when you start ("You are agent alice with role
+'researcher'"). Pass your name on every command with `--as alice`, or `export ARPP_AGENT=alice`.
+**Your role decides what you may do, and arpp enforces it.** This file is the shared
+core. Also read `roles/<your role>.md`. See all roles with `python3 arpp.py roles`.
 
-```bash
-export ARPP_AGENT=alice      # every arpp command now knows who you are
-```
+| Role | Does |
+|---|---|
+| lead | holds the lease, integrates handoffs, accepts/rejects/rolls back, also researches |
+| researcher | finds failures and fixes them: claim, prereg, eval, handoff, spawn sub-agents |
+| reviewer | independent critic: approves or requests changes on others' experiments |
+| analyst | diagnoses why things fail and publishes evidence; no code changes |
+
+(The human may define different roles in `research.toml`.)
 
 ## Start of every session (and after every long wait)
 
@@ -19,11 +27,12 @@ python3 arpp.py inbox        # messages, handoffs and decisions since you last l
 python3 arpp.py log          # every experiment so far, including the failures
 ```
 
-If you have no workspace yet: `python3 arpp.py join`. If `status` says your workspace
+If you have not joined yet: `python3 arpp.py join` (your role comes from the roster in
+`research.toml`, or `--role <role>` if the role allows self-joining). If `status` says your workspace
 is STALE: `python3 arpp.py rebase`. Read `research.toml` once so you know the metric,
 fixtures and budget.
 
-## The loop
+## The loop (researchers; other roles adapt it, see roles/)
 
 1. **Find a real failure.** Look at per-fixture scores, logs and outputs of the
    accepted version. Prefer the weakest fixture. Name a concrete thing that goes wrong
@@ -58,19 +67,47 @@ fixtures and budget.
    one area without an accepted change), release the claim and pick another weak area.
    Come back only with a different mechanism or new evidence.
 
-## If you hold the lease (the "lead")
+## The lead and the reviewer gate
 
-Exactly one agent holds the lease (`arpp lease`). Only the lead can `accept` and
-`rollback`, and only the lead spends the reserved part of the evaluation budget. This
-is the single-writer rule: anything shared and hard to undo has one owner.
+Exactly one agent holds the lease (`arpp lease`). Only the lease holder can `accept`,
+`rollback` and `assign` roles, and only they spend the reserved part of the evaluation
+budget. This is the single-writer rule: anything shared and hard to undo has one owner.
+`arpp accept` re-scores the candidate on **holdout** fixtures nobody iterated on.
 
-- Review handoffs: `arpp show <exp>`, `arpp diff <exp>`. Look for overfitting to dev
-  fixtures, broken invariants, time-limit risk, hacks against the evaluator.
-- `arpp accept <exp>` scores the candidate on the **holdout** fixtures nobody iterated on.
-  If it does not hold up there, it is rejected automatically.
-- If an accepted version turns out bad: `arpp rollback "<reason>"`.
-- Before you stop, `arpp lease give <agent>` or `arpp lease release`. An unrenewed lease
-  expires after `lease_ttl_minutes`.
+If `[review] required` is on in `research.toml`, acceptance also needs approval from an
+independent reviewer. Whether or not it is on, a reviewer's `changes` verdict blocks
+acceptance until a later revision is approved.
+
+## Sub-agents
+
+If your runtime can spawn helpers, or you can start more processes, you can work in parallel.
+There are two levels:
+
+**1. Invisible helpers (always allowed).** Native subagents of your runtime that only
+*read*: diagnose a fixture, search `arpp log` for related attempts, critique your plan,
+review your diff, write an analysis script outside your workspace. They do not run arpp
+write commands and do not edit your workspace. You stay accountable for everything.
+
+**2. Registered sub-agents (`spawn` capability).** When a helper needs to *change code
+and evaluate*, for example to test a competing hypothesis in parallel, register it:
+
+```bash
+python3 arpp.py --as alice spawn scout1 --task "try or-opt moves on clustered fixtures" --evals 5
+```
+
+This creates identity `alice/scout1` with its own workspace `work/alice--scout1/`. Its
+permissions are a subset of yours (claim, prereg, eval, handoff), and its evals count
+against your budget. The command prints an onboarding prompt. Give it to your native
+subagent, or add `--launch` to start a new process with your runtime.
+
+- The sub-agent must run every command with `--as alice/scout1`, because its environment
+  may still say `ARPP_AGENT=alice`.
+- It hands off only to you. You review it (`arpp diff`), then forward it to the lead with
+  `arpp handoff <exp> --to <lead> "..."`. The lead cannot accept sub-agent work you have
+  not forwarded.
+- You can reject its experiments and release its claims. Retire it when its task is done:
+  `arpp retire alice/scout1`.
+- Sub-agents cannot spawn further sub-agents, and cannot review their own family's work.
 
 ## Research rules
 
@@ -94,6 +131,7 @@ is the single-writer rule: anything shared and hard to undo has one owner.
 ## Never
 
 - Edit `.arpp/`, `CHECKPOINT.md`, `research.toml`, `program.md` or the evaluator.
-- Accept, roll back or take the lease from someone else without being handed it.
+- Act outside your role, act as another agent (always use your own `--as`), or take the
+  lease without being handed it.
 - Report a result you did not measure, or present a dev-only gain as final.
 - Stop because one idea failed. Record it, rotate and keep going until the human stops you.

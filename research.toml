@@ -45,3 +45,84 @@ rotate_after_failures = 3
 rotate_after_minutes = 60
 # The lease (sole right to accept/rollback) expires if not renewed or used.
 lease_ttl_minutes = 120
+# Role for agents that join without --role and are not in the roster.
+default_role = "researcher"
+# Live sub-agents per agent (see `arpp spawn`).
+max_subagents = 3
+
+[review]
+# Off: reviews are optional (an explicit "changes" review still blocks acceptance).
+# On: `arpp accept` needs this many approvals from reviewers who are neither the
+# author's family nor the lease holder.
+required = false
+min_approvals = 1
+
+# ---------------------------------------------------------------- roles
+# Every command checks the caller's role. Capabilities:
+#   claim prereg eval handoff review spawn accept
+# Reading, messaging and managing your own workspace are open to everyone.
+#   count      max agents in the role (0 = unlimited; sub-agents don't take seats)
+#   self_join  may an agent pick this role itself with `arpp join --role`?
+#   evals_per_hour  optional per-agent cap, shared with that agent's sub-agents
+#   prompt     role-specific instructions, read in addition to program.md
+# Add, remove or rename roles freely; one role must have "accept".
+
+[roles.lead]
+count = 1
+can = ["claim", "prereg", "eval", "handoff", "review", "spawn", "accept"]
+self_join = false
+prompt = "roles/lead.md"
+
+[roles.researcher]
+count = 0
+can = ["claim", "prereg", "eval", "handoff", "spawn"]
+self_join = true
+prompt = "roles/researcher.md"
+
+[roles.reviewer]
+count = 0
+can = ["review"]
+self_join = true
+prompt = "roles/reviewer.md"
+
+[roles.analyst]
+count = 0
+can = ["claim"]
+self_join = true
+prompt = "roles/analyst.md"
+
+# ---------------------------------------------------------------- roster
+# Optional. Pins each agent's role (agents cannot pick a different one) and tells
+# `arpp launch` how to start it. Runtime names refer to [runtimes] below.
+
+[[agents]]
+name = "lead"
+role = "lead"
+runtime = "claude"
+
+[[agents]]
+name = "alice"
+role = "researcher"
+runtime = "claude"
+
+[[agents]]
+name = "bob"
+role = "researcher"
+runtime = "codex"
+
+[[agents]]
+name = "rita"
+role = "reviewer"
+runtime = "claude"
+
+# ---------------------------------------------------------------- runtimes
+# How `arpp launch` starts an interactive agent. Placeholders:
+#   {prompt} raw onboarding prompt, {prompt_q} shell-quoted, {name}, {root}
+# ARPP_AGENT is exported automatically. Any CLI agent that can run shell commands
+# works; add yours here. Permission flags are deliberately left to you.
+
+[runtimes]
+claude = "claude {prompt_q}"
+codex = "codex {prompt_q}"
+gemini = "gemini -i {prompt_q}"
+manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool

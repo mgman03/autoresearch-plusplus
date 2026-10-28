@@ -93,6 +93,77 @@ class Workflow(unittest.TestCase):
         self.arpp("lead", "rollback", "test")
         self.assertIn("accepted: v0", self.arpp("lead", "log"))
 
+    def prereg(self, agent, exp, area):
+        self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", "h", "--criteria", "c")
+
+    def test_roles_are_enforced(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("rita", "join")
+        # Roster pins roles; lead cannot be self-selected; unlisted agents get the default role.
+        self.assertIn("roster", self.arpp("alice", "join", "--role", "reviewer", "--reset", ok=False) +
+                      self.arpp("bob", "join", "--role", "reviewer", ok=False))
+        self.assertIn("cannot be self-selected", self.arpp("eve", "join", "--role", "lead", ok=False))
+        self.arpp("eve", "join", "--role", "analyst")
+        self.assertIn("may not", self.arpp("eve", "prereg", "eve-x", "--area", "a", "--hypothesis", "h",
+                                           "--criteria", "c", ok=False))
+        self.assertIn("may not", self.arpp("rita", "claim", "x", ok=False))
+        self.assertIn("may not", self.arpp("alice", "review", "nothing", "approve", "ok", ok=False) +
+                      self.arpp("eve", "review", "nothing", "approve", "ok", ok=False))
+        self.assertIn("lease", self.arpp("alice", "rollback", "no", ok=False))
+        # The lead can reassign roles and hand over the lease.
+        self.arpp("lead", "assign", "eve", "researcher")
+        self.prereg("eve", "eve-x", "a")
+        self.arpp("lead", "handover", "alice")
+        roles = self.arpp("lead", "roles")
+        self.assertIn("members: alice", roles.split("researcher")[0])  # alice now in the lead row
+        self.assertIn("lease holder: alice", self.arpp("lead", "lease"))
+
+    def test_subagents_and_review_gate(self):
+        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("required = false", "required = true"))
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("rita", "join")
+        out = self.arpp("alice", "spawn", "scout1", "--task", "try 2-opt", "--evals", "1")
+        self.assertIn("--as alice/scout1", out)
+        self.assertTrue((self.dir / "work/alice--scout1").is_dir())
+
+        # Sub-agent permissions are a subset of the parent's; no nested spawning.
+        self.assertIn("cannot spawn", self.arpp("alice/scout1", "spawn", "x", ok=False))
+        self.prereg("alice/scout1", "scout-2opt", "local-search")
+        with open(self.dir / "work/alice--scout1/solve.py", "a") as f:
+            f.write(TWO_OPT)
+        self.assertIn("handoff scout-2opt --to alice", self.arpp("alice/scout1", "eval", "scout-2opt"))
+        # Its own eval cap (1/hour) is enforced.
+        self.prereg("alice/scout1", "scout-2", "other")
+        self.assertIn("used its 1 evals", self.arpp("alice/scout1", "eval", "scout-2", ok=False))
+
+        # Sub-agents hand off only to their parent; the lead needs the parent's forward.
+        self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "lead", "x", ok=False)
+        self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "alice", "works")
+        self.assertIn("parent alice must review", self.arpp("lead", "accept", "scout-2opt", ok=False))
+        self.arpp("alice", "handoff", "scout-2opt", "--to", "lead", "reviewed, forwarding")
+
+        # Review gate: family cannot review; changes block; approval unblocks.
+        self.assertIn("review required", self.arpp("lead", "accept", "scout-2opt", ok=False))
+        self.assertIn("may not", self.arpp("alice", "review", "scout-2opt", "approve", "mine", ok=False))
+        self.arpp("rita", "review", "scout-2opt", "changes", "explain the time margin")
+        self.assertIn("changes requested", self.arpp("lead", "accept", "scout-2opt", ok=False))
+        self.assertIn("REVIEW", self.arpp("alice/scout1", "inbox"))
+        self.arpp("rita", "review", "scout-2opt", "approve", "margin is fine")
+        self.assertIn("ACCEPTED scout-2opt as v1", self.arpp("lead", "accept", "scout-2opt"))
+
+        # Parent retires the sub-agent; it can no longer act.
+        self.arpp("alice", "retire", "alice/scout1")
+        self.assertIn("retired", self.arpp("alice/scout1", "claim", "x", ok=False))
+
+    def test_launch_is_runtime_agnostic(self):
+        self.arpp("lead", "init")
+        out = self.arpp("lead", "launch", "--print")
+        self.assertIn("ARPP_AGENT=bob codex", out)
+        self.assertIn("ARPP_AGENT=rita claude", out)
+        self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
+
 
 if __name__ == "__main__":
     unittest.main()

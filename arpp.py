@@ -5,6 +5,10 @@ Everything shared lives in .arpp/. The ledger (.arpp/ledger.jsonl) is append-onl
 and is the single source of truth; state is rebuilt by replaying it. Versions and
 candidates are immutable snapshots. CHECKPOINT.md is generated, never hand-edited.
 
+Agents have roles (research.toml [roles]) whose permissions every command enforces.
+Agents may spawn sub-agents ("alice/scout1") with their own workspace and budget;
+their work reaches the lead only through the parent.
+
 Run `python3 arpp.py -h` for commands. Identify yourself with ARPP_AGENT=<name>
 or --as <name>.
 """
@@ -36,13 +40,40 @@ WORK = ROOT / "work"
 CHECKPOINT = ROOT / "CHECKPOINT.md"
 IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
 
+# Capabilities a role can grant. Reading (status, log, show, diff, inbox), messaging
+# (post), and managing your own workspace (join, rebase) are open to every agent.
+CAPS = {
+    "claim": "claim and release research areas",
+    "prereg": "pre-register experiments (and reject your own)",
+    "eval": "evaluate your workspace against the accepted version",
+    "handoff": "hand promising experiments to the lead (or your parent)",
+    "review": "approve or request changes on experiments you did not write",
+    "spawn": "create and retire your own sub-agents",
+    "accept": "hold the lease: accept, reject, rollback, assign roles",
+}
+SUB_CAPS = {"claim", "prereg", "eval", "handoff"}  # the most a sub-agent can inherit
+
+DEFAULT_ROLES = {
+    "lead": {"count": 1, "can": sorted(CAPS), "self_join": False},
+    "researcher": {"count": 0, "can": ["claim", "prereg", "eval", "handoff", "spawn"], "self_join": True},
+    "reviewer": {"count": 0, "can": ["review"], "self_join": True},
+    "analyst": {"count": 0, "can": [], "self_join": True},
+}
+DEFAULT_RUNTIMES = {
+    "claude": "claude {prompt_q}",
+    "codex": "codex {prompt_q}",
+    "gemini": "gemini -i {prompt_q}",
+    "manual": "echo {prompt_q}",
+}
 DEFAULTS = {
     "goal": {"statement": "", "target": "target", "evaluate": "python3 evaluate.py", "timeout_s": 900},
     "metric": {"name": "score", "direction": "maximize", "min_improvement": 0.005,
                "max_fixture_regression": 0.02, "holdout_tolerance": 0.0},
     "fixtures": {"dev": [], "holdout": [], "seeds": [0]},
     "budget": {"evals_per_hour": 60, "reserve": 10, "evals_per_experiment": 3},
-    "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120},
+    "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
+                 "default_role": "researcher", "max_subagents": 3},
+    "review": {"required": False, "min_approvals": 1},
 }
 
 
@@ -61,6 +92,22 @@ def load_config():
         raise Fail("metric.direction must be 'minimize' or 'maximize'")
     if not cfg["fixtures"]["dev"]:
         raise Fail("fixtures.dev must list at least one fixture")
+    roles = {}
+    for name, r in (raw.get("roles") or DEFAULT_ROLES).items():
+        r = {"count": 0, "can": [], "self_join": True, "evals_per_hour": 0,
+             "prompt": f"roles/{name}.md", **DEFAULT_ROLES.get(name, {}), **r}
+        unknown = set(r["can"]) - set(CAPS)
+        if unknown:
+            raise Fail(f"role {name}: unknown capabilities {sorted(unknown)}; known: {sorted(CAPS)}")
+        roles[name] = r
+    if not any("accept" in r["can"] for r in roles.values()):
+        raise Fail("at least one role needs the 'accept' capability (the lead)")
+    cfg["roles"] = roles
+    cfg["runtimes"] = {**DEFAULT_RUNTIMES, **raw.get("runtimes", {})}
+    cfg["agents"] = raw.get("agents", [])
+    for a in cfg["agents"]:
+        if a.get("role") not in roles:
+            raise Fail(f"roster agent {a.get('name')}: unknown role {a.get('role')!r}")
     return cfg
 
 
@@ -128,6 +175,14 @@ def writable_copy(src, dest):
         p.chmod(p.stat().st_mode | stat.S_IWUSR)
 
 
+def workspace(name):
+    return WORK / name.replace("/", "--")
+
+
+def version_dir(v):
+    return VERSIONS / v
+
+
 # ---------------------------------------------------------------- state
 
 def replay(evs=None):
@@ -138,17 +193,30 @@ def replay(evs=None):
         if k == "init":
             s["versions"][ev["version"]] = {"id": ev["version"], "hash": ev["hash"], "exp": None, "ts": ev["ts"]}
             s["accepted"] = ev["version"]
-            if a:
-                s["lease"] = {"holder": a, "renewed": ev["ts"]}
-        elif k in ("join", "rebase"):
-            s["agents"][a] = {"base": ev["version"], "since": s["agents"].get(a, {}).get("since", ev["ts"])}
+            s["agents"][a] = {"role": ev["role"], "base": ev["version"], "parent": None, "retired": False}
+            s["lease"] = {"holder": a, "renewed": ev["ts"]}
+        elif k == "join":
+            old = s["agents"].get(a, {})
+            s["agents"][a] = {**old, "role": ev.get("role", old.get("role")), "base": ev["version"],
+                              "parent": old.get("parent"), "retired": False}
+        elif k == "rebase":
+            s["agents"][a]["base"] = ev["version"]
+        elif k == "spawn":
+            s["agents"][ev["child"]] = {"role": s["agents"][a]["role"], "base": ev["version"], "parent": a,
+                                        "retired": False, "evals_per_hour": ev.get("evals_per_hour", 0),
+                                        "task": ev.get("task", "")}
+        elif k == "retire":
+            s["agents"][ev["target"]]["retired"] = True
+            s["claims"] = {c: v for c, v in s["claims"].items() if v["agent"] != ev["target"]}
+        elif k == "assign":
+            s["agents"][ev["target"]]["role"] = ev["role"]
         elif k == "claim":
             s["claims"][ev["area"]] = {"agent": a, "note": ev.get("note", ""), "since": ev["ts"]}
         elif k == "unclaim":
             s["claims"].pop(ev["area"], None)
         elif k == "prereg":
             s["experiments"][ev["exp"]] = {**ev["plan"], "id": ev["exp"], "agent": a, "ts": ev["ts"],
-                                          "status": "registered", "evals": []}
+                                          "status": "registered", "evals": [], "reviews": [], "handoffs": []}
         elif k == "eval_start":
             s["evals"].append({"ts": ev["ts"], "agent": a, "exp": ev.get("exp"), "holdout": ev.get("holdout", False)})
         elif k == "eval_done":
@@ -156,8 +224,14 @@ def replay(evs=None):
             e["evals"].append(ev)
             e["status"] = ev["verdict"]
         elif k == "handoff":
-            s["experiments"][ev["exp"]]["status"] = "handed-off"
+            e = s["experiments"][ev["exp"]]
+            e["status"] = "handed-off"
+            e["handoffs"].append({"agent": a, "to": ev["to"], "ts": ev["ts"]})
             s["messages"].append(ev)
+        elif k == "review":
+            s["experiments"][ev["exp"]]["reviews"].append(ev)
+            s["messages"].append({**ev, "to": s["experiments"][ev["exp"]]["agent"],
+                                  "text": f"{ev['verdict'].upper()}: {ev['text']}"})
         elif k == "msg":
             s["messages"].append(ev)
         elif k == "read":
@@ -188,12 +262,34 @@ def lease_holder(s, cfg):
     return l["holder"]
 
 
+def caps_of(s, cfg, agent):
+    a = s["agents"].get(agent)
+    if not a or a["retired"]:
+        return set()
+    caps = set(cfg["roles"].get(a["role"], {}).get("can", []))
+    if a["parent"]:
+        caps = caps & SUB_CAPS & caps_of(s, cfg, a["parent"])
+    return caps
+
+
+def require(s, cfg, agent, cap):
+    a = s["agents"].get(agent)
+    if not a:
+        raise Fail(f"{agent} has not joined: run `arpp --as {agent} join`")
+    if a["retired"]:
+        raise Fail(f"{agent} is retired")
+    if cap not in caps_of(s, cfg, agent):
+        who = f"sub-agent of {a['parent']}" if a["parent"] else f"role '{a['role']}'"
+        raise Fail(f"{agent} ({who}) may not {CAPS[cap]}")
+
+
 def require_agent(args):
     name = args.agent or os.environ.get("ARPP_AGENT")
     if not name:
         raise Fail("who are you? set ARPP_AGENT=<name> or pass --as <name>")
-    if not name.replace("-", "").replace("_", "").isalnum():
-        raise Fail("agent names may contain letters, digits, '-' and '_' only")
+    parts = name.split("/")
+    if len(parts) > 2 or not all(p and p.replace("-", "").replace("_", "").isalnum() for p in parts):
+        raise Fail("agent names are letters, digits, '-', '_' (sub-agents: parent/child)")
     return name
 
 
@@ -203,13 +299,24 @@ def require_init():
 
 
 def require_lease(s, cfg, agent):
+    require(s, cfg, agent, "accept")
     holder = lease_holder(s, cfg)
     if holder != agent:
         raise Fail(f"this needs the lease; holder is {holder or 'nobody'} (see `arpp lease`)")
 
 
-def version_dir(v):
-    return VERSIONS / v
+def family(s, agent):
+    """An agent, its parent and its siblings/children: people who cannot review each other."""
+    root = s["agents"].get(agent, {}).get("parent") or agent
+    return {root} | {n for n, a in s["agents"].items() if a["parent"] == root}
+
+
+def role_seats(s, role):
+    return sum(1 for a in s["agents"].values() if a["role"] == role and not a["retired"] and not a["parent"])
+
+
+def roster_role(cfg, name):
+    return next((a["role"] for a in cfg["agents"] if a.get("name") == name), None)
 
 
 # ---------------------------------------------------------------- evaluation
@@ -289,12 +396,32 @@ def compare(cfg, cand, base):
 def budget_check(s, cfg, agent):
     b = cfg["budget"]
     hour_ago = now() - dt.timedelta(hours=1)
-    used = sum(1 for e in s["evals"] if parse_iso(e["ts"]) > hour_ago)
+    recent = [e for e in s["evals"] if parse_iso(e["ts"]) > hour_ago]
     limit = b["evals_per_hour"] - (0 if lease_holder(s, cfg) == agent else b["reserve"])
-    if used >= limit:
-        raise Fail(f"evaluation budget spent: {used} evals in the last hour (limit {limit} for you). "
+    if len(recent) >= limit:
+        raise Fail(f"evaluation budget spent: {len(recent)} evals in the last hour (limit {limit} for you). "
                    "Spend the wait reading results, analysing failures or improving tools.")
-    return used
+    me = s["agents"][agent]
+    root = me["parent"] or agent
+    role_cap = cfg["roles"][s["agents"][root]["role"]].get("evals_per_hour", 0)
+    fam = family(s, root)
+    if role_cap and sum(1 for e in recent if e["agent"] in fam) >= role_cap:
+        raise Fail(f"{root} and its sub-agents used their {role_cap} evals this hour (role budget)")
+    own_cap = me.get("evals_per_hour", 0)
+    if own_cap and sum(1 for e in recent if e["agent"] == agent) >= own_cap:
+        raise Fail(f"{agent} used its {own_cap} evals this hour (cap set by {me['parent']})")
+
+
+def review_state(cfg, s, e, rev):
+    """Latest verdict per reviewer on revision `rev`, excluding the author's family and the lease holder."""
+    latest = {}
+    for r in e["reviews"]:
+        if r["rev"] == rev:
+            latest[r["agent"]] = r["verdict"]
+    excluded = family(s, e["agent"]) | {lease_holder(s, cfg)}
+    approvals = [a for a, v in latest.items() if v == "approve" and a not in excluded]
+    objections = [a for a, v in latest.items() if v == "changes"]
+    return approvals, objections
 
 
 def fmt(x, pct=False):
@@ -311,10 +438,56 @@ def score_table(fixtures, base, cand):
     return "\n".join(rows)
 
 
+# ---------------------------------------------------------------- onboarding
+
+def onboarding(cfg, s, name):
+    a = s["agents"].get(name)
+    role = a["role"] if a else (roster_role(cfg, name) or cfg["workflow"]["default_role"])
+    r = cfg["roles"][role]
+    arpp = f"python3 arpp.py --as {name}"
+    if a and a["parent"]:
+        caps = ", ".join(sorted(caps_of(s, cfg, name))) or "none"
+        return (f"You are sub-agent {name}, working for {a['parent']} in a multi-agent research org coordinated "
+                f"by arpp (see program.md). Your task: {a.get('task') or 'ask ' + a['parent'] + ' via arpp inbox'}. "
+                f"ALWAYS identify yourself explicitly: run every command as `{arpp} ...` (your environment "
+                f"may still carry your parent's ARPP_AGENT). Your workspace is {workspace(name).relative_to(ROOT)}/ "
+                f"and you may only edit files there. Your permissions: {caps}. Read program.md (especially "
+                f"'Sub-agents') and research.toml, then work: claim, prereg, eval, and hand promising results to "
+                f"{a['parent']} with `{arpp} handoff <exp> --to {a['parent']} \"...\"`. Report findings to "
+                f"{a['parent']} with `{arpp} post --to {a['parent']} \"...\"`. Stop when your task is done.")
+    join = "" if a else f"First run `{arpp} join`. "
+    prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
+    return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
+            f"Run every coordination command as `{arpp} ...`. {join}Then read program.md{prompt} and "
+            f"research.toml and follow them. Your permissions: {', '.join(r['can']) or 'read and post only'}. "
+            f"Keep going until the human stops you.")
+
+
+def launch_command(cfg, name, runtime):
+    tpl = cfg["runtimes"].get(runtime)
+    if not tpl:
+        raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in research.toml")
+    prompt = onboarding(cfg, replay(), name)
+    inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
+    return f"cd {shlex.quote(str(ROOT))} && ARPP_AGENT={shlex.quote(name)} {inner}"
+
+
+def tmux_open(session, window, command):
+    if not shutil.which("tmux"):
+        raise Fail("tmux not found; use --print and run the commands yourself")
+    if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode != 0:
+        subprocess.run(["tmux", "new-session", "-d", "-s", session, "-n", window, command], check=True)
+    else:
+        subprocess.run(["tmux", "new-window", "-t", session, "-n", window, command], check=True)
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_init(args, cfg):
     agent = require_agent(args)
+    role = roster_role(cfg, agent) or args.role
+    if role not in cfg["roles"] or "accept" not in cfg["roles"][role]["can"]:
+        raise Fail(f"init needs a role with 'accept' (the lead); got {role!r}")
     target = ROOT / cfg["goal"]["target"]
     if not target.is_dir():
         raise Fail(f"target directory {target} not found")
@@ -323,8 +496,10 @@ def cmd_init(args, cfg):
             raise Fail("already initialised (delete .arpp/ and work/ to start over)")
         VERSIONS.mkdir(parents=True)
         h = snapshot(target, version_dir("v0"))
-        append("init", agent, version="v0", hash=h, goal=cfg["goal"]["statement"].strip())
-    print(f"initialised: v0 = {cfg['goal']['target']}/ ({h}); {agent} holds the lease")
+        append("init", agent, version="v0", hash=h, role=role, goal=cfg["goal"]["statement"].strip())
+        WORK.mkdir(exist_ok=True)
+        writable_copy(version_dir("v0"), workspace(agent))
+    print(f"initialised: v0 = {cfg['goal']['target']}/ ({h}); {agent} is {role} and holds the lease")
     print("scoring baseline on dev fixtures ...")
     base = evaluate(cfg, version_dir("v0"), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
     if base["errors"]:
@@ -337,27 +512,51 @@ def cmd_init(args, cfg):
 def cmd_join(args, cfg):
     agent = require_agent(args)
     require_init()
-    ws = WORK / agent
+    ws = workspace(agent)
     with locked():
         s = replay()
-        if ws.exists() and not args.reset:
-            raise Fail(f"{ws} exists; use --reset to replace it with the accepted version (old copy is backed up)")
+        a = s["agents"].get(agent)
+        if a and a["parent"]:
+            if a["retired"]:
+                raise Fail(f"{agent} was retired; {a['parent']} can `arpp spawn` it again")
+            if not args.reset:
+                raise Fail(f"{agent} is a sub-agent; its workspace already exists (use --reset to refresh it)")
+            role = a["role"]
+        elif a and not a["retired"]:
+            role = a["role"]
+            if args.role and args.role != role:
+                raise Fail(f"{agent} is already '{role}'; only the lead can change roles (`arpp assign`)")
+        else:
+            pinned = roster_role(cfg, agent)
+            role = pinned or args.role or cfg["workflow"]["default_role"]
+            if pinned and args.role and args.role != pinned:
+                raise Fail(f"the roster in research.toml makes {agent} a '{pinned}'")
+            r = cfg["roles"].get(role)
+            if not r:
+                raise Fail(f"unknown role {role!r}; roles: {', '.join(cfg['roles'])}")
+            if not pinned and not r["self_join"]:
+                raise Fail(f"role '{role}' cannot be self-selected; ask the lead to `arpp assign {agent} {role}`")
+            if r["count"] and role_seats(s, role) >= r["count"]:
+                raise Fail(f"role '{role}' is full ({r['count']} seats)")
+        if ws.exists() and not args.reset and not (a and a["retired"]):
+            if a:
+                raise Fail(f"{ws.relative_to(ROOT)} exists; use --reset to replace it with the accepted version")
         if ws.exists():
-            shutil.move(ws, WORK / f".{agent}.bak-{now():%Y%m%dT%H%M%S}")
+            shutil.move(ws, WORK / f".{ws.name}.bak-{now():%Y%m%dT%H%M%S}")
         WORK.mkdir(exist_ok=True)
         writable_copy(version_dir(s["accepted"]), ws)
-        append("join", agent, version=s["accepted"])
-    print(f"{agent}: workspace {ws.relative_to(ROOT)}/ = {s['accepted']}. Edit files there only.")
+        append("join", agent, version=s["accepted"], role=role)
+    print(f"{agent} ({role}): workspace {ws.relative_to(ROOT)}/ = {s['accepted']}. Edit files there only.")
 
 
 def cmd_rebase(args, cfg):
     """Re-apply your workspace changes on top of the current accepted version."""
     agent = require_agent(args)
     require_init()
-    ws = WORK / agent
+    ws = workspace(agent)
     with locked():
         s = replay()
-        me = s["agents"].get(agent) or {}
+        me = s["agents"].get(agent)
         if not me or not ws.exists():
             raise Fail("join first")
         if me["base"] == s["accepted"]:
@@ -366,9 +565,9 @@ def cmd_rebase(args, cfg):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(version_dir(me["base"]), Path(tmp) / "a", ignore=IGNORE)
             shutil.copytree(ws, Path(tmp) / "b", ignore=IGNORE)
-            d = subprocess.run(["/usr/bin/env", "diff", "-ruN", "a", "b"], cwd=tmp, capture_output=True, text=True)
-            patch = d.stdout
-        backup = WORK / f".{agent}.bak-{now():%Y%m%dT%H%M%S}"
+            patch = subprocess.run(["/usr/bin/env", "diff", "-ruN", "a", "b"], cwd=tmp,
+                                   capture_output=True, text=True).stdout
+        backup = WORK / f".{ws.name}.bak-{now():%Y%m%dT%H%M%S}"
         shutil.move(ws, backup)
         writable_copy(version_dir(s["accepted"]), ws)
         ok = True
@@ -383,11 +582,100 @@ def cmd_rebase(args, cfg):
         print("CONFLICTS: resolve the *.rej files in your workspace before evaluating.")
 
 
+def cmd_spawn(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    child = f"{agent}/{args.name}"
+    with locked():
+        s = replay()
+        if s["agents"].get(agent, {}).get("parent"):
+            raise Fail("sub-agents cannot spawn sub-agents")
+        require(s, cfg, agent, "spawn")
+        require_agent(argparse.Namespace(agent=child))
+        if child in s["agents"] and not s["agents"][child]["retired"]:
+            raise Fail(f"{child} already exists")
+        live = [n for n, a in s["agents"].items() if a["parent"] == agent and not a["retired"]]
+        if len(live) >= cfg["workflow"]["max_subagents"]:
+            raise Fail(f"{agent} already has {len(live)} sub-agents (max {cfg['workflow']['max_subagents']}); retire one")
+        ws = workspace(child)
+        if ws.exists():
+            shutil.move(ws, WORK / f".{ws.name}.bak-{now():%Y%m%dT%H%M%S}")
+        WORK.mkdir(exist_ok=True)
+        writable_copy(version_dir(s["accepted"]), ws)
+        append("spawn", agent, child=child, version=s["accepted"], evals_per_hour=args.evals, task=args.task)
+    s = replay()
+    print(f"spawned {child} (workspace {ws.relative_to(ROOT)}/, caps: {', '.join(sorted(caps_of(s, cfg, child)))})")
+    if args.launch:
+        runtime = args.runtime or next((a.get("runtime") for a in cfg["agents"] if a.get("name") == agent), None)
+        if not runtime:
+            raise Fail("no runtime: pass --runtime or give the parent a runtime in the roster")
+        tmux_open(args.session, child.replace("/", "--"), launch_command(cfg, child, runtime))
+        print(f"launched in tmux session '{args.session}'")
+    else:
+        print("give this prompt to the sub-agent (a native subagent of your runtime, or a new process):\n")
+        print(onboarding(cfg, s, child))
+
+
+def cmd_retire(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        t = s["agents"].get(args.target)
+        if not t or t["retired"]:
+            raise Fail(f"no active agent {args.target}")
+        if t["parent"] != agent and lease_holder(s, cfg) != agent:
+            raise Fail("only the parent or the lease holder can retire an agent")
+        if lease_holder(s, cfg) == args.target:
+            raise Fail("hand the lease over first")
+        append("retire", agent, target=args.target)
+    print(f"retired {args.target}; its claims are released, its experiments stay in the ledger")
+
+
+def cmd_assign(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        require_lease(s, cfg, agent)
+        t = s["agents"].get(args.target)
+        if not t or t["retired"] or t["parent"]:
+            raise Fail(f"{args.target} is not an active top-level agent")
+        r = cfg["roles"].get(args.role)
+        if not r:
+            raise Fail(f"unknown role {args.role!r}")
+        if r["count"] and role_seats(s, args.role) >= r["count"] and t["role"] != args.role:
+            raise Fail(f"role '{args.role}' is full ({r['count']} seats)")
+        if args.target == agent and "accept" not in r["can"]:
+            raise Fail("hand over first: `arpp handover <agent>`")
+        append("assign", agent, target=args.target, role=args.role)
+    print(f"{args.target} is now '{args.role}'")
+
+
+def cmd_handover(args, cfg):
+    """Swap roles with another agent and give them the lease."""
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        require_lease(s, cfg, agent)
+        t = s["agents"].get(args.to)
+        if not t or t["retired"] or t["parent"]:
+            raise Fail(f"{args.to} is not an active top-level agent")
+        mine, theirs = s["agents"][agent]["role"], t["role"]
+        append("assign", agent, target=args.to, role=mine)
+        append("assign", agent, target=agent, role=theirs)
+        append("lease", agent, holder=args.to)
+        append("msg", agent, to=args.to, text=f"you are now '{mine}' and hold the lease (read roles/{mine}.md)")
+    print(f"{args.to} is now '{mine}' with the lease; {agent} is now '{theirs}'")
+
+
 def cmd_claim(args, cfg):
     agent = require_agent(args)
     require_init()
     with locked():
         s = replay()
+        require(s, cfg, agent, "claim")
         c = s["claims"].get(args.area)
         if c and c["agent"] != agent:
             raise Fail(f"'{args.area}' is claimed by {c['agent']} since {c['since']}: {c['note']}")
@@ -403,8 +691,8 @@ def cmd_unclaim(args, cfg):
         c = s["claims"].get(args.area)
         if not c:
             raise Fail(f"'{args.area}' is not claimed")
-        if c["agent"] != agent and lease_holder(s, cfg) != agent:
-            raise Fail(f"only {c['agent']} or the lease holder can release '{args.area}'")
+        if c["agent"] != agent and c["agent"] not in family(s, agent) and lease_holder(s, cfg) != agent:
+            raise Fail(f"only {c['agent']} (or its parent, or the lease holder) can release '{args.area}'")
         append("unclaim", agent, area=args.area)
     print(f"released '{args.area}'")
 
@@ -416,23 +704,26 @@ def cmd_prereg(args, cfg):
             "change": args.change, "criteria": args.criteria, "risks": args.risks}
     with locked():
         s = replay()
+        require(s, cfg, agent, "prereg")
         if args.exp in s["experiments"]:
             raise Fail(f"experiment {args.exp} exists; pick a new id")
         c = s["claims"].get(args.area)
-        if c and c["agent"] != agent:
+        if c and c["agent"] not in family(s, agent):
             raise Fail(f"area '{args.area}' is claimed by {c['agent']}; coordinate first (arpp post --to {c['agent']})")
         plan["base"] = s["accepted"]
         append("prereg", agent, exp=args.exp, plan=plan)
-    print(f"pre-registered {args.exp} on {plan['base']}. Now edit work/{agent}/ and run `arpp eval {args.exp}`.")
+    print(f"pre-registered {args.exp} on {plan['base']}. Now edit {workspace(agent).relative_to(ROOT)}/ "
+          f"and run `arpp eval {args.exp}`.")
 
 
 def cmd_eval(args, cfg):
     agent = require_agent(args)
     require_init()
-    ws = WORK / agent
+    ws = workspace(agent)
     fx, seeds = cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"]
     with locked():
         s = replay()
+        require(s, cfg, agent, "eval")
         e = s["experiments"].get(args.exp)
         if not e:
             raise Fail(f"no pre-registration for {args.exp}: run `arpp prereg` first (plan before results)")
@@ -443,10 +734,10 @@ def cmd_eval(args, cfg):
         if len(e["evals"]) >= cfg["budget"]["evals_per_experiment"]:
             raise Fail(f"{args.exp} used its {cfg['budget']['evals_per_experiment']} revisions. Reject it or "
                        "pre-register a NEW hypothesis; repeated tweaking under one plan is a parameter sweep.")
-        me = s["agents"].get(agent)
-        if not me or not ws.exists():
-            raise Fail("join first: `arpp join`")
+        if not ws.exists():
+            raise Fail("no workspace: `arpp join`")
         budget_check(s, cfg, agent)
+        me = s["agents"][agent]
         rev = len(e["evals"]) + 1
         snap = CANDIDATES / f"{args.exp}-r{rev}"
         CANDIDATES.mkdir(parents=True, exist_ok=True)
@@ -467,9 +758,11 @@ def cmd_eval(args, cfg):
     print(f"verdict: {verdict}  (mean {fmt(imp, True)}, worst fixture {fmt(worst, True)})")
     s = replay()
     if verdict == "promising":
-        holder = lease_holder(s, cfg)
-        print(f"next: `arpp handoff {args.exp} --to {holder or '<lease holder>'} \"<what changed and why>\"`"
-              if holder != agent else f"next: `arpp accept {args.exp}` (runs holdout)")
+        to = me["parent"] or lease_holder(s, cfg) or "<lease holder>"
+        if to == agent:
+            print(f"next: get a review if needed, then `arpp accept {args.exp}` (runs holdout)")
+        else:
+            print(f"next: `arpp handoff {args.exp} --to {to} \"<what changed and why>\"`")
     if base_v != s["accepted"]:
         print(f"note: your workspace is based on {base_v} but {s['accepted']} is accepted; `arpp rebase` before handoff.")
 
@@ -491,13 +784,38 @@ def cmd_handoff(args, cfg):
     require_init()
     with locked():
         s = replay()
+        require(s, cfg, agent, "handoff")
         e = s["experiments"].get(args.exp)
-        if not e or e["agent"] != agent:
-            raise Fail(f"{args.exp} is not your experiment")
+        if not e:
+            raise Fail(f"no experiment {args.exp}")
+        author = s["agents"][e["agent"]]
+        if e["agent"] != agent and author["parent"] != agent:
+            raise Fail(f"{args.exp} is not yours or your sub-agent's")
         if not e["evals"]:
             raise Fail("evaluate before handing off")
+        if s["agents"][agent]["parent"] and args.to != s["agents"][agent]["parent"]:
+            raise Fail(f"sub-agents hand off to their parent ({s['agents'][agent]['parent']}), who forwards it")
+        if args.to not in s["agents"]:
+            raise Fail(f"no agent {args.to}")
         append("handoff", agent, exp=args.exp, to=args.to, text=args.text)
     print(f"handed {args.exp} to {args.to}")
+
+
+def cmd_review(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        require(s, cfg, agent, "review")
+        e = s["experiments"].get(args.exp)
+        if not e or not e["evals"]:
+            raise Fail(f"{args.exp} has no evaluated candidate to review")
+        if agent in family(s, e["agent"]):
+            raise Fail("you cannot review your own (or your family's) experiment")
+        if e["status"] in ("accepted", "rejected"):
+            raise Fail(f"{args.exp} is already {e['status']}")
+        append("review", agent, exp=args.exp, rev=e["evals"][-1]["rev"], verdict=args.verdict, text=args.text)
+    print(f"{args.verdict} recorded on {args.exp} r{e['evals'][-1]['rev']}")
 
 
 def cmd_post(args, cfg):
@@ -517,7 +835,7 @@ def inbox_lines(s, agent, show_all=False):
         if not show_all and m["ts"] <= cursor:
             continue
         ref = f" [{m['exp']}]" if m.get("exp") else ""
-        tag = "HANDOFF" if m["kind"] == "handoff" else ("to you" if m.get("to") else "all")
+        tag = {"handoff": "HANDOFF", "review": "REVIEW"}.get(m["kind"], "to you" if m.get("to") else "all")
         out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
     for d in s["decisions"]:
         if d["agent"] != agent and (show_all or d["ts"] > cursor):
@@ -537,7 +855,6 @@ def cmd_inbox(args, cfg):
 
 
 def cmd_lease(args, cfg):
-    agent = require_agent(args) if args.action != "show" else (args.agent or os.environ.get("ARPP_AGENT"))
     require_init()
     with locked():
         s = replay()
@@ -545,7 +862,9 @@ def cmd_lease(args, cfg):
         if args.action == "show":
             print(f"lease holder: {holder or 'nobody (free)'}")
             return
+        agent = require_agent(args)
         if args.action == "take":
+            require(s, cfg, agent, "accept")
             if holder and holder != agent:
                 raise Fail(f"{holder} holds the lease; ask them to `arpp lease give {agent}`")
             append("lease", agent, holder=agent)
@@ -556,6 +875,8 @@ def cmd_lease(args, cfg):
             require_lease(s, cfg, agent)
             if not args.to:
                 raise Fail("lease give needs a recipient")
+            if "accept" not in caps_of(s, cfg, args.to):
+                raise Fail(f"{args.to} has no 'accept' capability; use `arpp handover {args.to}` to swap roles")
             append("lease", agent, holder=args.to)
             append("msg", agent, to=args.to, text="you now hold the lease (accept/rollback/holdout)")
         elif args.action == "release":
@@ -582,6 +903,15 @@ def cmd_accept(args, cfg):
         if last["base"] != s["accepted"]:
             raise Fail(f"stale: candidate is based on {last['base']} but {s['accepted']} is accepted. "
                        f"The author must `arpp rebase` and re-evaluate.")
+        parent = s["agents"][e["agent"]]["parent"]
+        if parent and not any(h["agent"] == parent for h in e["handoffs"]):
+            raise Fail(f"{args.exp} is by a sub-agent; its parent {parent} must review and hand it off first")
+        approvals, objections = review_state(cfg, s, e, last["rev"])
+        if objections and not args.override:
+            raise Fail(f"changes requested by {', '.join(objections)} (see `arpp show {args.exp}`)")
+        if cfg["review"]["required"] and len(approvals) < cfg["review"]["min_approvals"] and not args.override:
+            raise Fail(f"review required: {len(approvals)}/{cfg['review']['min_approvals']} independent approvals "
+                       f"on r{last['rev']}. Ask a reviewer: `arpp post --to <reviewer> \"please review {args.exp}\"`")
         budget_check(s, cfg, agent)
         append("eval_start", agent, exp=args.exp, holdout=True)
         base_v = s["accepted"]
@@ -606,8 +936,8 @@ def cmd_accept(args, cfg):
             return
         v = f"v{len(s['versions'])}"
         h = snapshot(cand_dir, version_dir(v))
-        append("accept", agent, exp=args.exp, version=v, hash=h, previous=base_v,
-               dev_improvement=last["improvement"], holdout=hold, override=args.override)
+        append("accept", agent, exp=args.exp, version=v, hash=h, previous=base_v, author=e["agent"],
+               dev_improvement=last["improvement"], holdout=hold, approvals=approvals, override=args.override)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     write_checkpoint(cfg)
 
@@ -620,8 +950,9 @@ def cmd_reject(args, cfg):
         e = s["experiments"].get(args.exp)
         if not e:
             raise Fail(f"no experiment {args.exp}")
-        if e["agent"] != agent and lease_holder(s, cfg) != agent:
-            raise Fail("only the author or the lease holder can reject")
+        mine = e["agent"] == agent or s["agents"][e["agent"]]["parent"] == agent
+        if not mine and lease_holder(s, cfg) != agent:
+            raise Fail("only the author, its parent or the lease holder can reject")
         if e["status"] in ("accepted", "rejected"):
             raise Fail(f"{args.exp} is already {e['status']}")
         append("reject", agent, exp=args.exp, reason=args.reason)
@@ -643,6 +974,41 @@ def cmd_rollback(args, cfg):
     write_checkpoint(cfg)
 
 
+def cmd_roles(args, cfg):
+    s = replay() if LEDGER.exists() else None
+    for name, r in cfg["roles"].items():
+        seats = f"{role_seats(s, name)}/{r['count'] or '∞'}" if s else (str(r["count"] or "∞"))
+        members = ", ".join(n for n, a in (s or {"agents": {}})["agents"].items()
+                            if a["role"] == name and not a["retired"] and not a["parent"])
+        how = "self-join" if r["self_join"] else "assigned only"
+        print(f"{name:<12} seats {seats:<6} {how:<14} can: {', '.join(r['can']) or '(read/post only)'}")
+        if members:
+            print(f"{'':<12} members: {members}")
+    if cfg["agents"]:
+        print("\nroster: " + ", ".join(f"{a['name']}={a['role']}/{a.get('runtime', '?')}" for a in cfg["agents"]))
+    print(f"\nreview gate: {'required, ' + str(cfg['review']['min_approvals']) + ' approval(s)' if cfg['review']['required'] else 'optional'}")
+
+
+def cmd_prompt(args, cfg):
+    require_init()
+    print(onboarding(cfg, replay(), args.name))
+
+
+def cmd_launch(args, cfg):
+    require_init()
+    roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
+    if not roster:
+        raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to research.toml")
+    cmds = [(a["name"], launch_command(cfg, a["name"], a.get("runtime", "manual"))) for a in roster]
+    if args.print:
+        for name, c in cmds:
+            print(f"# {name}\n{c}\n")
+        return
+    for name, c in cmds:
+        tmux_open(args.session, name, c)
+    print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
+
+
 def decision_text(d):
     if d["kind"] == "accept":
         return f"ACCEPTED {d['exp']} as {d['version']} (dev {fmt(d.get('dev_improvement'), True)})"
@@ -657,6 +1023,8 @@ def rotation_warnings(s, cfg):
     for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
         by_area.setdefault((e["agent"], e["area"]), []).append(e)
     for (agent, area), exps in by_area.items():
+        if s["agents"].get(agent, {}).get("retired"):
+            continue
         tail = []
         for e in exps:
             tail = [] if e["status"] == "accepted" else tail + [e]
@@ -679,12 +1047,16 @@ def build_status(cfg, s, me=None):
          f"- Accepted: **{acc['id']}** ({acc['hash']}" + (f", from {acc['exp']})" if acc["exp"] else ", baseline)")
          + f" — dev mean {cfg['metric']['name']} = {fmt(base['mean'])} ({cfg['metric']['direction']})",
          f"- Lease holder: {lease_holder(s, cfg) or 'nobody (free)'}",
+         f"- Review gate: {'required' if cfg['review']['required'] else 'optional'}",
          f"- Evaluations in the last hour: {used}/{cfg['budget']['evals_per_hour']} "
          f"(reserve {cfg['budget']['reserve']} for the lease holder)", "", "## Agents", ""]
     for a, info in sorted(s["agents"].items()):
-        stale = "" if info["base"] == s["accepted"] else f" — STALE, run `arpp rebase`"
+        if info["retired"]:
+            continue
+        stale = "" if info["base"] == s["accepted"] else " — STALE, run `arpp rebase`"
         mine = [c for c, v in s["claims"].items() if v["agent"] == a]
-        L.append(f"- {a}: workspace on {info['base']}{stale}; claims: {', '.join(mine) or 'none'}")
+        kind = f"sub-agent of {info['parent']}" if info["parent"] else info["role"]
+        L.append(f"- {a} ({kind}): workspace on {info['base']}{stale}; claims: {', '.join(mine) or 'none'}")
     L += ["", "## Claimed areas", ""]
     L += [f"- {k}: {v['agent']} — {v['note']}" for k, v in sorted(s["claims"].items())] or ["- none"]
     L += ["", "## Open experiments", ""]
@@ -692,7 +1064,11 @@ def build_status(cfg, s, me=None):
     for e in sorted(open_, key=lambda e: e["ts"]):
         last = e["evals"][-1] if e["evals"] else None
         res = f"{last['verdict']} {fmt(last['improvement'], True)}" if last else "not evaluated"
-        L.append(f"- {e['id']} ({e['agent']}, {e['area']}): {e['status']} — {res} — {e['hypothesis']}")
+        rv = ""
+        if last:
+            ok, no = review_state(cfg, s, e, last["rev"])
+            rv = f", reviews +{len(ok)}/-{len(no)}" if ok or no else ""
+        L.append(f"- {e['id']} ({e['agent']}, {e['area']}): {e['status']} — {res}{rv} — {e['hypothesis']}")
     if not open_:
         L.append("- none")
     L += ["", "## Recent decisions", ""]
@@ -701,8 +1077,7 @@ def build_status(cfg, s, me=None):
     if warn:
         L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
     if me:
-        unread = inbox_lines(s, me)
-        L += ["", f"## Unread for {me}: {len(unread)} (run `arpp inbox`)"]
+        L += ["", f"## Unread for {me}: {len(inbox_lines(s, me))} (run `arpp inbox`)"]
     return "\n".join(L) + "\n"
 
 
@@ -723,10 +1098,10 @@ def cmd_status(args, cfg):
 def cmd_log(args, cfg):
     require_init()
     s = replay()
-    print(f"{'exp':<18}{'agent':<10}{'area':<16}{'status':<12}{'dev':>9}{'worst':>9}  hypothesis")
+    print(f"{'exp':<22}{'agent':<16}{'area':<16}{'status':<12}{'dev':>9}{'worst':>9}  hypothesis")
     for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
         last = e["evals"][-1] if e["evals"] else {}
-        print(f"{e['id']:<18}{e['agent']:<10}{e['area'][:15]:<16}{e['status']:<12}"
+        print(f"{e['id'][:21]:<22}{e['agent'][:15]:<16}{e['area'][:15]:<16}{e['status']:<12}"
               f"{fmt(last.get('improvement'), True):>9}{fmt(last.get('worst_fixture'), True):>9}  {e['hypothesis'][:60]}")
     print("\nversions: " + ", ".join(f"{v['id']}<-{v['exp'] or 'baseline'}" for v in s["versions"].values())
           + f"   accepted: {s['accepted']}")
@@ -753,13 +1128,18 @@ def main(argv=None):
         p.set_defaults(fn=fn)
         return p
 
-    add("init", cmd_init, "snapshot target/ as v0, score the baseline; you get the lease")
-    p = add("join", cmd_join, "create your private workspace work/<you>/ from the accepted version")
-    p.add_argument("--reset", action="store_true")
+    p = add("init", cmd_init, "snapshot target/ as v0, score the baseline; you become the lead")
+    p.add_argument("--role", default="lead")
+    p = add("join", cmd_join, "register and create your workspace from the accepted version")
+    p.add_argument("--role", help="role to take (roster entries in research.toml win)")
+    p.add_argument("--reset", action="store_true", help="replace your workspace with the accepted version")
     add("rebase", cmd_rebase, "re-apply your workspace changes onto the current accepted version")
     add("status", cmd_status, "print and regenerate CHECKPOINT.md")
     add("log", cmd_log, "table of every experiment, including failures")
+    add("roles", cmd_roles, "roles, seats, permissions, roster and review gate")
     p = add("show", cmd_show, "full record of one experiment")
+    p.add_argument("exp")
+    p = add("diff", cmd_diff, "diff of an experiment's latest candidate against its base")
     p.add_argument("exp")
     p = add("claim", cmd_claim, "claim a research area so nobody duplicates it")
     p.add_argument("area")
@@ -776,29 +1156,51 @@ def main(argv=None):
     p.add_argument("--risks", default="")
     p = add("eval", cmd_eval, "snapshot your workspace and score it against the accepted version")
     p.add_argument("exp")
-    p = add("diff", cmd_diff, "diff of an experiment's latest candidate against its base")
-    p.add_argument("exp")
-    p = add("handoff", cmd_handoff, "ask the lease holder to review/accept an experiment")
+    p = add("handoff", cmd_handoff, "pass an evaluated experiment to the lead (sub-agents: to their parent)")
     p.add_argument("exp")
     p.add_argument("--to", required=True)
+    p.add_argument("text")
+    p = add("review", cmd_review, "reviewer: approve or request changes on someone else's experiment")
+    p.add_argument("exp")
+    p.add_argument("verdict", choices=["approve", "changes"])
     p.add_argument("text")
     p = add("post", cmd_post, "message everyone (or --to one agent)")
     p.add_argument("text")
     p.add_argument("--to")
-    p = add("inbox", cmd_inbox, "unread messages, handoffs and decisions")
+    p = add("inbox", cmd_inbox, "unread messages, handoffs, reviews and decisions")
     p.add_argument("--all", action="store_true")
+    p = add("spawn", cmd_spawn, "create a sub-agent <you>/<name> with its own workspace and budget")
+    p.add_argument("name")
+    p.add_argument("--task", default="", help="what the sub-agent should do")
+    p.add_argument("--evals", type=int, default=0, help="its evals per hour (counted against your budget too)")
+    p.add_argument("--launch", action="store_true", help="start it in tmux with your runtime")
+    p.add_argument("--runtime", help="runtime from [runtimes] (default: your roster runtime)")
+    p.add_argument("--session", default="arpp")
+    p = add("retire", cmd_retire, "stop a sub-agent (parent) or any agent (lease holder)")
+    p.add_argument("target")
     p = add("lease", cmd_lease, "show | take | renew | give <agent> | release")
     p.add_argument("action", nargs="?", default="show", choices=["show", "take", "renew", "give", "release"])
     p.add_argument("to", nargs="?")
-    p = add("accept", cmd_accept, "lease holder: holdout-check and adopt an experiment as the new version")
+    p = add("assign", cmd_assign, "lease holder: change an agent's role")
+    p.add_argument("target")
+    p.add_argument("role")
+    p = add("handover", cmd_handover, "lease holder: swap roles with another agent and give them the lease")
+    p.add_argument("to")
+    p = add("accept", cmd_accept, "lease holder: review gate + holdout check, then adopt as the next version")
     p.add_argument("exp")
-    p.add_argument("--override", help="accept a non-'promising' candidate, recording why")
+    p.add_argument("--override", help="bypass verdict/review gates, recording why")
     p = add("reject", cmd_reject, "close an experiment as failed, with the reason")
     p.add_argument("exp")
     p.add_argument("reason")
     p = add("rollback", cmd_rollback, "lease holder: return to an earlier version")
     p.add_argument("reason")
     p.add_argument("--version")
+    p = add("prompt", cmd_prompt, "print the onboarding prompt for an agent (paste into any runtime)")
+    p.add_argument("name")
+    p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")
+    p.add_argument("--only", nargs="*", help="launch only these names")
+    p.add_argument("--print", action="store_true", help="print the commands instead of running them")
+    p.add_argument("--session", default="arpp")
 
     args = ap.parse_args(argv)
     try:
