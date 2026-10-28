@@ -5,3 +5,4 @@ CHECKPOINT.tmp
 __pycache__/
 *.pyc
 .DS_Store
+docs/diagrams/build/

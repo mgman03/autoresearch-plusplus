@@ -1,0 +1,14 @@
+\input{style}
+\begin{document}
+\begin{diagram}
+  \card{a}{0,1.3}{res}{alice}{researcher}
+  \card{b}{0,0}{res}{bob}{researcher}
+  \card{c}{0,-1.3}{res}{carol}{researcher}
+  \card{lead}{4.4,0}{lead}{lead}{integrates}
+  \card{v}{8.4,0}{store}{\code{v(n+1)}}{accepted version}
+  \foreach \n in {a,b,c} {\draw[flow] (\n.east) -- (lead.west);}
+  \node[lbl] at (2.2,1.25) {\code{handoff}};
+  \draw[flow] (lead) -- node[lbl, above] {\code{accept}} (v);
+  \draw[soft, draw=store] (v.south) -- ++(0,-1.45) -| node[lbl, pos=0.25, below] {everyone \code{rebase}s onto the new version} (c.south);
+\end{diagram}
+\end{document}

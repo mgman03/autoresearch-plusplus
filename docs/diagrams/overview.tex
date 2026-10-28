@@ -1,0 +1,45 @@
+\input{style}
+\begin{document}
+\begin{diagram}
+  % agents
+  \card{lead}{0,0}{lead}{lead}{holds the lease \quad\code{work/lead/}}
+  \card{alice}{0,-1.65}{res}{alice \textmd{· researcher}}{\code{work/alice/}}
+  \card{scout}{-5.6,-1.65}{res}{alice/scout1}{sub-agent \quad\code{work/alice--scout1/}}
+  \card{bob}{0,-3.3}{res}{bob \textmd{· researcher}}{\code{work/bob/}}
+  \card{rita}{0,-4.95}{rev}{rita \textmd{· reviewer}}{reviews others' work}
+  \foreach \n in {lead,alice,bob,rita} {\path (\n.east) ++(0,0) coordinate (\n-e);}
+  \draw[soft, draw=res] (scout) -- node[lbl, above=1pt] {spawns} (alice);
+  \node[title, anchor=south] at ($(lead.north)+(0,0.25)$) {AGENTS \textmd{(any runtime)}};
+
+  % the CLI
+  \node[box=muted, minimum height=6.0cm, minimum width=2.7cm, anchor=north] (cli) at (4.6,0.55)
+       {\textbf{\code{arpp.py}}\\[8pt]
+        {\footnotesize\color{muted}checks role}\\[3pt]{\footnotesize\color{muted}locks ledger}\\[3pt]
+        {\footnotesize\color{muted}copies workspaces}\\[3pt]{\footnotesize\color{muted}snapshots}\\[3pt]{\footnotesize\color{muted}evaluates}\\[3pt]
+        {\footnotesize\color{muted}gates accept}};
+  \foreach \n in {lead,alice,bob,rita} {\draw[flow] (\n.east) -- (\n.east -| cli.west);}
+  \node[title, anchor=south] at ($(cli.north)+(0,0.25)$) {ONE CLI};
+
+  % shared state
+  \node[box=store, shape=cylinder, shape border rotate=90, aspect=0.18, minimum width=3.3cm,
+        minimum height=1.5cm, anchor=north] (ledger) at (8.9,0.35)
+       {\textbf{\code{ledger.jsonl}}\\{\footnotesize\color{muted}append-only, every event}};
+  \card{versions}{8.9,-2.75}{store}{\code{versions/}}{v0, v1, v2 … immutable}
+  \card{cands}{8.9,-4.4}{store}{\code{candidates/} \textmd{+} \code{results/}}{every evaluated snapshot}
+  \begin{scope}[on background layer]
+    \node[group, fit=(ledger)(versions)(cands)] (state) {};
+  \end{scope}
+  \node[title, anchor=south] at ($(state.north)+(0,0.05)$) {\code{.arpp/}};
+  \draw[flow] (cli.east |- ledger.west) -- (ledger.west);
+  \draw[flow] (cli.east |- versions.west) -- (versions.west);
+  \draw[flow] (cli.east |- cands.west) -- (cands.west);
+
+  % generated views
+  \card{check}{13.6,-0.55}{muted}{\code{CHECKPOINT.md}}{current state, generated}
+  \card{inbox}{13.6,-2.2}{muted}{\code{inbox} · \code{log} · \code{status}}{what each agent reads}
+  \draw[flow] (ledger.east) -- ++(0.75,0) |- (check.west);
+  \draw[flow] (ledger.east) -- ++(0.75,0) |- (inbox.west);
+  \node[title, anchor=south] at ($(check.north)+(0,0.25)$) {GENERATED VIEWS};
+
+\end{diagram}
+\end{document}

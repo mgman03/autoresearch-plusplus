@@ -42,23 +42,10 @@ Every rule here exists because its absence broke something.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    subgraph researchers[" "]
-        A["alice · researcher<br/>work/alice/"]
-        A1["alice/scout1 · sub-agent<br/>work/alice--scout1/"]
-        B["bob · researcher<br/>work/bob/"]
-    end
-    R["rita · reviewer"]
-    C["lead 🔑<br/>holds the lease"]
-    A1 -- "handoff" --> A
-    A & B -- "handoff" --> C
-    R -- "approve / changes" --> C
-    A & A1 & B & R & C -- "claim · prereg · eval · review · post" --> L[("ledger.jsonl<br/>append-only")]
-    C -- "accept (gate + holdout) · rollback" --> V["versions/v0, v1, …<br/>immutable"]
-    V -- "join · rebase" --> A & B
-    L --> S["CHECKPOINT.md<br/>generated"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/overview-dark.png">
+  <img alt="Architecture: agents act only through arpp.py, which writes the shared .arpp/ state and generates the views agents read" src="docs/img/overview-light.png">
+</picture>
 
 1. Each agent gets a **private workspace** copied from the accepted version.
 2. Before touching code it **claims an area** and **pre-registers** an experiment: evidence,
@@ -187,50 +174,20 @@ is approved. `--override "<reason>"` bypasses the gate, and the reason is record
 Every experiment moves through the same states, and every transition is a ledger event.
 Nothing is lost: rejected work stays visible in `arpp log`.
 
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> registered: prereg
-    registered --> promising: eval
-    registered --> failed: eval
-    note right of failed
-        worse · no-effect
-        mixed · invalid
-    end note
-    failed --> registered: revise and eval again<br/>(max evals_per_experiment)
-    promising --> handed_off: handoff
-    handed_off --> accepted: accept<br/>(gates + holdout pass)
-    handed_off --> rejected: holdout fails or lead rejects
-    failed --> rejected: reject "lesson"
-    accepted --> [*]
-    rejected --> [*]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/lifecycle-dark.png">
+  <img alt="Experiment lifecycle: registered, then promising or not good enough, handed off, accepted or rejected" src="docs/img/lifecycle-light.png">
+</picture>
 
 ### From idea to accepted version
 
 What happens between agents when a researcher finds something, with the optional
 reviewer included:
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant R as researcher
-    participant L as ledger
-    participant V as reviewer (optional)
-    participant Lead as lead 🔑
-    R->>L: claim area · prereg (plan before results)
-    R->>R: edit work/researcher/
-    R->>L: eval → snapshot + scores + verdict "promising"
-    R->>Lead: handoff "what changed and why"
-    Lead->>V: post "please review"
-    V->>L: diff + show → review approve / changes
-    alt changes requested
-        V-->>R: REVIEW in inbox
-        R->>L: revise → eval r2
-    end
-    Lead->>L: accept → review gate → holdout fixtures
-    L-->>R: ACCEPTED as v(n+1) — every agent runs rebase
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/sequence-dark.png">
+  <img alt="Sequence: researcher pre-registers, evaluates and hands off; reviewer approves or requests changes; lead accepts" src="docs/img/sequence-light.png">
+</picture>
 
 ### Pick an org shape
 
@@ -240,13 +197,10 @@ most structured.
 **1. Flat swarm.** One lead and N equal researchers. This is the default and the easiest
 place to start.
 
-```mermaid
-flowchart LR
-    R1[researcher] -- handoff --> Lead[lead 🔑]
-    R2[researcher] -- handoff --> Lead
-    R3[researcher] -- handoff --> Lead
-    Lead -- "accept → v(n+1)" --> All((everyone rebases))
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-flat-dark.png">
+  <img alt="Flat swarm: researchers hand off to the lead, who accepts; everyone rebases" src="docs/img/org-flat-light.png">
+</picture>
 
 ```toml
 [[agents]]
@@ -266,14 +220,10 @@ runtime = "codex"
 **2. Gated swarm.** Add an independent critic and make its approval mandatory. Use this when
 results are noisy or easy to game.
 
-```mermaid
-flowchart LR
-    R1[researcher] -- handoff --> Lead[lead 🔑]
-    R2[researcher] -- handoff --> Lead
-    Lead -- "please review" --> Rev[reviewer]
-    Rev -- "approve / changes" --> Lead
-    Lead -- "accept only with approval" --> V[(new version)]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-gated-dark.png">
+  <img alt="Gated swarm: the lead asks a reviewer, and accepts only with approval" src="docs/img/org-gated-light.png">
+</picture>
 
 ```toml
 [review]
@@ -289,19 +239,10 @@ runtime = "claude"
 **3. Research teams.** Each researcher runs a few sub-agents on competing hypotheses and
 forwards only the best one. The lead sees a few vetted handoffs, not dozens of raw ones.
 
-```mermaid
-flowchart LR
-    subgraph team_a [alice's team]
-        A1[alice/s1] -- handoff --> A[alice]
-        A2[alice/s2] -- handoff --> A
-    end
-    subgraph team_b [bob's team]
-        B1[bob/s1] -- handoff --> B[bob]
-        B2[bob/s2] -- handoff --> B
-    end
-    A -- "forward best" --> Lead[lead 🔑]
-    B -- "forward best" --> Lead
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-teams-dark.png">
+  <img alt="Research teams: sub-agents hand off to their researcher, who forwards the best to the lead" src="docs/img/org-teams-light.png">
+</picture>
 
 ```toml
 [workflow]
@@ -320,14 +261,10 @@ python3 arpp.py --as alice spawn s1 --task "or-opt moves" --evals 5 --launch
 researchers, who fix it. A reviewer checks the fix. This works well when evaluation is
 expensive and understanding is the bottleneck.
 
-```mermaid
-flowchart LR
-    An[analyst] -- "post: finding + evidence" --> R[researcher]
-    R -- handoff --> Lead[lead 🔑]
-    Rev[reviewer] -- approve --> Lead
-    Lead -- accept --> V[(new version)]
-    V -. "new failures" .-> An
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-pipeline-dark.png">
+  <img alt="Diagnosis pipeline: analyst passes findings to a researcher, reviewer approves, lead accepts" src="docs/img/org-pipeline-light.png">
+</picture>
 
 ```toml
 [[agents]]
@@ -440,6 +377,7 @@ research.toml    goal, metric, fixtures, budget, rules      ← you configure th
 evaluate.py      scores a candidate (example: TSP)          ← replace for your domain
 target/          the code agents improve (example: solve.py)← replace for your domain
 tests/           end-to-end workflow test
+docs/diagrams/   TikZ sources of the README figures (./build.sh → docs/img/, light + dark)
 
 # created at runtime (git-ignored)
 .arpp/           ledger.jsonl, immutable versions/ and candidates/, cached results/

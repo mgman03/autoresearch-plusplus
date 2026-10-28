@@ -1,0 +1,15 @@
+\input{style}
+\begin{document}
+\begin{diagram}
+  \card{an}{0,0}{ana}{ana}{analyst}
+  \card{r}{4.3,0}{res}{alice}{researcher}
+  \card{lead}{8.6,0}{lead}{lead}{integrates}
+  \card{rev}{8.6,-2.1}{rev}{rita}{reviewer}
+  \card{v}{12.6,0}{store}{\code{v(n+1)}}{accepted version}
+  \draw[flow] (an) -- node[lbl, above] {finding} node[lbl, below] {+ evidence} (r);
+  \draw[flow] (r) -- node[lbl, above] {\code{handoff}} (lead);
+  \draw[flow] (rev) -- node[lbl, right] {\code{approve}} (lead);
+  \draw[flow] (lead) -- node[lbl, above] {\code{accept}} (v);
+  \draw[soft, draw=ana] (v.north) -- ++(0,0.9) -| node[lbl, pos=0.25, above] {new version, new failures to diagnose} (an.north);
+\end{diagram}
+\end{document}

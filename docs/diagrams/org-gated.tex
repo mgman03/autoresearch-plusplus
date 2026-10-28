@@ -1,0 +1,15 @@
+\input{style}
+\begin{document}
+\begin{diagram}
+  \card{a}{0,0.7}{res}{alice}{researcher}
+  \card{b}{0,-0.7}{res}{bob}{researcher}
+  \card{lead}{4.4,0}{lead}{lead}{integrates}
+  \card{rev}{4.4,-2.4}{rev}{rita}{reviewer}
+  \card{v}{8.8,0}{store}{\code{v(n+1)}}{only with approval}
+  \foreach \n in {a,b} {\draw[flow] (\n.east) -- (lead.west);}
+  \node[lbl] at (2.2,0.75) {\code{handoff}};
+  \draw[flow] ([xshift=-6pt]lead.south) -- node[lbl, left] {"please review"} ([xshift=-6pt]rev.north);
+  \draw[flow] ([xshift=6pt]rev.north) -- node[lbl, right] {\code{approve} / \code{changes}} ([xshift=6pt]lead.south);
+  \draw[flow] (lead) -- node[lbl, above] {\code{accept}} (v);
+\end{diagram}
+\end{document}

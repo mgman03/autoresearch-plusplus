@@ -1,0 +1,45 @@
+% Shared style for all README diagrams. Build with ./build.sh (light + dark variants).
+\documentclass{article}
+\usepackage{fontspec}
+\IfFontExistsTF{Helvetica Neue}{\setmainfont{Helvetica Neue}}{\IfFontExistsTF{Inter}{\setmainfont{Inter}}{}}
+\IfFontExistsTF{Menlo}{\setmonofont{Menlo}[Scale=0.88]}{}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc,fit,backgrounds,shapes.geometric}
+
+\ifdefined\darkmode
+  \definecolor{fg}{HTML}{E6EDF3}\definecolor{muted}{HTML}{9198A1}
+  \definecolor{card}{HTML}{161B22}\definecolor{edge}{HTML}{3D444D}
+  \definecolor{lead}{HTML}{D29922}\definecolor{res}{HTML}{4493F8}
+  \definecolor{rev}{HTML}{AB7DF8}\definecolor{ana}{HTML}{3FB950}
+  \definecolor{store}{HTML}{39C5CF}\definecolor{bad}{HTML}{F85149}
+  \definecolor{good}{HTML}{3FB950}\definecolor{page}{HTML}{0D1117}
+  \def\tint{24}
+\else
+  \definecolor{fg}{HTML}{1F2328}\definecolor{muted}{HTML}{59636E}
+  \definecolor{card}{HTML}{FFFFFF}\definecolor{edge}{HTML}{D1D9E0}
+  \definecolor{lead}{HTML}{9A6700}\definecolor{res}{HTML}{0969DA}
+  \definecolor{rev}{HTML}{8250DF}\definecolor{ana}{HTML}{1A7F37}
+  \definecolor{store}{HTML}{1B7C83}\definecolor{bad}{HTML}{CF222E}
+  \definecolor{good}{HTML}{1A7F37}\definecolor{page}{HTML}{FFFFFF}
+  \def\tint{9}
+\fi
+
+\tikzset{
+  base/.style={font=\small, text=fg, line cap=round},
+  box/.style={draw=#1, fill=#1!\tint!card, rounded corners=5pt, line width=1.1pt,
+              inner xsep=9pt, inner ysep=6pt, align=center, text=fg, minimum height=1.05cm},
+  flow/.style={-{Stealth[length=7pt,width=6pt]}, line width=1.1pt, draw=muted},
+  soft/.style={flow, dashed, dash pattern=on 4pt off 3pt},
+  lbl/.style={font=\footnotesize, text=muted, align=center},
+  group/.style={draw=edge, rounded corners=8pt, line width=1pt, dash pattern=on 5pt off 3pt, inner sep=10pt},
+  title/.style={font=\footnotesize\bfseries, text=muted},
+}
+% \card{name}{position}{color}{title}{subtitle}
+\newcommand\card[5]{\node[box=#3] (#1) at (#2) {\textbf{#4}\\[-1pt]{\footnotesize\color{muted}#5}};}
+\newcommand\code[1]{{\ttfamily #1}}
+
+% Ship each picture as a tight page with a margin.
+\newenvironment{diagram}{\setbox0=\hbox\bgroup\begin{tikzpicture}[base]}{\end{tikzpicture}\egroup
+  \pagewidth=\dimexpr\wd0+20pt\relax \pageheight=\dimexpr\ht0+\dp0+20pt\relax
+  \hoffset=-1in \voffset=-1in
+  \shipout\vbox{\kern10pt\hbox{\kern10pt\box0}}}
