@@ -180,6 +180,174 @@ are neither the author's family nor the lease holder. With the gate off, reviews
 recorded and shown, and a `changes` verdict still blocks acceptance until a later revision
 is approved. `--override "<reason>"` bypasses the gate, and the reason is recorded for everyone.
 
+## Workflows
+
+### The life of an experiment
+
+Every experiment moves through the same states, and every transition is a ledger event.
+Nothing is lost: rejected work stays visible in `arpp log`.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> registered: prereg
+    registered --> promising: eval
+    registered --> failed: eval
+    note right of failed
+        worse · no-effect
+        mixed · invalid
+    end note
+    failed --> registered: revise and eval again<br/>(max evals_per_experiment)
+    promising --> handed_off: handoff
+    handed_off --> accepted: accept<br/>(gates + holdout pass)
+    handed_off --> rejected: holdout fails or lead rejects
+    failed --> rejected: reject "lesson"
+    accepted --> [*]
+    rejected --> [*]
+```
+
+### From idea to accepted version
+
+What happens between agents when a researcher finds something, with the optional
+reviewer included:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as researcher
+    participant L as ledger
+    participant V as reviewer (optional)
+    participant Lead as lead 🔑
+    R->>L: claim area · prereg (plan before results)
+    R->>R: edit work/researcher/
+    R->>L: eval → snapshot + scores + verdict "promising"
+    R->>Lead: handoff "what changed and why"
+    Lead->>V: post "please review"
+    V->>L: diff + show → review approve / changes
+    alt changes requested
+        V-->>R: REVIEW in inbox
+        R->>L: revise → eval r2
+    end
+    Lead->>L: accept → review gate → holdout fixtures
+    L-->>R: ACCEPTED as v(n+1) — every agent runs rebase
+```
+
+### Pick an org shape
+
+You choose all of this in `research.toml`. These are four common setups, from simplest to
+most structured.
+
+**1. Flat swarm.** One lead and N equal researchers. This is the default and the easiest
+place to start.
+
+```mermaid
+flowchart LR
+    R1[researcher] -- handoff --> Lead[lead 🔑]
+    R2[researcher] -- handoff --> Lead
+    R3[researcher] -- handoff --> Lead
+    Lead -- "accept → v(n+1)" --> All((everyone rebases))
+```
+
+```toml
+[[agents]]
+name = "lead"
+role = "lead"
+runtime = "claude"
+[[agents]]
+name = "alice"
+role = "researcher"
+runtime = "claude"
+[[agents]]
+name = "bob"
+role = "researcher"
+runtime = "codex"
+```
+
+**2. Gated swarm.** Add an independent critic and make its approval mandatory. Use this when
+results are noisy or easy to game.
+
+```mermaid
+flowchart LR
+    R1[researcher] -- handoff --> Lead[lead 🔑]
+    R2[researcher] -- handoff --> Lead
+    Lead -- "please review" --> Rev[reviewer]
+    Rev -- "approve / changes" --> Lead
+    Lead -- "accept only with approval" --> V[(new version)]
+```
+
+```toml
+[review]
+required = true
+min_approvals = 1
+
+[[agents]]
+name = "rita"
+role = "reviewer"
+runtime = "claude"
+```
+
+**3. Research teams.** Each researcher runs a few sub-agents on competing hypotheses and
+forwards only the best one. The lead sees a few vetted handoffs, not dozens of raw ones.
+
+```mermaid
+flowchart LR
+    subgraph team_a [alice's team]
+        A1[alice/s1] -- handoff --> A[alice]
+        A2[alice/s2] -- handoff --> A
+    end
+    subgraph team_b [bob's team]
+        B1[bob/s1] -- handoff --> B[bob]
+        B2[bob/s2] -- handoff --> B
+    end
+    A -- "forward best" --> Lead[lead 🔑]
+    B -- "forward best" --> Lead
+```
+
+```toml
+[workflow]
+max_subagents = 3
+
+[roles.researcher]
+can = ["claim", "prereg", "eval", "handoff", "spawn"]
+evals_per_hour = 15        # shared by each researcher and its sub-agents
+```
+
+```bash
+python3 arpp.py --as alice spawn s1 --task "or-opt moves" --evals 5 --launch
+```
+
+**4. Diagnosis pipeline.** Analysts find out *why* things fail and pass evidence to
+researchers, who fix it. A reviewer checks the fix. This works well when evaluation is
+expensive and understanding is the bottleneck.
+
+```mermaid
+flowchart LR
+    An[analyst] -- "post: finding + evidence" --> R[researcher]
+    R -- handoff --> Lead[lead 🔑]
+    Rev[reviewer] -- approve --> Lead
+    Lead -- accept --> V[(new version)]
+    V -. "new failures" .-> An
+```
+
+```toml
+[[agents]]
+name = "ana"
+role = "analyst"
+runtime = "gemini"
+[[agents]]
+name = "alice"
+role = "researcher"
+runtime = "claude"
+[[agents]]
+name = "rita"
+role = "reviewer"
+runtime = "codex"
+```
+
+You can also design your own roles. A role is a name, a list of capabilities and a prompt
+file. For example, a "toolsmith" that only builds analysis tools needs `can = ["claim"]`
+and a `roles/toolsmith.md`.
+
 ## Commands
 
 | Command | Needs | What it does |
