@@ -1,0 +1,7 @@
+.arpp/
+work/
+CHECKPOINT.md
+CHECKPOINT.tmp
+__pycache__/
+*.pyc
+.DS_Store

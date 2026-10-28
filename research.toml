@@ -1,0 +1,47 @@
+# research.toml — the one file that defines WHAT the swarm researches.
+# The human edits this (and program.md). Agents never edit it.
+
+[goal]
+statement = """
+Make target/solve.py find shorter travelling-salesman tours on the fixture
+instances, within the per-instance time limit enforced by evaluate.py.
+"""
+# Directory the agents edit. Each agent gets a private copy under work/<agent>/.
+target = "target"
+# Evaluator command. arpp appends: --candidate DIR --fixtures a,b,c --seed N
+# and expects the LAST line of stdout to be JSON: {"scores": {fixture: number}, "errors": [...]}
+evaluate = "python3 evaluate.py"
+timeout_s = 900
+
+[metric]
+name = "tour length / BHH estimate"
+direction = "minimize"            # or "maximize"
+# Relative improvement of the mean dev score needed to call a candidate "promising".
+min_improvement = 0.005
+# No single fixture may get worse by more than this (relative). Protects what already works.
+max_fixture_regression = 0.02
+# At acceptance the holdout mean may not be worse than the accepted version by more than this.
+holdout_tolerance = 0.0
+
+[fixtures]
+# Agents see and iterate against dev fixtures.
+dev = ["uniform-200-1", "uniform-500-2", "clustered-300-3", "clustered-600-4", "grid-400-5", "ring-300-6"]
+# Holdout fixtures are only scored by the lease holder during `arpp accept`.
+holdout = ["uniform-800-7", "clustered-800-8", "grid-625-9", "ring-500-10"]
+# Every evaluation runs all seeds and averages them (single runs are noisy).
+seeds = [0, 1]
+
+[budget]
+# Evaluations across ALL agents per rolling hour. The last `reserve` are kept for the lease holder.
+evals_per_hour = 60
+reserve = 10
+# Revisions allowed under one pre-registration before you must write a new one.
+evals_per_experiment = 3
+
+[workflow]
+# Rotate to another area after this many consecutive non-accepted experiments there...
+rotate_after_failures = 3
+# ...or after this many minutes of work in an area without an accepted change.
+rotate_after_minutes = 60
+# The lease (sole right to accept/rollback) expires if not renewed or used.
+lease_ttl_minutes = 120
