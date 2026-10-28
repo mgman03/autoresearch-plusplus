@@ -179,7 +179,7 @@ fixtures, seeds, budget and rotation rules, with comments explaining each field.
   alongside the mean, and the holdout set is only scored at acceptance.
 - **Rotate when stuck.** `status` warns an agent after repeated failures in one area, or a long
   stretch without an accepted change there.
-- **Small and hackable.** One ~700-line stdlib script, plain JSON on disk, `fcntl` file locks.
+- **Small and hackable.** One ~800-line stdlib script, plain JSON on disk, `fcntl` file locks.
   Read it in one sitting and change whatever doesn't fit.
 
 ## Project structure
