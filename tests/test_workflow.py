@@ -87,6 +87,12 @@ class Workflow(unittest.TestCase):
         self.assertIn("HANDOFF", self.arpp("lead", "inbox"))
         self.assertIn("ACCEPTED alice-2opt as v1", self.arpp("lead", "accept", "alice-2opt"))
 
+        # The next command anyone runs tells them, without having to check
+        note = self.arpp("bob", "log")
+        self.assertIn("── arpp: 1 unread (1 decision)", note)
+        self.assertIn("workspace on v0, accepted is v1", note)
+        self.assertNotIn("── arpp", self.arpp("bob", "show", "alice-2opt", "--json"))   # machine-readable output stays clean
+
         # Everyone learns about it; stale workspaces are flagged and can be reset.
         self.assertIn("ACCEPTED alice-2opt", self.arpp("bob", "inbox"))
         self.assertIn("STALE", self.arpp("bob", "status"))

@@ -1,12 +1,13 @@
 """Command-line entry point: `python3 arpp.py <command>` or `python3 -m arpp <command>`."""
 import argparse
+import os
 import sys
 
 from . import __doc__ as package_doc
 from . import ledger
 from .commands import lead, reading, research, setup
 from .config import load_config
-from .reports import refresh_views
+from .reports import notices, refresh_views
 from .state import replay
 from .util import Fail
 
@@ -31,6 +32,19 @@ def build_parser():
     return ap
 
 
+QUIET = {"status", "inbox", "prompt", "launch", "hook"}   # commands whose output is the notice, or machine-read
+
+
+def show_notices(args, cfg):
+    """Push what needs attention instead of relying on agents to check (unread, stale, rotate)."""
+    agent = getattr(args, "agent", None) or os.environ.get("ARPP_AGENT")
+    if not agent or args.cmd in QUIET or getattr(args, "json", False) or not ledger.LEDGER.exists():
+        return
+    lines = notices(cfg, replay(), agent)
+    if lines:
+        print("── arpp: " + " · ".join(lines))
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
@@ -38,6 +52,7 @@ def main(argv=None):
         before = ledger.size()
         try:
             args.fn(args, cfg)
+            show_notices(args, cfg)
         finally:
             # Keep .arpp/views/ in step with the ledger whenever a command changed what they show.
             if ledger.size() != before and ledger.changed_views_since(before):

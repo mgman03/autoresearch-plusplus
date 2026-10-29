@@ -262,6 +262,31 @@ def write_checkpoint(cfg, s, me=None):
     return build_status(cfg, s, me) if me else text
 
 
+def notices(cfg, s, agent):
+    """What needs this agent's attention right now, in a few words (shown after every command)."""
+    me = s["agents"].get(agent)
+    if not me or me["retired"]:
+        return []
+    out = []
+    cursor = s["cursors"].get(agent, "")
+    unread = [m for m in s["messages"] if m["agent"] != agent and m["ts"] > cursor and (not m.get("to") or m["to"] == agent)]
+    unread += [d for d in s["decisions"] if d["agent"] != agent and d["ts"] > cursor]
+    if unread:
+        kinds = Counter({"handoff": "handoff", "review": "review"}.get(m["kind"], "decision" if m["kind"] in
+                        ("accept", "reject", "rollback") else "message") for m in unread)
+        out.append(f"{len(unread)} unread (" + ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k, n in kinds.items())
+                   + ") → arpp inbox")
+    if me["base"] != s["accepted"]:
+        out.append(f"workspace on {me['base']}, accepted is {s['accepted']} → arpp rebase")
+    out += [w.split(": ", 1)[1] for w in rotation_warnings(s, cfg) if w.startswith(agent + ":")]
+    holder = s["lease"] and s["lease"]["holder"]
+    if holder == agent:
+        left = cfg["workflow"]["lease_ttl_minutes"] - (now() - parse_iso(s["lease"]["renewed"])).total_seconds() / 60
+        if 0 < left < 15:
+            out.append(f"lease expires in {left:.0f} min → arpp lease renew")
+    return out
+
+
 def inbox_lines(s, agent, show_all=False):
     cursor = s["cursors"].get(agent, "")
     out = []
