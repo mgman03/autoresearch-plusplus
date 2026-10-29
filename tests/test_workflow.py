@@ -192,30 +192,30 @@ class Workflow(unittest.TestCase):
         self.assertIn("alice-2opt", out)
         self.assertIn("looks like existing local-search", out)
 
-        # naming: areas are normalised, ids are checked, run-together words are pointed out
+        # naming: areas are normalised, ids are checked, run-together words are split before storing
         out = self.arpp("bob", "prereg", "bob-glued", "--area", "Local Search", "--criteria", "c",
-                        "--hypothesis", "fullriskDijkstra led84ownfuel and better routes")
-        self.assertIn("write words separately", out)
-        self.assertIn("fullriskDijkstra", out)
+                        "--hypothesis", "fullriskDijkstra led84ownfuel and better routes, see `fooBar()`")
+        self.assertIn("tidied run-together words", out)
+        show = self.arpp("bob", "show", "bob-glued")
+        self.assertIn("full risk Dijkstra led 84 own fuel and better routes, see `fooBar()`", show)  # code left alone
+        self.assertIn("fullriskDijkstra", self.arpp("bob", "show", "bob-glued", "--json"))   # original kept as raw
         self.assertIn("local-search", self.arpp("bob", "areas"))
         self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
                                                        "--criteria", "c", ok=False))
-        self.assertIn("arpp amend bob-glued", out)
-        # every write command points out run-together words, not only prereg
-        self.assertIn("write words separately", self.arpp("bob", "post", "routeDijkstrafailsonclusters"))
+        # every write command tidies, not only prereg
+        self.assertIn("tidied", self.arpp("bob", "post", "routeDijkstrafailsonclusters"))
         self.arpp("bob", "prereg", "bob-clean2", "--area", "x", "--hypothesis", "h", "--criteria", "c")
-        out = self.arpp("bob", "reject", "bob-clean2", "worse", "--lesson", "greedyEdge too slow above500cities")
-        self.assertIn("write words separately", out)
-        self.assertIn("arpp amend bob-clean2 --lesson", out)
+        self.assertIn("tidied", self.arpp("bob", "reject", "bob-clean2", "worse", "--lesson", "greedyEdge slow above500cities"))
+        self.assertIn("greedy Edge slow above 500 cities", self.arpp("bob", "show", "bob-clean2"))
+        # amend keeps history
         out = self.arpp("bob", "amend", "bob-glued", "--hypothesis", "full risk Dijkstra led to 84 own fuel and better routes")
         self.assertIn("amended bob-glued: hypothesis", out)
         show = self.arpp("bob", "show", "bob-glued")
         self.assertIn("full risk Dijkstra led to 84", show)
         self.assertIn("**Amended:**", show)
-        self.assertIn("fullriskDijkstra", self.arpp("bob", "show", "bob-glued", "--json"))   # old text is kept
         self.arpp("alice", "amend", "bob-glued", "--hypothesis", "x", ok=False)               # not alice's
-        self.assertNotIn("write words separately", self.arpp("bob", "prereg", "bob-clean", "--area", "x",
-                                                              "--hypothesis", "try 2-opt on 800 cities", "--criteria", "c"))
+        self.assertNotIn("tidied", self.arpp("bob", "prereg", "bob-clean", "--area", "x",
+                                              "--hypothesis", "try 2-opt on 800 cities with v3", "--criteria", "c"))
 
         # search ranks experiments, lessons and messages, with filters
         self.assertIn("bob-greedy", self.arpp("alice", "search", "too slow"))

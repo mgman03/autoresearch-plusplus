@@ -1,5 +1,6 @@
 """The research loop: claim, prereg, eval, combine, suggest, tag, handoff, review, reject,
 post and inbox."""
+import re
 from collections import Counter
 
 from .. import combine
@@ -9,18 +10,51 @@ from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..reports import inbox_lines
 from ..search import closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, similar_areas
-from ..text import run_together
+from ..text import learn, run_together, tidy
 from ..state import CLOSED, family, known_areas, known_tags, lease_holder, outcome, replay
 from ..util import Fail, iso
-from ..workspace import rel_path, workspace
+from ..workspace import rel_path, version_dir, workspace
 
 
-def warn_run_together(*texts, fix=None):
-    """Point out words written without spaces: search splits them, but people read them as written."""
-    glued = run_together(" ".join(t for t in texts if t))
-    if glued:
-        print(f"⚠ write words separately so others can read and find this: {', '.join(glued[:5])}"
-              + (f"\n  {fix}" if fix else ""))
+def learn_project_vocabulary():
+    """Teach the splitter names agents already write as separate words, and the identifiers in
+    the accepted version's code (kept whole), so 'Rythopening' -> 'Ryth opening'."""
+    s = replay()
+    texts = [m.get("text", "") for m in s["messages"]]
+    for e in s["experiments"].values():
+        texts += [e.get(k) or "" for k in ("hypothesis", "evidence", "change", "lesson")]
+    names = Counter(w for t in texts for w in re.findall(r"(?<![A-Za-z0-9])[A-Z][a-z]{2,}(?![A-Za-z0-9])", t))
+    idents = set()
+    if s["accepted"]:
+        for f in version_dir(s["accepted"]).rglob("*"):
+            if f.is_file() and f.stat().st_size < 1_000_000:
+                idents |= {w for w in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{3,}\b", f.read_text(errors="ignore"))
+                           if re.search(r"[a-z][A-Z]", w)}
+    learn([w for w, n in names.items() if n >= 2], idents)
+
+
+def tidy_fields(cfg, fields, fix=None):
+    """Split run-together words in text fields before they are stored ([text] tidy). Returns
+    (tidied fields, the originals of the fields that changed). With tidy off, only warns."""
+    if not cfg["text"]["tidy"]:
+        glued = run_together(" ".join(v for v in fields.values() if isinstance(v, str)))
+        if glued:
+            print(f"⚠ write words separately so others can read and find this: {', '.join(glued[:5])}"
+                  + (f"\n  {fix}" if fix else ""))
+        return fields, {}
+    if any(isinstance(v, str) and run_together(v) for v in fields.values()):
+        learn_project_vocabulary()
+    out, raw, changes = {}, {}, []
+    for k, v in fields.items():
+        new, changed = tidy(v) if isinstance(v, str) else (v, [])
+        out[k] = new
+        if changed:
+            raw[k] = v
+            changes += changed
+    if changes:
+        shown = ", ".join(f"{a} -> {b}" for a, b in changes[:4]) + (" …" if len(changes) > 4 else "")
+        print(f"tidied run-together words before storing: {shown} (original kept in the ledger)")
+    return out, raw
 
 
 def cmd_claim(args, cfg):
@@ -55,14 +89,14 @@ def cmd_unclaim(args, cfg):
 def cmd_prereg(args, cfg):
     agent = require_agent(args)
     require_init()
-    plan = {"area": norm_area(args.area), "hypothesis": args.hypothesis, "evidence": args.evidence,
-            "change": args.change, "criteria": args.criteria, "risks": args.risks, "tags": parse_tags(args.tags)}
+    text, raw = tidy_fields(cfg, {"hypothesis": args.hypothesis, "evidence": args.evidence, "change": args.change,
+                                  "criteria": args.criteria, "risks": args.risks},
+                            fix=f"fix it with `arpp amend {args.exp} --hypothesis \"...\"`")
+    plan = {"area": norm_area(args.area), **text, "tags": parse_tags(args.tags), **({"raw": raw} if raw else {})}
     s = register_experiment(cfg, agent, args.exp, plan)
     print(f"pre-registered {args.exp} on {s['accepted']}. Now edit {rel_path(workspace(agent))}/ "
           f"and run `arpp eval {args.exp}`.")
     warn_about_prior_work(cfg, s, args.exp, plan)
-    warn_run_together(*(plan[k] for k in ("hypothesis", "evidence", "change", "criteria", "risks")),
-                      fix=f"fix it with `arpp amend {args.exp} --hypothesis \"...\"` (any text field; the old text is kept)")
 
 
 def warn_about_prior_work(cfg, s, exp_id, plan):
@@ -106,9 +140,10 @@ def cmd_eval(args, cfg):
 def cmd_combine(args, cfg):
     agent = require_agent(args)
     require_init()
+    text, _ = tidy_fields(cfg, {"hypothesis": args.hypothesis, "criteria": args.criteria})
     _, plan, results, warnings, old = create_combination(
-        cfg, agent, args.exp, args.parents, area=args.area, hypothesis=args.hypothesis,
-        criteria=args.criteria, tags=parse_tags(args.tags))
+        cfg, agent, args.exp, args.parents, area=args.area, hypothesis=text["hypothesis"],
+        criteria=text["criteria"], tags=parse_tags(args.tags))
     for w in warnings:
         print(w)
     ws = rel_path(workspace(agent))
@@ -165,6 +200,7 @@ def cmd_amend(args, cfg):
         raise Fail("nothing to amend: pass e.g. --hypothesis \"...\" (fields: " + ", ".join(AMENDABLE) + ")")
     if "area" in fields:
         fields["area"] = norm_area(fields["area"])
+    fields, raw = tidy_fields(cfg, fields)
     with locked():
         s = replay()
         e = s["experiments"].get(args.exp)
@@ -180,9 +216,8 @@ def cmd_amend(args, cfg):
         c = s["claims"].get(fields.get("area", e["area"]))
         if "area" in fields and c and c["agent"] not in family(s, e["agent"]):
             raise Fail(f"area '{fields['area']}' is claimed by {c['agent']}")
-        append("amend", agent, exp=args.exp, fields=fields)
+        append("amend", agent, exp=args.exp, fields=fields, **({"raw": raw} if raw else {}))
     print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
-    warn_run_together(*(v for k, v in fields.items() if k != "area"))
 
 
 def cmd_tag(args, cfg):
@@ -220,9 +255,9 @@ def cmd_handoff(args, cfg):
             raise Fail(f"sub-agents hand off to their parent ({parent}), who combines or forwards it")
         if args.to not in s["agents"]:
             raise Fail(f"no agent {args.to}")
-        append("handoff", agent, exp=args.exp, to=args.to, text=args.text)
+        text, raw = tidy_fields(cfg, {"text": args.text})
+        append("handoff", agent, exp=args.exp, to=args.to, **text, **({"raw": raw} if raw else {}))
     print(f"handed {args.exp} to {args.to}")
-    warn_run_together(args.text)
 
 
 def cmd_review(args, cfg):
@@ -239,9 +274,9 @@ def cmd_review(args, cfg):
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
         rev = e["evals"][-1]["rev"]
-        append("review", agent, exp=args.exp, rev=rev, verdict=args.verdict, text=args.text)
+        text, raw = tidy_fields(cfg, {"text": args.text})
+        append("review", agent, exp=args.exp, rev=rev, verdict=args.verdict, **text, **({"raw": raw} if raw else {}))
     print(f"{args.verdict} recorded on {args.exp} r{rev}")
-    warn_run_together(args.text)
 
 
 def cmd_reject(args, cfg):
@@ -256,19 +291,19 @@ def cmd_reject(args, cfg):
             raise Fail("only the author, its parent or the lease holder can reject")
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
-        append("reject", agent, exp=args.exp, reason=args.reason, lesson=args.lesson)
+        text, raw = tidy_fields(cfg, {"reason": args.reason, "lesson": args.lesson},
+                                fix=f"the lesson is what others will find; `arpp amend {args.exp} --lesson \"...\"`")
+        append("reject", agent, exp=args.exp, **text, **({"raw": raw} if raw else {}))
     print(f"rejected {args.exp}: recorded so nobody repeats it blindly")
-    warn_run_together(args.reason, args.lesson,
-                      fix=f"the lesson is what others will find; fix it with `arpp amend {args.exp} --lesson \"...\"`")
 
 
 def cmd_post(args, cfg):
     agent = require_agent(args)
     require_init()
+    text, raw = tidy_fields(cfg, {"text": args.text})
     with locked():
-        append("msg", agent, to=args.to, text=args.text)
+        append("msg", agent, to=args.to, **text, **({"raw": raw} if raw else {}))
     print("posted" + (f" to {args.to}" if args.to else " to everyone"))
-    warn_run_together(args.text)
 
 
 def cmd_inbox(args, cfg):

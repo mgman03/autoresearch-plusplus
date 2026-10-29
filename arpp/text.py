@@ -31,6 +31,21 @@ def _costs():
     return costs, max(map(len, words))
 
 
+_project_words = {}      # extra vocabulary: names agents already write as separate words
+_identifiers = set()     # names from the code under research: never split
+
+
+def learn(words=(), identifiers=()):
+    """Teach the splitter project vocabulary ('Ryth', 'Tavi') and code identifiers to keep whole."""
+    new = {w.lower() for w in words if len(w) >= 3} - set(_project_words)
+    ident = set(identifiers) - _identifiers
+    if new or ident:
+        _project_words.update({w: 6.0 for w in new})   # about as cheap as a common English word
+        _identifiers.update(ident)
+        segment_word.cache_clear()
+        searchable.cache_clear()
+
+
 @functools.lru_cache(maxsize=1 << 16)
 def segment_word(run):
     """Most likely split of one run of letters into words: 'ownfueland' -> 'own fuel and'.
@@ -39,7 +54,7 @@ def segment_word(run):
     low = run.lower()
     best = [(0.0, 0)]  # best[i] = (cost of the best split of low[:i], length of its last word)
     for i in range(1, len(low) + 1):
-        best.append(min((best[i - k][0] + costs.get(low[i - k:i], 9e9), k)
+        best.append(min((best[i - k][0] + _project_words.get(low[i - k:i], costs.get(low[i - k:i], 9e9)), k)
                         for k in range(1, min(i, longest) + 1)))
     parts, i = [], len(low)
     while i > 0:
@@ -59,3 +74,36 @@ def searchable(text):
 def run_together(text):
     """Words in `text` that look like several words written without spaces."""
     return [w for w in GLUED.findall(text or "") if not re.fullmatch(r"[a-z]+\d+", w)]
+
+
+CODE_SPAN = re.compile(r"`[^`]*`")
+CODE_CHARS = re.compile(r"[_./\\()\[\]{}:=<>@#$]")
+LABEL = re.compile(r"\b([A-Za-z]{1,2}) (\d+)\b")   # keep short labels such as v18, M89, r2 together
+
+
+def tidy(text):
+    """Split clearly run-together words before text is stored: 'fullriskDijkstra led84own'
+    -> 'full risk Dijkstra led 84 own'. Only words with a case or digit change inside are
+    touched; code spans, paths and identifiers are left alone. Returns (text, changed words)."""
+    if not text or not run_together(text):
+        return text, []
+    changed, out, last = [], [], 0
+    for span in CODE_SPAN.finditer(text + "``"):          # process the text between code spans
+        out.append(_tidy_plain(text[last:span.start()], changed))
+        out.append(text[span.start():span.end()] if span.start() < len(text) else "")
+        last = span.end()
+    return "".join(out), changed
+
+
+def _tidy_plain(text, changed):
+    def fix(m):
+        word = m.group(0)
+        if CODE_CHARS.search(word) or re.fullmatch(r"[a-z]+\d+", word) or word in _identifiers:
+            return word
+        # The word is already known to be glued, so split shorter letter runs than search does.
+        parts = RUN_TOGETHER.sub(" ", word)
+        new = LABEL.sub(r"\1\2", re.sub(r"[A-Za-z]{5,}", lambda m: segment_word(m.group(0)), parts))
+        if new != word:
+            changed.append((word, new))
+        return new
+    return GLUED.sub(fix, text)

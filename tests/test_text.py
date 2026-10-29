@@ -1,0 +1,39 @@
+"""Unit tests for splitting run-together words (arpp/text.py).
+
+Run: python3 -m unittest discover tests
+"""
+import re
+import sys
+import unittest
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from arpp import text  # noqa: E402
+
+
+class Tidy(unittest.TestCase):
+    def test_splits_run_together_words(self):
+        self.assertEqual(text.tidy("fullriskDijkstra led84ownfueland1error")[0],
+                         "full risk Dijkstra led 84 own fuel and 1 error")
+        self.assertEqual(text.tidy("avoidRenretaliationwhilecarrying")[0], "avoid Ren retaliation while carrying")
+
+    def test_leaves_clean_text_code_and_labels_alone(self):
+        clean = "try 2-opt and a kd-tree on v3 with r2, see map_fallback.cpp"
+        self.assertEqual(text.tidy(clean), (clean, []))
+        self.assertEqual(text.tidy("see `fooBarBaz()` now")[0], "see `fooBarBaz()` now")
+        self.assertIn("v18 five opening", text.tidy("v18fiveopening")[0])      # short labels stay together
+
+    def test_never_changes_numbers(self):
+        for t in ("Monolith424vs63, 5deaths132lost66held", "bank48failedonline at 0.649683", "E64-H528 wins3of4"):
+            new, _ = text.tidy(t)
+            self.assertEqual(Counter(re.findall(r"\d+", t)), Counter(re.findall(r"\d+", new)), new)
+
+    def test_project_vocabulary(self):
+        text.learn(words=["Ryth"], identifiers=["DisengageGuard"])
+        self.assertEqual(text.tidy("Rythopening")[0], "Ryth opening")
+        self.assertEqual(text.tidy("use DisengageGuard here")[0], "use DisengageGuard here")
+
+
+if __name__ == "__main__":
+    unittest.main()
