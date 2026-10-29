@@ -201,6 +201,12 @@ class Workflow(unittest.TestCase):
         self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
                                                        "--criteria", "c", ok=False))
         self.assertIn("arpp amend bob-glued", out)
+        # every write command points out run-together words, not only prereg
+        self.assertIn("write words separately", self.arpp("bob", "post", "routeDijkstrafailsonclusters"))
+        self.arpp("bob", "prereg", "bob-clean2", "--area", "x", "--hypothesis", "h", "--criteria", "c")
+        out = self.arpp("bob", "reject", "bob-clean2", "worse", "--lesson", "greedyEdge too slow above500cities")
+        self.assertIn("write words separately", out)
+        self.assertIn("arpp amend bob-clean2 --lesson", out)
         out = self.arpp("bob", "amend", "bob-glued", "--hypothesis", "full risk Dijkstra led to 84 own fuel and better routes")
         self.assertIn("amended bob-glued: hypothesis", out)
         show = self.arpp("bob", "show", "bob-glued")

@@ -15,6 +15,14 @@ from ..util import Fail, iso
 from ..workspace import rel_path, workspace
 
 
+def warn_run_together(*texts, fix=None):
+    """Point out words written without spaces: search splits them, but people read them as written."""
+    glued = run_together(" ".join(t for t in texts if t))
+    if glued:
+        print(f"⚠ write words separately so others can read and find this: {', '.join(glued[:5])}"
+              + (f"\n  {fix}" if fix else ""))
+
+
 def cmd_claim(args, cfg):
     agent = require_agent(args)
     require_init()
@@ -53,10 +61,8 @@ def cmd_prereg(args, cfg):
     print(f"pre-registered {args.exp} on {s['accepted']}. Now edit {rel_path(workspace(agent))}/ "
           f"and run `arpp eval {args.exp}`.")
     warn_about_prior_work(cfg, s, args.exp, plan)
-    glued = run_together(" ".join(plan[k] for k in ("hypothesis", "evidence", "change", "criteria", "risks")))
-    if glued:
-        print(f"⚠ write words separately so others can find this: {', '.join(glued[:5])}\n"
-              f"  fix it with `arpp amend {args.exp} --hypothesis \"...\"` (any text field; the old text is kept)")
+    warn_run_together(*(plan[k] for k in ("hypothesis", "evidence", "change", "criteria", "risks")),
+                      fix=f"fix it with `arpp amend {args.exp} --hypothesis \"...\"` (any text field; the old text is kept)")
 
 
 def warn_about_prior_work(cfg, s, exp_id, plan):
@@ -176,9 +182,7 @@ def cmd_amend(args, cfg):
             raise Fail(f"area '{fields['area']}' is claimed by {c['agent']}")
         append("amend", agent, exp=args.exp, fields=fields)
     print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
-    glued = run_together(" ".join(v for k, v in fields.items() if k != "area"))
-    if glued:
-        print(f"⚠ still run-together: {', '.join(glued[:5])}")
+    warn_run_together(*(v for k, v in fields.items() if k != "area"))
 
 
 def cmd_tag(args, cfg):
@@ -218,6 +222,7 @@ def cmd_handoff(args, cfg):
             raise Fail(f"no agent {args.to}")
         append("handoff", agent, exp=args.exp, to=args.to, text=args.text)
     print(f"handed {args.exp} to {args.to}")
+    warn_run_together(args.text)
 
 
 def cmd_review(args, cfg):
@@ -236,6 +241,7 @@ def cmd_review(args, cfg):
         rev = e["evals"][-1]["rev"]
         append("review", agent, exp=args.exp, rev=rev, verdict=args.verdict, text=args.text)
     print(f"{args.verdict} recorded on {args.exp} r{rev}")
+    warn_run_together(args.text)
 
 
 def cmd_reject(args, cfg):
@@ -252,6 +258,8 @@ def cmd_reject(args, cfg):
             raise Fail(f"{args.exp} is already {e['status']}")
         append("reject", agent, exp=args.exp, reason=args.reason, lesson=args.lesson)
     print(f"rejected {args.exp}: recorded so nobody repeats it blindly")
+    warn_run_together(args.reason, args.lesson,
+                      fix=f"the lesson is what others will find; fix it with `arpp amend {args.exp} --lesson \"...\"`")
 
 
 def cmd_post(args, cfg):
@@ -260,6 +268,7 @@ def cmd_post(args, cfg):
     with locked():
         append("msg", agent, to=args.to, text=args.text)
     print("posted" + (f" to {args.to}" if args.to else " to everyone"))
+    warn_run_together(args.text)
 
 
 def cmd_inbox(args, cfg):
