@@ -19,10 +19,6 @@ def parse_iso(s):
     return dt.datetime.fromisoformat(s)
 
 
-def minutes_ago(minutes):
-    return now() - dt.timedelta(minutes=minutes)
-
-
 def fmt(x, pct=False):
     if x is None:
         return "-"
