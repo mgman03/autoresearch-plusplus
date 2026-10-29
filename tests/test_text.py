@@ -31,7 +31,7 @@ class Tidy(unittest.TestCase):
 
     def test_project_vocabulary(self):
         text.learn(words=["Ryth"], identifiers=["DisengageGuard"])
-        self.assertEqual(text.tidy("Rythopening")[0], "Ryth opening")
+        self.assertEqual(text.tidy("CornersRythopening")[0], "Corners Ryth opening")
         self.assertEqual(text.tidy("use DisengageGuard here")[0], "use DisengageGuard here")
 
 

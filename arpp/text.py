@@ -18,7 +18,7 @@ from pathlib import Path
 WORDS = Path(__file__).with_name("data") / "words.txt.gz"
 RUN_TOGETHER = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 LONG_RUN = re.compile(r"[A-Za-z]{8,}")
-GLUED = re.compile(r"\b\w*(?:[a-z]{2}[A-Z][a-z]|[a-z]{2}\d+[a-z]{2})\w*\b")
+GLUED = re.compile(r"\b\w*(?:[a-z]{2}[A-Z][a-z]|[A-Za-z]\d+[a-z]{2})\w*\b")
 
 
 @functools.lru_cache(maxsize=1)
