@@ -92,9 +92,17 @@ def evaluate_experiment(cfg, agent, exp_id):
             best_id, best_mean, gain = combine.synergy(cfg, cand, pres)
             extra = {"parent_means": {k: v["mean"] for k, v in pres.items()}, "synergy": gain, "best_parent": best_id}
             lines.append(f"vs best parent ({best_id}): {fmt(gain, True)}")
+            fixture, pid, loss = combine.parent_fixture_regression(cfg, cand, pres) or (None, None, 0.0)
+            if fixture:
+                extra["worst_vs_parents"] = {"fixture": fixture, "parent": pid, "change": loss}
+                lines.append(f"worst fixture vs parents: {fixture} {fmt(loss, True)} vs {pid}")
             if verdict == "promising" and gain < cfg["metric"]["min_improvement"]:
                 verdict = "no-synergy"
                 extra["lesson"] = combine.no_synergy_lesson(list(pres), best_id, cand["mean"], best_mean, gain)
+            elif verdict == "promising" and -loss > cfg["metric"]["parent_fixture_regression"]:
+                verdict = "mixed"
+                lines.append(f"mixed: on {fixture} the combination loses {-loss:.2%} against {pid} alone "
+                             f"(allowed: {cfg['metric']['parent_fixture_regression']:.1%}); the ideas interfere there")
         columns = [(base_v, base)] + [(pid, r) for pid, r in pres.items()] + [("combined", cand)]
     else:
         columns = [(base_v, base), ("candidate", cand)]

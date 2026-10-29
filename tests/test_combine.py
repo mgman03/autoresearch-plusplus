@@ -1,5 +1,5 @@
 """Combining experiments, on a toy project where every outcome is predictable: each fixture's
-score is 1 + the number of "GOOD" markers in one file of the candidate.
+score is 1 + the number of "GOOD" minus "BAD" markers in one file of the candidate.
 
 Run: python3 -m unittest discover tests
 """
@@ -18,7 +18,10 @@ ap = argparse.ArgumentParser()
 for a in ("--candidate", "--fixtures", "--seed"): ap.add_argument(a)
 a = ap.parse_args()
 d = pathlib.Path(a.candidate)
-count = lambda f: (d / f).read_text().count("GOOD") if (d / f).exists() else 0
+text = lambda f: (d / f).read_text() if (d / f).exists() else ""
+count = lambda f: text(f).count("GOOD") - text(f).count("BAD")
+if "PART1" in text("a.txt") and "PART2" in text("b.txt"):
+    raise SystemExit("the two halves clash")   # fine alone, broken together
 scores = {"fa": 1 + count("a.txt"), "fb": 1 + count("b.txt"), "fab": 1 + count("a.txt") + count("b.txt")}
 print(json.dumps({"scores": {f: scores[f] for f in a.fixtures.split(",")}, "errors": []}))
 '''
@@ -43,6 +46,22 @@ embed = ""
 '''
 
 
+MODULE = """def f():
+    x = 1
+    y = 2
+    z = 3
+    w = 4
+    v = 5
+    u = 6
+    t = 7
+    return x
+
+
+def g():
+    return 2
+"""
+
+
 class Combine(unittest.TestCase):
     def setUp(self, auto=False):
         self.dir = Path(tempfile.mkdtemp())
@@ -52,7 +71,8 @@ class Combine(unittest.TestCase):
         (self.dir / "research.toml").write_text(CONFIG.replace("AUTO", "true" if auto else "false"))
         (self.dir / "target").mkdir()
         for name in ("a.txt", "b.txt", "c.txt"):
-            (self.dir / "target" / name).write_text("line1\nline2\nline3\n")
+            (self.dir / "target" / name).write_text("".join(f"line{i}\n" for i in range(1, 13)))
+        (self.dir / "target" / "m.py").write_text(MODULE)
         self.arpp("lead", "init")
         for agent in ("alice", "bob"):
             self.arpp(agent, "join")
@@ -66,8 +86,9 @@ class Combine(unittest.TestCase):
         self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
-    def experiment(self, agent, exp, area, file, old="line2", new="line2 GOOD"):
-        """Pre-register, make the change in the agent's workspace, evaluate."""
+    def experiment(self, agent, exp, area, file, old="line2\n", new="line2 GOOD\n"):
+        """Start from a clean workspace, pre-register, make the change, evaluate."""
+        self.arpp(agent, "join", "--reset")
         self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", f"edit {file}", "--criteria", "c")
         path = self.dir / "work" / agent.replace("/", "--") / file
         path.write_text(path.read_text().replace(old, new))
@@ -116,11 +137,45 @@ class Combine(unittest.TestCase):
 
     def test_conflicting_changes_are_reported(self):
         self.experiment("alice", "A", "area-a", "a.txt")
-        self.experiment("bob", "D", "area-d", "a.txt", new="line2 GOOD GOOD")   # same line as A
+        self.experiment("bob", "D", "area-d", "a.txt", new="line2 GOOD GOOD\n")   # same line as A
         out = self.arpp("alice", "combine", "AD", "A", "D")
         self.assertIn("D: CONFLICTS", out)
         self.assertIn("resolve the *.rej files", out)
         self.assertTrue(list((self.dir / "work/alice").glob("*.rej")))
+
+    def test_overlapping_changes_are_flagged(self):
+        self.experiment("alice", "A", "area-a", "a.txt")
+        self.experiment("bob", "E", "area-e", "a.txt", old="line10\n", new="line10 GOOD\n")  # same file, far away
+        out = self.arpp("alice", "combine", "AE", "A", "E")
+        self.assertIn("E: applied cleanly", out)
+        self.assertIn("A and E both change (file) in a.txt", out)
+        # in Python files the warning names the function both parents changed
+        self.experiment("alice", "F1", "area-f", "m.py", old="x = 1", new="x = 10")
+        self.experiment("bob", "F2", "area-f2", "m.py", old="t = 7", new="t = 70")
+        self.experiment("bob", "G", "area-g", "m.py", old="return 2", new="return 3")
+        out = self.arpp("alice", "combine", "F12", "F1", "F2")
+        self.assertIn("F1 and F2 both change f() in m.py", out)
+        self.assertNotIn("both change", self.arpp("alice", "combine", "F1G", "F1", "G"))
+
+    def test_smoke_check_catches_changes_that_break_each_other(self):
+        self.experiment("alice", "P1", "area-a", "a.txt", new="line2 GOOD PART1\n")
+        self.experiment("bob", "P2", "area-b", "b.txt", new="line2 GOOD PART2\n")
+        out = self.arpp("alice", "combine", "P12", "P1", "P2")
+        self.assertIn("smoke check on fa failed", out)
+        self.assertIn("✓ smoke check", self.arpp("alice", "combine", "P1only", "P1"))
+
+    def test_combination_must_not_lose_a_fixture_against_a_parent(self):
+        self.experiment("alice", "A", "area-a", "a.txt")
+        # B is great on fb but adds a BAD marker to a.txt, far from A's edit
+        self.experiment("bob", "B", "area-b", "b.txt", new="line2 GOOD GOOD GOOD\n")
+        path = self.dir / "work/bob/a.txt"
+        path.write_text(path.read_text().replace("line10\n", "line10 BAD\n"))
+        self.arpp("bob", "prereg", "Bbad", "--area", "area-b", "--hypothesis", "h", "--criteria", "c")
+        self.assertIn("verdict: mixed", self.arpp("bob", "eval", "Bbad"))
+        self.arpp("alice", "combine", "ABbad", "A", "Bbad")
+        out = self.arpp("alice", "eval", "ABbad")
+        self.assertIn("worst fixture vs parents: fa -50.00% vs A", out)
+        self.assertIn("verdict: mixed", out)
 
     def test_validation(self):
         self.experiment("alice", "A", "area-a", "a.txt")

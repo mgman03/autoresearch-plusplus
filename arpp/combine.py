@@ -5,6 +5,8 @@ version with each parent's change (its candidate minus the version it was built 
 applied as a patch. It only counts as promising if it beats the accepted version AND every
 parent on its own; otherwise the verdict is `no-synergy` and the lesson is recorded.
 """
+import ast
+import re
 from itertools import combinations
 
 from .evaluation import rel
@@ -74,6 +76,76 @@ def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None,
         "tags": sorted({t for e in parents for t in (e.get("tags") or [])} | set(tags)),
         "parents": [e["id"] for e in parents],
     }
+
+
+def changed_lines(patch):
+    """{file: set of line numbers in the old version touched by the patch} (insertions count
+    as touching the line they are inserted before)."""
+    out, path, old = {}, None, 0
+    for line in patch.splitlines():
+        if line.startswith("--- "):
+            path = None
+        elif line.startswith("+++ "):
+            path = line[4:].split("\t")[0].split("/", 1)[-1]
+            out.setdefault(path, set())
+        elif line.startswith("@@"):
+            old = int(re.match(r"@@ -(\d+)", line).group(1))
+        elif path is not None and line[:1] == "-":
+            out[path].add(old)
+            old += 1
+        elif path is not None and line[:1] == "+":
+            out[path].add(old)
+        elif path is not None and line[:1] == " ":
+            old += 1
+    return out
+
+
+def functions_touched(source, lines):
+    """Names of the functions/classes (innermost) whose bodies contain any of `lines`."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+    spans = [(n.lineno, n.end_lineno, n.name) for n in ast.walk(tree)
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+    names = set()
+    for ln in lines:
+        inside = [s for s in spans if s[0] <= ln <= s[1]]
+        names.add(min(inside, key=lambda s: s[1] - s[0])[2] + "()" if inside else "module level")
+    return names
+
+
+def overlaps(parents):
+    """Places changed by more than one parent: [(file, what, [parent ids])]. Patches that apply
+    cleanly can still clash here, so these deserve a look before spending an evaluation."""
+    touched = {}
+    for e in parents:
+        base = version_dir(last_eval(e)["base"])
+        for path, lines in changed_lines(parent_patch(e)).items():
+            src = base / path
+            if path.endswith(".py") and src.exists():
+                where = functions_touched(src.read_text(), lines)
+            else:
+                where = {"(file)"}
+            for w in where:
+                touched.setdefault((path, w), []).append(e["id"])
+    return [(path, w, ids) for (path, w), ids in sorted(touched.items()) if len(ids) > 1]
+
+
+def parent_fixture_regression(cfg, cand, parent_results):
+    """The combination's worst fixture compared with the best parent on that fixture:
+    (fixture, parent id, relative change). Negative = the combination lost ground."""
+    sign = 1 if cfg["metric"]["direction"] == "maximize" else -1
+    worst = None
+    for f, c in cand["scores"].items():
+        scored = [(pid, r["scores"][f]) for pid, r in parent_results.items() if f in r["scores"]]
+        if not scored:
+            continue
+        pid, best = max(scored, key=lambda x: sign * x[1])
+        change = rel(cfg, c, best)
+        if worst is None or change < worst[2]:
+            worst = (f, pid, change)
+    return worst
 
 
 def synergy(cfg, cand, parent_results):

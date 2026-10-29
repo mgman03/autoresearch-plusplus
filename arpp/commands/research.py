@@ -3,6 +3,7 @@ post and inbox."""
 from collections import Counter
 
 from .. import combine
+from ..evaluation import run_evaluator
 from ..experiments import create_combination, evaluate_experiment, register as register_experiment
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
@@ -99,10 +100,31 @@ def cmd_combine(args, cfg):
           + (f" (previous workspace kept at {rel_path(old)}/)" if old else ""))
     for pid, clean, out in results:
         print(f"  {pid}: {'applied cleanly' if clean else 'CONFLICTS'}" + (f"\n    {out}" if out and not clean else ""))
-    if all(clean for _, clean, _ in results):
-        print(f"next: `arpp eval {args.exp}` scores it against the accepted version and against each parent")
-    else:
+    s = replay()
+    shared = combine.overlaps([s["experiments"][p] for p in plan["parents"]])
+    for path, where, ids in shared:
+        print(f"⚠ {' and '.join(ids)} both change {where} in {path}: the patches merged, but check by hand "
+              "that the two changes still work together")
+    if not all(clean for _, clean, _ in results):
         print(f"next: resolve the *.rej files in {ws}/ (keep both ideas working together), then `arpp eval {args.exp}`")
+        return
+    if cfg["workflow"]["combine_smoke"]:
+        smoke_check(cfg, workspace(agent))
+    print(f"next: `arpp eval {args.exp}` scores it against the accepted version and against each parent")
+
+
+def smoke_check(cfg, ws):
+    """Run the evaluator once on one fixture and seed, so a combination that crashes is caught
+    in seconds instead of after a full evaluation. Not counted against the budget."""
+    fixture, seed = cfg["fixtures"]["dev"][0], cfg["fixtures"]["seeds"][0]
+    out, err = run_evaluator(cfg, ws, [fixture], seed)
+    errors = [err] if err else out.get("errors", []) + ([] if fixture in out.get("scores", {}) else
+                                                      [f"no score for {fixture}"])
+    if errors:
+        print(f"✗ smoke check on {fixture} failed: {errors[0][:300]}\n  the merged changes break each other; "
+              "fix the workspace before evaluating")
+    else:
+        print(f"✓ smoke check: runs cleanly on {fixture} ({out['scores'][fixture]:.6g})")
 
 
 def cmd_suggest(args, cfg):

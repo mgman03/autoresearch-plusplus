@@ -22,6 +22,8 @@ min_improvement = 0.005
 max_fixture_regression = 0.02
 # At acceptance the holdout mean may not be worse than the accepted version by more than this.
 holdout_tolerance = 0.0
+# A combination may not be worse than its best parent on any fixture by more than this.
+parent_fixture_regression = 0.02
 
 [fixtures]
 # Agents see and iterate against dev fixtures.
@@ -53,6 +55,8 @@ max_subagents = 3
 # version on top of the new one (`arpp combine` run by the lead, at most auto_combine_max).
 auto_combine = false
 auto_combine_max = 2
+# After `arpp combine`, run the evaluator once on one fixture to catch changes that break each other.
+combine_smoke = true
 
 [review]
 # Off: reviews are optional (an explicit "changes" review still blocks acceptance).

@@ -154,23 +154,38 @@ better one, `combine` merges their changes and checks whether they actually stac
 $ arpp combine 2opt+start alice-2opt bob-start
   alice-2opt: applied cleanly
   bob-start: applied cleanly
+✓ smoke check: runs cleanly on uniform-200-1 (1.08815)
 
 $ arpp eval 2opt+start
   fixture                             v0    alice-2opt     bob-start      combined
   uniform-500-2                  1.33063       1.15716       1.30136       1.12186
-  clustered-600-4               0.756241      0.624403       0.69438      0.618759
+  clustered-300-3               0.616581       0.50052      0.577967      0.516776
   ...
   MEAN                           1.03354      0.883078       1.00812      0.874732
-verdict: promising  (mean +15.37% vs v0, worst fixture +8.84%)
+verdict: mixed  (mean +15.37% vs v0, worst fixture +8.84%)
 vs best parent (alice-2opt): +0.95%
+worst fixture vs parents: clustered-300-3 -3.25% vs alice-2opt
+mixed: on clustered-300-3 the combination loses 3.25% against alice-2opt alone (allowed: 2.0%); the ideas interfere there
 ```
 
+Here the two ideas stack on average, but they interfere on one fixture, so the combination
+isn't accepted as-is. The agent can look into that fixture, or hand off the better parent.
+
 A combination is an ordinary experiment that records its parents. Its workspace is the
-accepted version with each parent's change applied as a patch. Conflicts are reported for
-the agent to resolve. The combination only counts as promising if it beats the accepted
-version **and every parent on its own**. If the ideas don't stack, the verdict is
-`no-synergy` and a lesson such as "A + B don't stack" is recorded, so nobody tries that
-pair again. When a combination is accepted, its parents are marked `superseded`.
+accepted version with each parent's change applied as a patch. Before any full evaluation,
+arpp checks three things:
+
+- **Conflicts.** Patches that don't apply are reported for the agent to resolve.
+- **Overlaps.** If two parents changed the same function (in Python files) or the same file
+  (in other files), arpp warns, because changes that merge cleanly can still clash.
+- **Smoke check.** The evaluator runs once on one fixture, so a combination that crashes is
+  caught in seconds.
+
+The combination only counts as promising if it beats the accepted version **and every
+parent on its own**, both on the mean and on each fixture (`parent_fixture_regression`).
+If the ideas don't stack, the verdict is `no-synergy` and a lesson such as "A + B don't
+stack" is recorded, so nobody tries that pair again. When a combination is accepted, its
+parents are marked `superseded`.
 
 - `arpp suggest`, and the status page, list pairs worth combining. Complementary results
   come first: ones that improve different fixtures. Results measured on an older version

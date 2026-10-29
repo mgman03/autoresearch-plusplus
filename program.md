@@ -96,8 +96,11 @@ fixtures and budget.
    python3 arpp.py combine alice-2opt+bob-start alice-2opt bob-start   # merge their changes
    python3 arpp.py eval alice-2opt+bob-start      # must beat the accepted version AND each parent
    ```
-   Resolve any `*.rej` conflicts so that both ideas keep working. A `no-synergy` verdict
-   means they don't stack; the lesson is recorded automatically.
+   Resolve any `*.rej` conflicts so that both ideas keep working. Take overlap warnings
+   seriously: two changes to the same function can merge cleanly and still clash. A
+   `no-synergy` verdict means they don't stack, and the lesson is recorded automatically.
+   A `mixed` combination helps on average but loses a fixture against one parent: look at
+   that fixture before handing anything off.
 8. **Close the loop, every time.**
    - Promising: `arpp handoff <exp> --to <lease holder> "<what changed, why it works>"`.
    - Anything else: `arpp reject <exp> "<what happened>" --lesson "<one line the next agent
