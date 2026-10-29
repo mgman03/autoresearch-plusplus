@@ -70,14 +70,15 @@ bob-greedy [construction · rejected — greedy edge in pure Python is too slow 
 ## Quick start
 
 You need Python 3.11 or newer. For semantic search you also need
-[uv](https://docs.astral.sh/uv/), and the first search downloads the model. Without uv,
-search quietly falls back to word matching. The bundled example task, improving a
-travelling-salesman heuristic, runs on any laptop in seconds.
+[uv](https://docs.astral.sh/uv/). The first search downloads a 208 MB model, once.
+Without uv, search quietly falls back to word matching. The bundled example task,
+improving a travelling-salesman heuristic, runs on any laptop in seconds.
 
 ```bash
 git clone https://github.com/<you>/autoresearch-plusplus.git && cd autoresearch-plusplus
 python3 arpp.py --as lead init       # snapshot target/ as v0 and score the baseline
 python3 arpp.py launch               # start the agents listed in research.toml, one tmux window each
+python3 -m unittest discover tests   # optional: the full test suite, about 30 seconds
 ```
 
 `launch` starts each agent with the runtime named in the roster (Claude Code, Codex, …), so
@@ -130,7 +131,7 @@ print(json.dumps({"scores": {"val": float(m.group(1))}, "errors": []} if m
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/lifecycle-dark.png">
-  <img alt="Experiment lifecycle: registered, then promising or not good enough, handed off, accepted or rejected" src="docs/img/lifecycle-light.png">
+  <img alt="Experiment lifecycle: registered, then promising or not good enough (including no-synergy), handed off, then accepted, rejected, or superseded when a combination containing it is accepted" src="docs/img/lifecycle-light.png">
 </picture>
 
 A researcher claims an area and writes a plan (`prereg`), edits its workspace, and runs
@@ -350,12 +351,22 @@ Three layers make this robust:
    relevance themselves. The agents are language models, so arpp's job is to bring the
    candidates up.
 3. **Embeddings.** Configured in `[search] embed`. The default runs `tools/embed.py` through
-   `uv`, which installs its dependencies in an isolated environment on first use, so `arpp.py`
-   itself stays dependency-free. Vectors are cached in `.arpp/`, so only new text is
-   embedded. If the command is missing or fails, search falls back to word matching with a
-   single warning. Any model or API works if it reads JSON strings and prints JSON vectors. The embedder keeps the
-   model loaded in a small background process (it exits after 10 idle minutes), so a search
-   costs a few hundredths of a second, not a model load.
+   `uv`, which installs its dependencies in an isolated environment on first use, so arpp
+   itself stays dependency-free. The embedder keeps the model loaded in a small background
+   process (it exits after 10 idle minutes), so a search costs a few hundredths of a second,
+   not a model load. Vectors are cached in `.arpp/`, so only new text is ever embedded. If
+   the command is missing or fails, search falls back to word matching with a single warning.
+
+   | `[search] embed` | Size | Notes |
+   |---|---|---|
+   | `uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5` | 208 MB | default; best in the benchmark below |
+   | `uv run --quiet tools/embed.py --model BAAI/bge-small-en-v1.5` | 63 MB | lighter, somewhat less accurate |
+   | your own command | — | anything that reads a JSON list of strings and prints a JSON list of vectors |
+   | `""` | — | word matching only, no dependencies |
+
+   Models are downloaded once to `~/.cache/arpp/models` (override with `ARPP_MODEL_CACHE`).
+   Before matching or embedding, run-together text such as "riskDijkstra" or "led84own" is
+   split at case and digit boundaries, which helped noticeably on real agent notes.
 
 Everything is also regenerated as plain markdown in `.arpp/views/` after every change, so
 agents can grep it with their own tools.
@@ -403,7 +414,17 @@ on holdout.
 
 **The ledger is the memory.** Free-form shared notes grow until no agent can read them. A
 structured, append-only log with generated summaries stays short, and searching it is cheap.
-Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks.
+Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks. The ledger
+survives agents being killed mid-write, and was stress-tested with a dozen agents writing at
+once.
+
+**Combine, don't pick.** When two agents both find something good, the useful question is
+whether the ideas stack, not which one wins. Combinations are judged against every parent,
+so a merge that only looks good on average doesn't get through.
+
+**Show, don't threshold.** On real research notes, no similarity cutoff reliably separated
+related work from unrelated work, but the top few results by rank usually included the
+relevant one. So arpp shows agents the closest earlier work and lets them judge it.
 
 ## Limitations
 
@@ -434,8 +455,38 @@ tests/           end-to-end workflow tests
 docs/diagrams/   TikZ sources for the figures (./build.sh)
 ```
 
-At runtime arpp creates `.arpp/` (ledger, immutable versions, views), `work/<agent>/`
-(private workspaces) and `CHECKPOINT.md`. All three are git-ignored.
+At runtime arpp creates `.arpp/` (ledger, immutable versions and candidates, cached scores
+and embeddings, generated views), `work/` (one private workspace per agent, `work/.auto/`
+for automatic re-checks) and `CHECKPOINT.md`. All three are git-ignored. Downloaded models
+live in `~/.cache/arpp/models`.
+
+<details>
+<summary>Code tour: the arpp package</summary>
+
+arpp is a standard-library-only package of short modules, each doing one job. `python3 arpp.py`
+and `python3 -m arpp` are the same entry point.
+
+| Module | Responsibility |
+|---|---|
+| `paths`, `util`, `config` | where files live, small helpers, loading `research.toml` |
+| `ledger` | the append-only event log: locking, reading, appending |
+| `state` | replays the log into the current state; experiment statuses and lineage |
+| `permissions` | identities, role capabilities, the lease, sub-agent rules |
+| `workspace` | snapshots, private workspaces, diffs and patches |
+| `evaluation` | running the evaluator, verdicts, the evaluation budget |
+| `search` | word + meaning search, embeddings, tags |
+| `combine` | merging experiments, overlap and synergy checks, suggestions |
+| `experiments` | workflows shared by commands: register, combine, evaluate, automatic re-check |
+| `reports` | status, experiment pages, briefs, fixture histories, views, inbox |
+| `onboarding` | agent prompts and launching runtimes |
+| `commands/` | the CLI commands, grouped by user (setup, research, lead, reading); each module declares its own arguments |
+| `cli` | argument parsing and dispatch |
+
+Every state change is an event appended to the ledger, and `state.replay()` is the only
+place events are interpreted. A new feature is usually a new event kind in `state.py` plus
+one command.
+
+</details>
 
 ## Acknowledgements
 

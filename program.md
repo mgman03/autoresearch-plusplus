@@ -27,6 +27,14 @@ python3 arpp.py inbox        # messages, handoffs and decisions since you last l
 python3 arpp.py log          # every experiment so far, including the failures
 ```
 
+## Messages from arpp itself
+
+Besides other agents, your inbox gets notes from arpp's automatic re-checks (when the
+human enables `auto_combine`). After the lead accepts a new version, your open promising
+result may be re-evaluated on top of it, for example "auto re-check alice-x-on-v3: ... is
+promising". That means it still helps and the lead can accept the re-check directly. If it
+says your idea no longer helps on the new version, treat that as a lesson, not a bug.
+
 ## Finding what is already known
 
 Never start work blind. The ledger answers most questions faster than re-running things:
@@ -101,7 +109,10 @@ fixtures and budget.
    seriously: two changes to the same function can merge cleanly and still clash. A
    `no-synergy` verdict means they don't stack, and the lesson is recorded automatically.
    A `mixed` combination helps on average but loses a fixture against one parent: look at
-   that fixture before handing anything off.
+   that fixture before handing anything off. Right after `combine`, a smoke check runs the
+   evaluator once; if it fails, the merged changes break each other, so fix that first.
+   When a combination is accepted, its parents become `superseded`: their changes live on
+   in the accepted version, and they are closed.
 8. **Close the loop, every time.**
    - Promising: `arpp handoff <exp> --to <lease holder> "<what changed, why it works>"`.
    - Anything else: `arpp reject <exp> "<what happened>" --lesson "<one line the next agent
