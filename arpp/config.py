@@ -40,8 +40,8 @@ DEFAULTS = {
                  "default_role": "researcher", "max_subagents": 3,
                  "auto_combine": False, "auto_combine_max": 2, "combine_smoke": True},
     "review": {"required": False, "min_approvals": 1},
-    "search": {"embed": "", "timeout_s": 300, "semantic_min": 0.6, "semantic_duplicate": 0.77,
-               "lexical_duplicate": 0.3},
+    "search": {"embed": "", "timeout_s": 300, "semantic_min": 0.55, "semantic_duplicate": 0.82,
+               "lexical_duplicate": 0.3, "prereg_show": 3},
 }
 
 

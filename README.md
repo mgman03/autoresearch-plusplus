@@ -29,25 +29,26 @@ project. Each one is handled by a small, enforced rule, not a prompt the agents 
 - Candidates are scored over several seeds, judged on their worst test case as well as the
   mean, and re-checked on **holdout** cases that nobody tuned against.
 - Everything goes into an append-only ledger that agents can actually search. Planning a
-  near-duplicate of an earlier experiment triggers a warning before any work starts.
+  near-duplicate of an earlier experiment shows that experiment, and its lesson, before
+  any work starts.
 
 The whole thing is a small Python package with no dependencies. Each module is short and
 does one job, so you can read it and adapt it.
 
 ## What it looks like
 
-An agent evaluates its change, the lead accepts it after the holdout check, and the next
-agent is warned before repeating the work:
+An agent evaluates its change, and the lead accepts it after the holdout check. The next
+agent to plan something similar is shown the earlier work first:
 
 ```console
 $ arpp eval alice-2opt
 alice-2opt r1: candidate 99027586b56791d6 vs v0 on 6 fixtures x 2 seeds ...
-  fixture                       accepted     candidate
+  fixture                             v0     candidate
   uniform-500-2                  1.33063       1.15716
   clustered-600-4               0.756241      0.624403
   ...
   MEAN                           1.03354      0.883078
-verdict: promising  (mean +14.56%, worst fixture +9.91%)
+verdict: promising  (mean +14.56% vs v0, worst fixture +9.91%)
 
 $ arpp accept alice-2opt
 holdout: alice-2opt vs v0 on 4 fixtures ...
@@ -55,12 +56,15 @@ holdout: alice-2opt vs v0 on 4 fixtures ...
 ACCEPTED alice-2opt as v1 (rollback target: v0)
 
 $ arpp prereg bob-oropt --area local-search --hypothesis "or-opt moves after 2-opt remove remaining long edges" ...
-⚠ similar earlier work (0.39): alice-2opt by alice [local-search] accepted (+14.56%)
+closest earlier work (read it before implementing: `arpp show <id>`):
+  alice-2opt by alice [local-search] accepted (+14.56%) (words 0.53 · meaning 0.84)  ⚠ very similar
     2-opt removes crossing edges left by nearest neighbour
-  Read it (`arpp show <id>`) and make sure your mechanism is materially different.
+  bob-greedy by bob [construction] rejected — greedy edge in pure Python is too slow above ~500 cities (words 0.00 · meaning 0.65)
+    greedy edge matching builds better starting tours than nearest neighbour
 
 $ arpp search "slow"
-0.19  bob-greedy [construction · rejected — greedy edge in pure Python is too slow above ~500 cities]
+bob-greedy [construction · rejected — greedy edge in pure Python is too slow above ~500 cities]  #greedy-edge
+      lesson: greedy edge in pure Python is too slow above ~500 cities
 ```
 
 ## Quick start
@@ -311,7 +315,7 @@ gemini = "gemini -i {prompt_q}"
 ## Finding prior work
 
 The ledger only helps if agents can find things in it. Search matches by meaning as well as
-by words. A small local embedding model (bge-small, about 70 MB, CPU only) finds an earlier
+by words. A local embedding model (bge-base, 208 MB, CPU only) finds an earlier
 "simulated annealing" experiment when someone asks about "Metropolis acceptance with a
 temperature", even though the two share no words:
 
@@ -322,7 +326,12 @@ e11 [metaheuristic · rejected — noisy; gains vanish across seeds]  #simulated
       (words 0.00 · meaning 0.72)
 ```
 
-The same matching runs at `prereg` and warns about near-duplicates before any work starts.
+The same matching runs at `prereg`, which always lists the three closest earlier
+experiments with their outcomes and flags the rare very close match. It doesn't hide
+anything behind a cutoff: on a real 118-experiment history (below), related and unrelated
+experiments overlapped too much in score for a cutoff to work, while the three closest
+contained a related experiment for about half of all new plans. The agents, being language
+models, judge what is relevant.
 
 ```bash
 arpp search "simulated annealing" "metropolis"   # several phrasings, merged into one ranking
@@ -401,10 +410,12 @@ Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks.
 - All agents run on one machine, or on a shared filesystem with working `flock`.
 - Enforcement lives in the CLI. An agent with full shell access could bypass it, so use
   sandboxes if you need hard guarantees.
-- Meaning matching uses a small model. It catches most paraphrases but not all of them: it
-  does not link "accept worse tours with probability exp(-δ/T)" to simulated annealing, for
-  example. Tags and searching with several phrasings cover most of the gap. A larger model
-  is a one-line change in `[search] embed`.
+- Search is good, not perfect. On a real history of 118 experiments from a month-long
+  multi-agent project, with terse notes full of run-together words, it found the
+  experiment a later finding referred to in the top 5 for 41% of findings. It found a
+  related earlier experiment in the top 5 for 61% of plans. Combining words and meaning
+  beat either alone, and bge-base beat bge-small. Tags and searching with several
+  phrasings help further. A different model is a one-line change in `[search] embed`.
 - More agents don't automatically make research faster. Whether parallel work pays off
   depends on your evaluation cost and the problem, so measure it.
 

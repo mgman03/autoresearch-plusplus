@@ -67,7 +67,8 @@ fixtures and budget.
    accepted version. Prefer the weakest fixture. Name a concrete thing that goes wrong
    and the evidence for it. Do not invent explanations you have not checked.
 2. **Check it is not already done.** Run `arpp brief <area>` and `arpp search "<your idea>"`.
-   `prereg` also warns you about similar earlier work (by words and by meaning) and about
+   `prereg` also lists the three closest earlier experiments (by words and by meaning).
+   Read them: the score is only a hint, you decide what is relevant. It also warns about
    near-duplicate area and tag names. If a
    similar idea was rejected, only retry it with a *materially different* mechanism or new
    evidence, and say in the plan what is different. Reuse existing area names, so the history

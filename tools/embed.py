@@ -9,6 +9,9 @@ Runs a small ONNX model on CPU (no GPU, no PyTorch). The model (~70 MB) is downl
 on first use and cached by fastembed. Invoked by arpp as `uv run --quiet tools/embed.py`,
 which builds an isolated environment automatically.
 
+Choose the model with --model (default BAAI/bge-base-en-v1.5, 208 MB; BAAI/bge-small-en-v1.5 is
+63 MB and somewhat less accurate). Models are cached in ~/.cache/arpp/models ($ARPP_MODEL_CACHE).
+
 Loading the model takes ~0.4 s while embedding a query takes ~5 ms, so the first call also
 starts a small background server that keeps the model loaded (unix socket under .arpp/)
 and exits after ARPP_EMBED_IDLE seconds without requests (default 600). Later calls are
@@ -22,7 +25,9 @@ import socket
 import subprocess
 import sys
 
-MODEL = os.environ.get("ARPP_EMBED_MODEL", "BAAI/bge-small-en-v1.5")
+MODEL = (sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv
+         else os.environ.get("ARPP_EMBED_MODEL", "BAAI/bge-base-en-v1.5"))
+CACHE = os.environ.get("ARPP_MODEL_CACHE", os.path.expanduser("~/.cache/arpp/models"))
 STATE = os.path.join(os.getcwd(), ".arpp")
 SOCK = os.path.join(STATE, f"embed-{hashlib.sha256(MODEL.encode()).hexdigest()[:10]}.sock")
 if len(SOCK) > 100:  # unix socket paths are limited to ~104 bytes; fall back to a short one
@@ -34,7 +39,7 @@ USE_SERVER = os.environ.get("ARPP_EMBED_SERVER", "1") != "0" and os.path.isdir(S
 def embed_local(texts):
     from fastembed import TextEmbedding
 
-    return [[round(float(x), 5) for x in v] for v in TextEmbedding(MODEL).embed(texts)]
+    return [[round(float(x), 5) for x in v] for v in TextEmbedding(MODEL, cache_dir=CACHE).embed(texts)]
 
 
 def ask_server(texts):
@@ -58,7 +63,7 @@ def serve():
         return
     from fastembed import TextEmbedding
 
-    model = TextEmbedding(MODEL)
+    model = TextEmbedding(MODEL, cache_dir=CACHE)
     if os.path.exists(SOCK):
         os.unlink(SOCK)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -85,13 +90,13 @@ def serve():
 
 
 def start_server():
-    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve"], cwd=os.getcwd(),
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--serve", "--model", MODEL], cwd=os.getcwd(),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
 
 def main():
-    if sys.argv[1:] == ["--serve"]:
+    if "--serve" in sys.argv:
         serve()
         return
     texts = json.load(sys.stdin)

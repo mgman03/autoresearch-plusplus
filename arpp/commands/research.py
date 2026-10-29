@@ -8,7 +8,7 @@ from ..experiments import create_combination, evaluate_experiment, register as r
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..reports import inbox_lines
-from ..search import match_label, new_tag_warnings, parse_tags, similar_areas, similar_experiments
+from ..search import closest_experiments, match_label, new_tag_warnings, parse_tags, similar_areas
 from ..state import CLOSED, family, known_areas, known_tags, lease_holder, outcome, replay
 from ..util import Fail, iso
 from ..workspace import rel_path, workspace
@@ -61,14 +61,17 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
                   "history stays together (pre-register again under it if so)")
     text = ". ".join(x for x in (plan["area"], plan["hypothesis"], plan["evidence"], plan["change"],
                                  " ".join(plan["tags"])) if x)
-    similar, hits = similar_experiments(cfg, s, text)
-    for h in similar:
+    hits = closest_experiments(cfg, s, text)
+    shown = hits[: cfg["search"]["prereg_show"]]
+    if shown:
+        print("closest earlier work (read it before implementing: `arpp show <id>`):")
+    for h in shown:
         d = h["doc"]
-        print(f"⚠ similar earlier work ({match_label(h)}): {d['id']} by {d['agent']} [{d['exp']['area']}] "
-              f"{outcome(d['exp'])}\n    {d['exp']['hypothesis']}")
-    if similar:
-        print("  Read it (`arpp show <id>`) and make sure your mechanism is materially different, "
-              "or combine with it (`arpp combine`).")
+        flag = "  ⚠ very similar" if h["very_similar"] else ""
+        print(f"  {d['id']} by {d['agent']} [{d['exp']['area']}] {outcome(d['exp'])} ({match_label(h)}){flag}"
+              f"\n    {d['exp']['hypothesis'][:160]}")
+    if any(h["very_similar"] for h in shown):
+        print("  ⚠ Make sure your mechanism is materially different, or combine with it (`arpp combine`).")
     for w in new_tag_warnings(s, plan["tags"]):
         print(w)
     tags = known_tags(s)

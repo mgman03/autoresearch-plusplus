@@ -17,7 +17,8 @@ FAST_CONFIG = REPO.joinpath("research.toml").read_text().replace(
     'dev = ["uniform-120-1", "clustered-150-2"]').replace(
     'holdout = ["uniform-800-7", "clustered-800-8", "grid-625-9", "ring-500-10"]',
     'holdout = ["uniform-160-3"]').replace("seeds = [0, 1]", "seeds = [0]").replace(
-    'embed = "uv run --quiet tools/embed.py"', 'embed = "python3 fake_embed.py"')
+    'embed = "uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5"', 'embed = "python3 fake_embed.py"')
+assert 'embed = "python3 fake_embed.py"' in FAST_CONFIG, "research.toml [search] embed changed: update FAST_CONFIG"
 
 TWO_OPT = '''
 
@@ -186,7 +187,8 @@ class Workflow(unittest.TestCase):
         # prereg warns about similar earlier work and near-duplicate area names
         out = self.arpp("bob", "prereg", "bob-2opt", "--area", "localsearch",
                         "--hypothesis", "use 2-opt to remove crossing edges", "--change", "2-opt pass", "--criteria", "c")
-        self.assertIn("similar earlier work", out)
+        self.assertIn("closest earlier work", out)
+        self.assertIn("very similar", out)
         self.assertIn("alice-2opt", out)
         self.assertIn("looks like existing local-search", out)
 
@@ -277,8 +279,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("meaning", out)
         out = self.arpp("bob", "prereg", "bob-metro", "--area", "metaheuristic",
                         "--hypothesis", "Metropolis rule: accept worse tours depending on temperature", "--criteria", "c")
-        self.assertIn("similar earlier work", out)
-        self.assertIn("alice-sa", out)
+        self.assertIn("closest earlier work", out)
+        self.assertRegex(out, r"alice-sa .*very similar")
         self.assertRegex(out, r"tags in use: .*simulated-annealing")   # untagged plan is shown the vocabulary
         self.assertIn("looks like existing simulated-annealing", self.arpp("bob", "tag", "bob-metro", "simulated-anealing"))
         self.assertIn("alice-sa", self.arpp("bob", "search", "--tag", "2-opt"))
