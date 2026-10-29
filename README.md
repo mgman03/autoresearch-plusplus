@@ -317,6 +317,9 @@ Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks.
 - All agents run on one machine, or on a shared filesystem with working `flock`.
 - Enforcement lives in the CLI. An agent with full shell access could bypass it, so use
   sandboxes if you need hard guarantees.
+- Search and duplicate warnings match words, not meaning. "Metropolis acceptance" will not
+  find an earlier "simulated annealing" experiment. Agents should name techniques plainly,
+  and run `brief` on the area as well as `search`.
 - More agents don't automatically make research faster. Whether parallel work pays off
   depends on your evaluation cost and the problem, so measure it.
 

@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import datetime as dt
 import difflib
+import functools
 import fcntl
 import hashlib
 import json
@@ -139,16 +140,32 @@ def locked():
 
 
 def events():
+    """Parse the ledger. A line cut short by a killed process is skipped, not fatal."""
     if not LEDGER.exists():
         return []
-    return [json.loads(line) for line in LEDGER.read_text().splitlines() if line.strip()]
+    out = []
+    for n, line in enumerate(LEDGER.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            print(f"arpp: skipping damaged ledger line {n} (a process was probably killed mid-write)",
+                  file=sys.stderr)
+    return out
 
 
 def append(kind, agent, **data):
     """Append one event. Callers that validate against state must hold locked()."""
     ev = {"ts": iso(), "kind": kind, "agent": agent, **data}
-    with open(LEDGER, "a") as f:
-        f.write(json.dumps(ev, sort_keys=True) + "\n")
+    line = json.dumps(ev, sort_keys=True) + "\n"
+    with open(LEDGER, "ab+") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell():
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":  # a killed writer left a partial line: don't glue onto it
+                line = "\n" + line
+        f.write(line.encode())
         f.flush()
         os.fsync(f.fileno())
     return ev
@@ -446,6 +463,11 @@ SIMILAR_THRESHOLD = 0.3   # cosine similarity above which prereg warns about ear
 VIEWS = STATE / "views"
 
 
+@functools.lru_cache(maxsize=1 << 16)
+def token_set(text):
+    return frozenset(tokens(text))
+
+
 def tokens(text):
     out = []
     for w in re.findall(r"[a-z0-9]+", text.lower()):
@@ -622,10 +644,9 @@ def brief_md(cfg, s, area):
         L += ["", f"## {title}", ""]
         L += [f"- **{e['id']}** ({e['agent']}): {outcome(e)} — {e['hypothesis']}" for e in items] or ["- none"]
     ids = {e["id"] for e in exps}
-    words = set(tokens(area))
+    words = token_set(area)
     msgs = [m for m in s["messages"] if m["kind"] in ("msg", "handoff", "review") and
-            (m.get("exp") in ids or (words and words <= set(tokens(m.get("text", ""))))
-             or area in m.get("text", ""))]
+            (m.get("exp") in ids or area in m.get("text", "") or (words and words <= token_set(m.get("text", ""))))]
     if msgs:
         L += ["", "## Related messages", ""] + [f"- {m['ts']} {m['agent']}: {m.get('text', '')}" for m in msgs[-15:]]
     effects = Counter()
@@ -662,6 +683,23 @@ def fixture_md(cfg, s, fixture):
 
 def slug(name):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+
+
+BOOKKEEPING = {"read", "eval_start", "lease"}  # events that never change what the views show
+
+
+def views_affected(offset):
+    """Did the events appended after byte `offset` change anything the views show?"""
+    with open(LEDGER, "rb") as f:
+        f.seek(offset)
+        tail = f.read().decode(errors="replace")
+    for line in tail.splitlines():
+        try:
+            if json.loads(line)["kind"] not in BOOKKEEPING:
+                return True
+        except (json.JSONDecodeError, KeyError):
+            return True
+    return False
 
 
 def refresh_views(cfg, s=None):
@@ -1087,7 +1125,7 @@ def cmd_eval(args, cfg):
             raise Fail("no workspace: `arpp join`")
         budget_check(s, cfg, agent)
         me = s["agents"][agent]
-        rev = len(e["evals"]) + 1
+        rev = 1 + sum(1 for x in s["evals"] if x["exp"] == args.exp and not x["holdout"])
         snap = CANDIDATES / f"{args.exp}-r{rev}"
         CANDIDATES.mkdir(parents=True, exist_ok=True)
         h = snapshot(ws, snap)
@@ -1286,6 +1324,8 @@ def cmd_accept(args, cfg):
             print(f"REJECTED: {reason}. Recorded; the dev gain did not generalise.")
             return
         v = f"v{len(s['versions'])}"
+        if version_dir(v).exists():  # left behind by an accept that was killed mid-snapshot
+            shutil.rmtree(version_dir(v))
         h = snapshot(cand_dir, version_dir(v))
         append("accept", agent, exp=args.exp, version=v, hash=h, previous=base_v, author=e["agent"],
                dev_improvement=last["improvement"], holdout=hold, approvals=approvals, override=args.override,
@@ -1581,7 +1621,7 @@ def main(argv=None):
         try:
             args.fn(args, cfg)
         finally:
-            if LEDGER.exists() and LEDGER.stat().st_size != before:
+            if LEDGER.exists() and LEDGER.stat().st_size != before and views_affected(before):
                 with locked():
                     refresh_views(cfg)
     except Fail as e:

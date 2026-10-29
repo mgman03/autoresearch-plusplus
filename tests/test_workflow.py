@@ -6,7 +6,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import json
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -208,6 +210,53 @@ class Workflow(unittest.TestCase):
         self.assertIn("bob-2opt", (views / "INDEX.md").read_text())
         self.assertTrue((views / "areas/construction.md").exists())
         self.assertIn("v0", (views / "fixtures/uniform-120-1.md").read_text())
+
+    def test_concurrent_agents_keep_the_ledger_consistent(self):
+        self.arpp("lead", "init")
+        agents = [f"r{i}" for i in range(8)]
+        for a in agents:
+            self.arpp(a, "join")
+
+        def run(*args):
+            return subprocess.run([sys.executable, "arpp.py", "--as", *args], cwd=self.dir,
+                                  capture_output=True, text=True).returncode
+
+        with ThreadPoolExecutor(8) as ex:
+            claims = list(ex.map(lambda a: run(a, "claim", "hot"), agents))
+            same_id = list(ex.map(lambda a: run(a, "prereg", "dup", "--area", a, "--hypothesis", "h",
+                                                "--criteria", "c"), agents))
+            posts = list(ex.map(lambda i: run(agents[i % 8], "post", f"m{i}"), range(40)))
+        self.assertEqual(claims.count(0), 1)   # exactly one agent wins a contested claim
+        self.assertEqual(same_id.count(0), 1)  # experiment ids stay unique
+        self.assertEqual(posts.count(0), 40)
+        lines = (self.dir / ".arpp/ledger.jsonl").read_text().splitlines()
+        self.assertEqual(sum(json.loads(l)["kind"] == "msg" for l in lines), 40)
+
+    def test_survives_killed_processes(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        # A writer killed mid-line must not brick the ledger, and the next write must not glue onto it.
+        with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
+            f.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "msg", "ag')
+        self.assertIn("skipping damaged ledger line", self.arpp("alice", "post", "after the crash"))
+        self.assertIn("after the crash", self.arpp("lead", "inbox"))
+        # An eval killed after it started (snapshot taken, no result) must not block a retry.
+        self.prereg("alice", "x", "a")
+        self.arpp("alice", "eval", "x")
+        with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
+            f.write(json.dumps({"ts": "2026-01-01T00:00:01+00:00", "kind": "eval_start", "agent": "alice",
+                                "exp": "x", "rev": 2}) + "\n")
+        (self.dir / ".arpp/candidates/x-r2").mkdir()
+        self.assertIn("x r3", self.arpp("alice", "eval", "x"))
+        # An accept killed while snapshotting the new version must not block the next accept.
+        self.prereg("alice", "y", "b")
+        with open(self.dir / "work/alice/solve.py", "a") as f:
+            f.write(TWO_OPT)
+        self.arpp("alice", "eval", "y")
+        (self.dir / ".arpp/versions/v1").mkdir()
+        (self.dir / ".arpp/versions/v1/partial.py").write_text("half")
+        self.assertIn("ACCEPTED y as v1", self.arpp("lead", "accept", "y"))
+        self.assertFalse((self.dir / ".arpp/versions/v1/partial.py").exists())
 
 
 if __name__ == "__main__":
