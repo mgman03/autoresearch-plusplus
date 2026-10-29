@@ -398,10 +398,43 @@ agents can grep it with their own tools.
 | `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
 | `lease` · `assign` · `handover` | lease | manage the lead role |
 | `prompt <name>` · `launch [--print]` | — | start agents in any runtime |
+| `verify` | — | check that nobody edited the ledger or snapshots by hand |
+| `hooks install\|status\|uninstall [--runtime claude\|gemini]` | — | runtime hooks that enforce the rules |
 
 Pass your identity with `--as <name>` or `ARPP_AGENT=<name>`.
 
 </details>
+
+## What is enforced, and how
+
+arpp is a command-line tool, so agents could ignore it. Three layers keep that from mattering:
+
+1. **The path into the accepted version is arpp.** Only `accept` changes it, and `accept`
+   requires the lease, a pre-registration, an evaluation, the review gate and the holdout
+   check. Roles are checked on every command. An agent that ignores arpp breaks nothing; its
+   work simply never gets in.
+2. **The important things happen without being asked.** Every command ends with a short
+   notice when something needs attention ("2 unread (1 handoff) · workspace on v1, accepted
+   is v2 → arpp rebase"). `prereg` always shows the closest earlier work. Text is tidied as it
+   is stored: run-together words are split, the original is kept, and numbers are never touched
+   (on 2,101 real research-log paragraphs, every number survived). Area and tag names are
+   normalised.
+3. **Bypassing arpp is visible, or blocked.** The ledger is hash-chained, so editing any earlier
+   event by hand breaks the chain, and stored snapshots are checked against their recorded
+   hashes. `arpp verify` and every `status` report it. With `arpp hooks install`, Claude Code
+   agents get their status and unread messages injected at session start. They also can't edit
+   files outside their own workspace (and `tools/`), and are stopped from running shell
+   commands that write to shared state. Hooks only apply to agents started with `ARPP_AGENT`
+   set, so a human working in the folder is never blocked.
+
+| Runtime | Session-start context | Blocking writes outside the workspace |
+|---|---|---|
+| Claude Code | `arpp hooks install` | `arpp hooks install` |
+| Gemini CLI | `arpp hooks install --runtime gemini` (untested) | same |
+| Codex | not available | no hooks; its sandbox can limit writes, but must leave `.arpp/` writable for arpp itself (untested) |
+
+The shell check is best effort; full isolation needs containers. For most swarms, layers 1
+and 3 make bypassing arpp pointless and visible, which is what matters.
 
 ## Design notes
 
@@ -488,7 +521,8 @@ and `python3 -m arpp` are the same entry point.
 | `experiments` | workflows shared by commands: register, combine, evaluate, automatic re-check |
 | `reports` | status, experiment pages, briefs, fixture histories, views, inbox |
 | `onboarding` | agent prompts and launching runtimes |
-| `commands/` | the CLI commands, grouped by user (setup, research, lead, reading); each module declares its own arguments |
+| `text` | splitting run-together words, for search and when text is stored |
+| `commands/` | the CLI commands, grouped by user (setup, research, lead, reading, hooks); each module declares its own arguments |
 | `cli` | argument parsing and dispatch |
 
 Every state change is an event appended to the ledger, and `state.replay()` is the only

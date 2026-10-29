@@ -187,6 +187,11 @@ def cmd_launch(args, cfg):
     for name, c in cmds:
         tmux_open(args.session, name, c)
     print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
+    claude_settings = ROOT / ".claude" / "settings.json"
+    if any(a.get("runtime") == "claude" for a in roster) and (
+            not claude_settings.exists() or 'arpp.py\" hook' not in claude_settings.read_text()):
+        print("tip: `arpp hooks install` makes Claude Code agents see their status at start and stops them "
+              "editing outside their own workspace")
 
 
 def register(add):

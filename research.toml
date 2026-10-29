@@ -65,6 +65,12 @@ combine_smoke = true
 required = false
 min_approvals = 1
 
+[text]
+# Split clearly run-together words ("fullriskDijkstra led84own" -> "full risk Dijkstra led 84 own")
+# before plans, lessons and messages are stored. The original is kept in the ledger. Code spans,
+# paths, identifiers from the target code and short labels such as v18 are left alone.
+tidy = true
+
 # ---------------------------------------------------------------- roles
 # Every command checks the caller's role. Capabilities:
 #   claim prereg eval handoff review spawn accept

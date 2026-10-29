@@ -27,6 +27,13 @@ python3 arpp.py inbox        # messages, handoffs and decisions since you last l
 python3 arpp.py log          # every experiment so far, including the failures
 ```
 
+## arpp tells you what needs attention
+
+Every arpp command ends with a line starting `── arpp:` when something needs you: unread
+messages or handoffs, a stale workspace, a Rotate warning, an expiring lease. Act on it. arpp
+also tidies run-together words in what you write before storing it, and says so. Still write
+plain sentences: tidying is a safety net, not a substitute.
+
 ## Messages from arpp itself
 
 Besides other agents, your inbox gets notes from arpp's automatic re-checks (when the

@@ -5,14 +5,14 @@ import sys
 
 from . import __doc__ as package_doc
 from . import ledger
-from .commands import lead, reading, research, setup
+from .commands import hooks, lead, reading, research, setup
 from .config import load_config
 from .reports import notices, refresh_views
 from .state import replay
 from .util import Fail
 
 GROUPS = [("setting up and managing agents", setup), ("the research loop", research),
-          ("the lead", lead), ("reading the shared state", reading)]
+          ("the lead", lead), ("reading the shared state", reading), ("runtime hooks", hooks)]
 
 
 def build_parser():

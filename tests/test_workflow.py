@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import json
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -370,6 +371,54 @@ class Workflow(unittest.TestCase):
         snap.chmod(0o644)
         snap.write_text(snap.read_text() + "# sneaky\n")
         self.assertIn("version v0 was modified", self.arpp("lead", "verify", ok=False))
+
+    def hook(self, event, payload, agent="alice"):
+        env = {k: v for k, v in os.environ.items() if k != "ARPP_AGENT"}
+        if agent:
+            env["ARPP_AGENT"] = agent
+        p = subprocess.run([sys.executable, "arpp.py", "hook", event], cwd=self.dir, env=env,
+                           input=json.dumps(payload), capture_output=True, text=True)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_runtime_hooks_enforce_the_rules(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("bob", "join")
+        settings = self.dir / ".claude/settings.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"model": "keep-me"}))
+        self.assertIn("installed", self.arpp("lead", "hooks", "install"))
+        self.arpp("lead", "hooks", "install")                          # idempotent
+        cfg = json.loads(settings.read_text())
+        self.assertEqual(cfg["model"], "keep-me")                      # existing settings are kept
+        self.assertEqual(len(cfg["hooks"]["PreToolUse"]), 1)
+        self.assertIn("arpp hooks on SessionStart, PreToolUse", self.arpp("lead", "hooks", "status"))
+
+        write = lambda path: {"tool_name": "Write", "cwd": str(self.dir), "tool_input": {"file_path": path}}
+        bash = lambda cmd: {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": cmd}}
+        self.assertEqual(self.hook("pre-tool", write("work/alice/solve.py"))[0], 0)       # own workspace
+        self.assertEqual(self.hook("pre-tool", write("tools/plot.py"))[0], 0)             # shared tools
+        self.assertEqual(self.hook("pre-tool", write("/tmp/scratch.txt"))[0], 0)          # outside the project
+        code, out = self.hook("pre-tool", write("work/bob/solve.py"))
+        self.assertEqual(code, 2)
+        self.assertIn("may only edit files in work/alice/", out)
+        self.assertEqual(self.hook("pre-tool", write(".arpp/ledger.jsonl"))[0], 2)
+        self.assertEqual(self.hook("pre-tool", write("research.toml"))[0], 2)
+        self.assertEqual(self.hook("pre-tool", bash("echo x >> .arpp/ledger.jsonl"))[0], 2)
+        self.assertEqual(self.hook("pre-tool", bash("sed -i '' s/a/b/ work/bob/solve.py"))[0], 2)
+        self.assertEqual(self.hook("pre-tool", bash("cat .arpp/views/INDEX.md"))[0], 0)   # reading is fine
+        self.assertEqual(self.hook("pre-tool", bash("python3 arpp.py --as alice post hi"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("cp work/alice/a.py work/alice/b.py"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", write("work/bob/solve.py"), agent=None)[0], 0)  # humans aren't policed
+
+        self.arpp("bob", "post", "--to", "alice", "look at clustered fixtures")
+        code, out = self.hook("session-start", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(code, 0)
+        self.assertIn("arpp status for alice", out)
+        self.assertIn("look at clustered fixtures", out)
+
+        self.assertIn("removed", self.arpp("lead", "hooks", "uninstall"))
+        self.assertNotIn("hooks", json.loads(settings.read_text()))
 
 
 if __name__ == "__main__":
