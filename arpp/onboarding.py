@@ -21,8 +21,8 @@ def onboarding(cfg, s, name):
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
     return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
             f"Run every coordination command as `{arpp} ...`. {join}Then read program.md{prompt} and "
-            f"research.toml and follow them. Your permissions: {', '.join(r['can']) or 'read and post only'}. "
-            f"Keep going until the human stops you.")
+            f"research.toml and follow them, including the naming rules in program.md. Your permissions: "
+            f"{', '.join(r['can']) or 'read and post only'}. Keep going until the human stops you.")
 
 
 def subagent_prompt(cfg, s, name, a):

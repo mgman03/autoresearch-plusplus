@@ -192,6 +192,17 @@ class Workflow(unittest.TestCase):
         self.assertIn("alice-2opt", out)
         self.assertIn("looks like existing local-search", out)
 
+        # naming: areas are normalised, ids are checked, run-together words are pointed out
+        out = self.arpp("bob", "prereg", "bob-glued", "--area", "Local Search", "--criteria", "c",
+                        "--hypothesis", "fullriskDijkstra led84ownfuel and better routes")
+        self.assertIn("write words separately", out)
+        self.assertIn("fullriskDijkstra", out)
+        self.assertIn("local-search", self.arpp("bob", "areas"))
+        self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
+                                                       "--criteria", "c", ok=False))
+        self.assertNotIn("write words separately", self.arpp("bob", "prereg", "bob-clean", "--area", "x",
+                                                              "--hypothesis", "try 2-opt on 800 cities", "--criteria", "c"))
+
         # search ranks experiments, lessons and messages, with filters
         self.assertIn("bob-greedy", self.arpp("alice", "search", "too slow"))
         self.assertIn("msg", self.arpp("alice", "search", "clustered nearest neighbour"))

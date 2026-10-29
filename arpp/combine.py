@@ -10,6 +10,7 @@ import re
 from itertools import combinations
 
 from .evaluation import rel
+from .search import norm_area
 from .paths import ROOT
 from .state import COMBINABLE, last_eval
 from .util import Fail, fmt
@@ -63,7 +64,7 @@ def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None,
     areas = {e["area"] for e in parents}
     ids = " + ".join(e["id"] for e in parents)
     return {
-        "area": area or (areas.pop() if len(areas) == 1 else "combination"),
+        "area": norm_area(area) if area else (areas.pop() if len(areas) == 1 else "combination"),
         "hypothesis": hypothesis or f"Combining {ids} stacks their gains: "
                       + "; ".join(e["hypothesis"] for e in parents),
         "evidence": "parents: " + ", ".join(f"{e['id']} ({e['area']}, {e['status']} "

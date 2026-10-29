@@ -6,7 +6,7 @@ from ..evaluation import rel
 from ..ledger import require_init
 from ..paths import ROOT
 from ..reports import brief_md, experiment_md, fixture_md, write_checkpoint
-from ..search import Index, corpus, match_label, ranked, similar_areas, snippet
+from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay
 from ..util import Fail, fmt, name_key
 from ..workspace import tree_diff, version_dir
@@ -108,12 +108,13 @@ def cmd_search(args, cfg):
 def cmd_brief(args, cfg):
     require_init()
     s = replay()
-    if args.area not in known_areas(s):
-        near = similar_areas(s, args.area)
-        print(f"no experiments in '{args.area}' yet." + (f" Did you mean: {', '.join(near)}?" if near else ""))
+    area = args.area if args.area in known_areas(s) else norm_area(args.area)
+    if area not in known_areas(s):
+        near = similar_areas(s, area)
+        print(f"no experiments in '{area}' yet." + (f" Did you mean: {', '.join(near)}?" if near else ""))
         print("known areas: " + (", ".join(sorted(known_areas(s))) or "none"))
         return
-    print(brief_md(cfg, s, args.area).rstrip())
+    print(brief_md(cfg, s, area).rstrip())
 
 
 def cmd_fixture(args, cfg):

@@ -1,5 +1,7 @@
 """Workflows on experiments shared by several commands: registering, combining, evaluating,
 and the lead's automatic re-checks after an accept."""
+import re
+
 from . import combine
 from .evaluation import budget_check, compare, evaluate, score_table
 from .ledger import append, locked
@@ -10,8 +12,18 @@ from .util import Fail, fmt, slug
 from .workspace import rel_path, snapshot, version_dir, workspace
 
 
+EXP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,79}")
+
+
+def check_exp_id(exp_id):
+    if not EXP_ID.fullmatch(exp_id):
+        raise Fail(f"experiment ids are letters, digits and + . _ - (no spaces), e.g. alice-2opt or "
+                   f"alice-2opt+bob-start; got {exp_id!r}")
+
+
 def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=()):
     """Validate and append a pre-registration. Returns the state just before it."""
+    check_exp_id(exp_id)
     with locked():
         s = replay()
         require(s, cfg, agent, "prereg")
@@ -35,6 +47,7 @@ def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **pl
     require(s, cfg, agent, "prereg")
     require(s, cfg, agent, "eval")
     parents, warnings = combine.check_parents(s, parent_ids)
+    check_exp_id(exp_id)
     if exp_id in s["experiments"]:
         raise Fail(f"experiment {exp_id} exists; pick a new id")
     own = ws is None

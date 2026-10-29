@@ -8,7 +8,8 @@ from ..experiments import create_combination, evaluate_experiment, register as r
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..reports import inbox_lines
-from ..search import closest_experiments, match_label, new_tag_warnings, parse_tags, similar_areas
+from ..search import (closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, run_together,
+                      similar_areas)
 from ..state import CLOSED, family, known_areas, known_tags, lease_holder, outcome, replay
 from ..util import Fail, iso
 from ..workspace import rel_path, workspace
@@ -17,39 +18,45 @@ from ..workspace import rel_path, workspace
 def cmd_claim(args, cfg):
     agent = require_agent(args)
     require_init()
+    area = norm_area(args.area)
     with locked():
         s = replay()
         require(s, cfg, agent, "claim")
-        c = s["claims"].get(args.area)
+        c = s["claims"].get(area)
         if c and c["agent"] != agent:
-            raise Fail(f"'{args.area}' is claimed by {c['agent']} since {c['since']}: {c['note']}")
-        append("claim", agent, area=args.area, note=args.note)
-    print(f"{agent} claimed '{args.area}'")
+            raise Fail(f"'{area}' is claimed by {c['agent']} since {c['since']}: {c['note']}")
+        append("claim", agent, area=area, note=args.note)
+    print(f"{agent} claimed '{area}'")
 
 
 def cmd_unclaim(args, cfg):
     agent = require_agent(args)
     require_init()
+    area = norm_area(args.area)
     with locked():
         s = replay()
-        c = s["claims"].get(args.area)
+        c = s["claims"].get(area)
         if not c:
-            raise Fail(f"'{args.area}' is not claimed")
+            raise Fail(f"'{area}' is not claimed")
         if c["agent"] not in family(s, agent) and lease_holder(s, cfg) != agent:
-            raise Fail(f"only {c['agent']} (or its parent, or the lease holder) can release '{args.area}'")
-        append("unclaim", agent, area=args.area)
-    print(f"released '{args.area}'")
+            raise Fail(f"only {c['agent']} (or its parent, or the lease holder) can release '{area}'")
+        append("unclaim", agent, area=area)
+    print(f"released '{area}'")
 
 
 def cmd_prereg(args, cfg):
     agent = require_agent(args)
     require_init()
-    plan = {"area": args.area, "hypothesis": args.hypothesis, "evidence": args.evidence,
+    plan = {"area": norm_area(args.area), "hypothesis": args.hypothesis, "evidence": args.evidence,
             "change": args.change, "criteria": args.criteria, "risks": args.risks, "tags": parse_tags(args.tags)}
     s = register_experiment(cfg, agent, args.exp, plan)
     print(f"pre-registered {args.exp} on {s['accepted']}. Now edit {rel_path(workspace(agent))}/ "
           f"and run `arpp eval {args.exp}`.")
     warn_about_prior_work(cfg, s, args.exp, plan)
+    glued = run_together(" ".join(plan[k] for k in ("hypothesis", "evidence", "change", "criteria", "risks")))
+    if glued:
+        print(f"⚠ write words separately so others can find this: {', '.join(glued[:5])}"
+              " (the plan is kept as written)")
 
 
 def warn_about_prior_work(cfg, s, exp_id, plan):

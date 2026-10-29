@@ -269,7 +269,19 @@ def similar_areas(s, area):
 
 
 def norm_tag(t):
+    """Tags and area names are lowercase words joined by hyphens: 'Local Search' -> 'local-search'."""
     return re.sub(r"[\s_]+", "-", t.strip().lower())
+
+
+norm_area = norm_tag
+
+# Run-together words the agent should have written with spaces: "riskDijkstra", "led84own".
+GLUED = re.compile(r"\b\w*(?:[a-z]{2}[A-Z][a-z]|[a-z]{2}\d+[a-z]{2})\w*\b")
+
+
+def run_together(text):
+    """Words in `text` that look like several words written without spaces."""
+    return [w for w in GLUED.findall(text or "") if not re.fullmatch(r"[a-z]+\d+", w)]
 
 
 def parse_tags(text):
