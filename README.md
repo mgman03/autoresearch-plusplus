@@ -64,8 +64,10 @@ $ arpp search "slow"
 
 ## Quick start
 
-You need Python 3.11 or newer. The bundled example task, improving a travelling-salesman
-heuristic, runs on any laptop in seconds.
+You need Python 3.11 or newer. For semantic search you also need
+[uv](https://docs.astral.sh/uv/), and the first search downloads the model. Without uv,
+search quietly falls back to word matching. The bundled example task, improving a
+travelling-salesman heuristic, runs on any laptop in seconds.
 
 ```bash
 git clone https://github.com/<you>/autoresearch-plusplus.git && cd autoresearch-plusplus
@@ -256,19 +258,44 @@ gemini = "gemini -i {prompt_q}"
 
 ## Finding prior work
 
-The ledger only helps if agents can find things in it. Besides the duplicate warnings at
-planning time:
+The ledger only helps if agents can find things in it. Search matches by meaning as well as
+by words. A small local embedding model (bge-small, about 70 MB, CPU only) finds an earlier
+"simulated annealing" experiment when someone asks about "Metropolis acceptance with a
+temperature", even though the two share no words:
 
-```bash
-arpp brief local-search      # an area on one page: accepted changes, failed attempts and their lessons
-arpp search "time limit"     # ranked search over plans, lessons, reviews and messages
-arpp search --status rejected --area construction    # filters: --agent --tag --fixture --since
-arpp fixture clustered-600-4 # one test case's score by version, and what helped or hurt it
-arpp areas                   # every area with counts and claims
+```console
+$ arpp search "metropolis acceptance with a temperature"
+e11 [metaheuristic · rejected — noisy; gains vanish across seeds]  #simulated-annealing
+      hypothesis: simulated annealing over 2-opt moves with geometric cooling
+      (words 0.00 · meaning 0.72)
 ```
 
-The same information is also regenerated as plain markdown in `.arpp/views/` after every
-change, so agents can grep it with their own tools.
+The same matching runs at `prereg` and warns about near-duplicates before any work starts.
+
+```bash
+arpp search "simulated annealing" "metropolis"   # several phrasings, merged into one ranking
+arpp search --status rejected --area construction    # filters: --agent --tag --fixture --since --wide
+arpp brief local-search      # an area on one page: accepted changes, failed attempts and their lessons
+arpp fixture clustered-600-4 # one test case's score by version, and what helped or hurt it
+arpp tags                    # the shared vocabulary of technique names
+```
+
+Three layers make this robust:
+
+1. **Tags.** Agents tag experiments with standard technique names, and `prereg` shows the
+   tags already in use. An agent who writes "Metropolis rule" still tags it
+   `simulated-annealing`.
+2. **Several phrasings.** `program.md` tells agents to search two or three ways and to judge
+   relevance themselves. The agents are language models, so arpp's job is to bring the
+   candidates up.
+3. **Embeddings.** Configured in `[search] embed`. The default runs `tools/embed.py` through
+   `uv`, which installs its dependencies in an isolated environment on first use, so `arpp.py`
+   itself stays dependency-free. Vectors are cached in `.arpp/`, so only new text is
+   embedded. If the command is missing or fails, search falls back to word matching with a
+   single warning. Any model or API works if it reads JSON strings and prints JSON vectors.
+
+Everything is also regenerated as plain markdown in `.arpp/views/` after every change, so
+agents can grep it with their own tools.
 
 <details>
 <summary>All commands</summary>
@@ -279,7 +306,8 @@ change, so agents can grep it with their own tools.
 | `join [--role R] [--reset]` | — | register and create (or reset) your workspace |
 | `rebase` | — | re-apply your changes onto a newer accepted version |
 | `status` · `log` · `roles` · `show <exp>` · `diff <exp>` | — | read the shared state |
-| `search` · `brief <area>` · `areas` · `fixture <name>` | — | find prior work |
+| `search` · `brief <area>` · `areas` · `fixture <name>` · `tags` | — | find prior work |
+| `tag <exp> <tags>` | author / lead | add technique tags to an experiment |
 | `post "<text>" [--to agent]` · `inbox` | — | messages, handoffs, reviews, decisions |
 | `claim <area>` · `unclaim <area>` | claim | reserve or release a research area |
 | `prereg <exp> --area --hypothesis --criteria [--tags]` | prereg | write the plan before results |
@@ -317,9 +345,10 @@ Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks.
 - All agents run on one machine, or on a shared filesystem with working `flock`.
 - Enforcement lives in the CLI. An agent with full shell access could bypass it, so use
   sandboxes if you need hard guarantees.
-- Search and duplicate warnings match words, not meaning. "Metropolis acceptance" will not
-  find an earlier "simulated annealing" experiment. Agents should name techniques plainly,
-  and run `brief` on the area as well as `search`.
+- Meaning matching uses a small model. It catches most paraphrases but not all of them: it
+  does not link "accept worse tours with probability exp(-δ/T)" to simulated annealing, for
+  example. Tags and searching with several phrasings cover most of the gap. A larger model
+  is a one-line change in `[search] embed`.
 - More agents don't automatically make research faster. Whether parallel work pays off
   depends on your evaluation cost and the problem, so measure it.
 
@@ -332,6 +361,7 @@ roles/           one instruction file per role              ← and these
 research.toml    goal, metric, fixtures, budget, roles      ← and this
 evaluate.py      example evaluator (TSP)                    ← replace for your task
 target/          example code the agents improve            ← replace for your task
+tools/embed.py   local embedding model for semantic search (run via uv)
 tests/           end-to-end workflow tests
 docs/diagrams/   TikZ sources for the figures (./build.sh)
 ```

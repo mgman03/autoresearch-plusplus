@@ -79,6 +79,8 @@ DEFAULTS = {
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
                  "default_role": "researcher", "max_subagents": 3},
     "review": {"required": False, "min_approvals": 1},
+    "search": {"embed": "", "timeout_s": 300, "semantic_min": 0.6, "semantic_duplicate": 0.77,
+               "lexical_duplicate": 0.3},
 }
 
 
@@ -253,6 +255,9 @@ def replay(evs=None):
             s["experiments"][ev["exp"]]["reviews"].append(ev)
             s["messages"].append({**ev, "to": s["experiments"][ev["exp"]]["agent"],
                                   "text": f"{ev['verdict'].upper()}: {ev['text']}"})
+        elif k == "tag":
+            e = s["experiments"][ev["exp"]]
+            e["tags"] = sorted(set(e.get("tags") or []) | set(ev["tags"]))
         elif k == "msg":
             s["messages"].append(ev)
         elif k == "read":
@@ -459,8 +464,8 @@ def score_table(fixtures, base, cand):
 
 STOP = set("a an the and or of to in on for with is are be by as at it its this that from into than then "
            "not no we our they them use using via if so do does was were will can may".split())
-SIMILAR_THRESHOLD = 0.3   # cosine similarity above which prereg warns about earlier work
 VIEWS = STATE / "views"
+EMBEDDINGS = STATE / "embeddings.jsonl"
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -538,6 +543,8 @@ def snippet(doc, text, width=110):
         hits = sum(1 for t in tokens(val) if t in terms)
         if hits > best_hits:
             best, best_hits = f"{name}: {val}", hits
+    if best_hits == 0 and doc["fields"].get("hypothesis"):  # matched on meaning only: show what was tried
+        best = f"hypothesis: {doc['fields']['hypothesis']}"
     best = " ".join(best.split())
     return best if len(best) <= width else best[: width - 1] + "…"
 
@@ -723,6 +730,12 @@ def refresh_views(cfg, s=None):
          "Grep this directory, or use `arpp search`, `arpp brief <area>`, `arpp fixture <name>`.", "",
          f"Accepted version: **{s['accepted']}**", "", "## Areas", ""]
     L += [f"- [{a}](areas/{slug(a)}.md): {n} experiments" for a, n in sorted(areas.items())] or ["- none yet"]
+    tag_counts = known_tags(s)
+    if tag_counts:
+        L += ["", "## Tags", ""]
+        for t, n in tag_counts.most_common():
+            ids = [e["id"] for e in s["experiments"].values() if t in (e.get("tags") or [])]
+            L.append(f"- **{t}** ({n}): " + ", ".join(f"[{i}](experiments/{slug(i)}.md)" for i in ids))
     L += ["", "## Fixtures", ""] + [f"- [{f}](fixtures/{slug(f)}.md)" for f in fixtures]
     L += ["", "## Experiments (newest first)", ""]
     L += [f"- [{e['id']}](experiments/{slug(e['id'])}.md) — {e['area']} — {outcome(e)}"
@@ -734,6 +747,129 @@ def refresh_views(cfg, s=None):
         VIEWS.rename(old)
     tmp.rename(VIEWS)
     shutil.rmtree(old, ignore_errors=True)
+
+
+def semantic_text(d):
+    """What gets embedded: the parts of a record that say what was tried and learned."""
+    f = d["fields"]
+    if d["kind"] == "msg":
+        return f["text"]
+    return ". ".join(x for x in (f["area"], f["hypothesis"], f["evidence"], f["change"], f["lesson"],
+                                 f["tags"]) if x)
+
+
+_embed_warned = []
+
+
+def embed_texts(cfg, texts):
+    """Vectors for texts via the configured [search] embed command, cached in .arpp/. None if unavailable."""
+    cmd = cfg["search"]["embed"]
+    if not cmd or not texts:
+        return None
+    key = lambda t: hashlib.sha256(f"{cmd}\0{t}".encode()).hexdigest()[:24]
+    cache = {}
+    if EMBEDDINGS.exists():
+        for line in EMBEDDINGS.read_text().splitlines():
+            try:
+                row = json.loads(line)
+                cache[row["k"]] = row["v"]
+            except (json.JSONDecodeError, KeyError):
+                continue
+    missing = list(dict.fromkeys(t for t in texts if key(t) not in cache))
+    if missing:
+        try:
+            p = subprocess.run(shlex.split(cmd), cwd=ROOT, input=json.dumps(missing), capture_output=True,
+                               text=True, timeout=cfg["search"]["timeout_s"])
+            vecs = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 else None
+            if not vecs or len(vecs) != len(missing):
+                raise ValueError(p.stderr.strip()[-300:] or f"exit {p.returncode}")
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired, json.JSONDecodeError) as e:
+            if not _embed_warned:
+                _embed_warned.append(1)
+                print(f"arpp: semantic search unavailable ({str(e).splitlines()[-1] if str(e) else type(e).__name__}); "
+                      "matching words only. Set [search] embed = \"\" to silence.", file=sys.stderr)
+            return None
+        rows = []
+        for t, v in zip(missing, vecs):
+            norm = math.sqrt(sum(x * x for x in v)) or 1.0
+            cache[key(t)] = [x / norm for x in v]
+            rows.append(json.dumps({"k": key(t), "v": [round(x / norm, 6) for x in v]}))
+        with locked():
+            with open(EMBEDDINGS, "a") as f:
+                f.write("\n".join(rows) + "\n")
+    return [cache[key(t)] for t in texts]
+
+
+def ranked(cfg, idx, queries, keep, semantic_min=None):
+    """Fuse word and meaning rankings over several phrasings (reciprocal rank fusion)."""
+    queries = [q for q in queries if q.strip()]
+    floor = cfg["search"]["semantic_min"] if semantic_min is None else semantic_min
+    fused = {}
+
+    def add(doc, rank, words=None, meaning=None):
+        e = fused.setdefault(doc["id"], {"doc": doc, "rrf": 0.0, "words": 0.0, "meaning": None})
+        e["rrf"] += 1 / (60 + rank)
+        if words is not None:
+            e["words"] = max(e["words"], words)
+        if meaning is not None:
+            e["meaning"] = max(e["meaning"] or 0.0, meaning)
+
+    for q in queries:
+        for rank, (sc, d) in enumerate(idx.query(q, keep)):
+            add(d, rank, words=sc)
+    vecs = embed_texts(cfg, [semantic_text(d) for d in idx.docs] + queries) if idx.docs else None
+    if vecs:
+        docs_v, qs_v = vecs[: len(idx.docs)], vecs[len(idx.docs):]
+        for qv in qs_v:
+            hits = sorted(((sum(a * b for a, b in zip(qv, dv)), d) for d, dv in zip(idx.docs, docs_v) if keep(d)),
+                          key=lambda h: -h[0])
+            for rank, (sc, d) in enumerate(h for h in hits if h[0] >= floor):
+                add(d, rank, meaning=sc)
+    return sorted(fused.values(), key=lambda e: -e["rrf"]), vecs is not None
+
+
+def match_label(e):
+    m = f" · meaning {e['meaning']:.2f}" if e["meaning"] is not None else ""
+    return f"words {e['words']:.2f}{m}"
+
+
+def norm_tag(t):
+    return re.sub(r"[\s_]+", "-", t.strip().lower())
+
+
+def known_tags(s):
+    return Counter(t for e in s["experiments"].values() for t in (e.get("tags") or []))
+
+
+def cmd_tag(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    tags = [norm_tag(t) for t in args.tags.split(",") if t.strip()]
+    with locked():
+        s = replay()
+        e = s["experiments"].get(args.exp)
+        if not e:
+            raise Fail(f"no experiment {args.exp}")
+        if agent not in (e["agent"], s["agents"][e["agent"]]["parent"]) and lease_holder(s, cfg) != agent:
+            raise Fail("only the author, its parent or the lease holder can tag an experiment")
+        append("tag", agent, exp=args.exp, tags=tags)
+    print(f"{args.exp}: tags {', '.join(sorted(set(e.get('tags') or []) | set(tags)))}")
+    warn_new_tags(s, tags)
+
+
+def warn_new_tags(s, tags):
+    known = known_tags(s)
+    for t in tags:
+        if t not in known:
+            near = [k for k in known if difflib.SequenceMatcher(None, area_key(k), area_key(t)).ratio() >= 0.85]
+            if near:
+                print(f"⚠ new tag '{t}' looks like existing {', '.join(near)}; prefer the existing one")
+
+
+def cmd_tags(args, cfg):
+    require_init()
+    tags = known_tags(replay())
+    print("\n".join(f"{n:>4}  {t}" for t, n in tags.most_common()) if tags else "no tags yet")
 
 
 def cmd_search(args, cfg):
@@ -766,16 +902,24 @@ def cmd_search(args, cfg):
         return True
 
     filtered = any([args.area, args.status, args.tag, args.fixture, args.agent, since])
-    hits = idx.query(args.query, keep) if args.query.strip() else \
-        [(1.0, d) for d in sorted(idx.docs, key=lambda d: d["ts"], reverse=True) if keep(d)]
+    limit = args.limit or (30 if args.wide else 10)
+    text = " ".join(args.query)
+    if text.strip():
+        floor = cfg["search"]["semantic_min"] - (0.08 if args.wide else 0.0)
+        hits, _ = ranked(cfg, idx, args.query, keep, semantic_min=floor)
+    else:
+        hits = [{"doc": d, "words": 0.0, "meaning": None} for d in
+                sorted(idx.docs, key=lambda d: d["ts"], reverse=True) if keep(d)]
     if not hits:
-        print("no matches" + (" (try fewer filters)" if filtered else ""))
+        print("no matches" + (" (try fewer filters)" if filtered else " (try other phrasings, or --wide)"))
         return
-    for score, d in hits[: args.limit]:
+    for h in hits[:limit]:
+        d = h["doc"]
         head = f"{d['id']} [{d['exp']['area']} · {outcome(d['exp'])}]" if d["exp"] else f"{d['id']} {d['agent']}"
-        print(f"{score:.2f}  {head}\n      {snippet(d, args.query)}")
-    if len(hits) > args.limit:
-        print(f"… {len(hits) - args.limit} more (--limit)")
+        tags = f"  #{' #'.join(d['exp']['tags'])}" if d["exp"] and d["exp"].get("tags") else ""
+        print(f"{head}{tags}\n      {snippet(d, text)}" + (f"\n      ({match_label(h)})" if text.strip() else ""))
+    if len(hits) > limit:
+        print(f"… {len(hits) - limit} more (--limit N)")
 
 
 def cmd_brief(args, cfg):
@@ -1075,7 +1219,7 @@ def cmd_prereg(args, cfg):
     require_init()
     plan = {"area": args.area, "hypothesis": args.hypothesis, "evidence": args.evidence,
             "change": args.change, "criteria": args.criteria, "risks": args.risks,
-            "tags": [t.strip() for t in args.tags.split(",") if t.strip()]}
+            "tags": [norm_tag(t) for t in args.tags.split(",") if t.strip()]}
     with locked():
         s = replay()
         require(s, cfg, agent, "prereg")
@@ -1094,13 +1238,26 @@ def cmd_prereg(args, cfg):
             print(f"⚠ new area '{args.area}' looks like existing {', '.join(near)}; reuse the existing name so "
                   "history stays together (pre-register again under it if so)")
     idx = Index(corpus(s, ("exp",)))
-    text = " ".join([args.area, args.hypothesis, args.change, args.evidence])
-    similar = [(x, d) for x, d in idx.query(text) if x >= SIMILAR_THRESHOLD][:3]
-    for x, d in similar:
-        print(f"⚠ similar earlier work ({x:.2f}): {d['id']} by {d['agent']} [{d['exp']['area']}] {outcome(d['exp'])}"
-              f"\n    {d['exp']['hypothesis']}")
+    text = ". ".join(x for x in (args.area, args.hypothesis, args.evidence, args.change, " ".join(plan["tags"])) if x)
+    hits, _ = ranked(cfg, idx, [text], lambda d: True)
+    sc = cfg["search"]
+    similar = [h for h in hits if h["words"] >= sc["lexical_duplicate"] or
+               (h["meaning"] or 0) >= sc["semantic_duplicate"]][:3]
+    for h in similar:
+        d = h["doc"]
+        print(f"⚠ similar earlier work ({match_label(h)}): {d['id']} by {d['agent']} [{d['exp']['area']}] "
+              f"{outcome(d['exp'])}\n    {d['exp']['hypothesis']}")
     if similar:
         print("  Read it (`arpp show <id>`) and make sure your mechanism is materially different.")
+    warn_new_tags(s, plan["tags"])
+    tags = known_tags(s)
+    if not plan["tags"] and tags:
+        related = Counter(t for h in hits[:8] for t in (h["doc"]["exp"].get("tags") or []))
+        order = sorted(tags, key=lambda t: (-related[t], -tags[t]))[:12]
+        print(f"⚠ no tags. Name the techniques so others can find this, reusing existing tags where they fit:\n"
+              f"    arpp tag {args.exp} <tag,tag>      tags in use: {', '.join(order)}")
+    elif not plan["tags"]:
+        print(f"  tip: tag the techniques by name (`arpp tag {args.exp} simulated-annealing,2-opt`) so others find it")
 
 
 def cmd_eval(args, cfg):
@@ -1535,7 +1692,8 @@ def main(argv=None):
     p.add_argument("exp")
     p.add_argument("--json", action="store_true")
     p = add("search", cmd_search, "ranked search over experiments, lessons, reviews and messages")
-    p.add_argument("query", nargs="?", default="")
+    p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")
+    p.add_argument("--wide", action="store_true", help="more, looser results (default limit 30)")
     p.add_argument("--area")
     p.add_argument("--agent")
     p.add_argument("--status", help="e.g. rejected, accepted, promising")
@@ -1543,12 +1701,16 @@ def main(argv=None):
     p.add_argument("--fixture", help="only experiments that moved this fixture noticeably")
     p.add_argument("--since", help="ISO timestamp, e.g. 2026-10-28")
     p.add_argument("--experiments", action="store_true", help="skip messages")
-    p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--limit", type=int, default=0)
     p = add("brief", cmd_brief, "everything known about one area: claims, accepted, failures + lessons, messages")
     p.add_argument("area")
     p = add("fixture", cmd_fixture, "one fixture's score by version and the experiments that moved it")
     p.add_argument("name")
     add("areas", cmd_areas, "every research area with counts and claims")
+    add("tags", cmd_tags, "every tag in use, most common first")
+    p = add("tag", cmd_tag, "add tags to an experiment (author, parent or lead)")
+    p.add_argument("exp")
+    p.add_argument("tags", help="comma-separated")
     p = add("diff", cmd_diff, "diff of an experiment's latest candidate against its base")
     p.add_argument("exp")
     p = add("claim", cmd_claim, "claim a research area so nobody duplicates it")

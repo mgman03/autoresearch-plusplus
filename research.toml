@@ -126,3 +126,14 @@ claude = "claude {prompt_q}"
 codex = "codex {prompt_q}"
 gemini = "gemini -i {prompt_q}"
 manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool
+
+# ---------------------------------------------------------------- search
+[search]
+# Semantic search: a command that reads a JSON list of strings on stdin and prints a JSON
+# list of vectors. The default runs a small local model (bge-small, ~70 MB, CPU) through uv,
+# which installs its dependencies in an isolated environment on first use. Any embedding
+# model or API works. Set embed = "" for word matching only (no dependencies at all).
+embed = "uv run --quiet tools/embed.py"
+semantic_min = 0.6         # meaning similarity needed to appear in search results
+semantic_duplicate = 0.77  # meaning similarity at which prereg warns about earlier work
+lexical_duplicate = 0.3    # word similarity at which prereg warns about earlier work

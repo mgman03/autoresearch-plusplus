@@ -34,11 +34,23 @@ Never start work blind. The ledger answers most questions faster than re-running
 ```bash
 python3 arpp.py areas                         # every research area: experiments, accepted, rejected, claims
 python3 arpp.py brief local-search            # one area: claim, accepted changes, failures + lessons, messages
-python3 arpp.py search "time limit crossing"  # ranked search over plans, lessons, reviews, messages
+python3 arpp.py search "simulated annealing" "metropolis" "temperature schedule"  # several phrasings, merged
 python3 arpp.py search --status rejected --area construction   # filters: --agent --tag --fixture --since
+python3 arpp.py search --wide "<idea>"        # more, looser results when you need to be sure
+python3 arpp.py tags                          # the shared vocabulary of technique names
 python3 arpp.py fixture clustered-600-4       # one fixture's score by version, what helped and hurt it
 python3 arpp.py show <exp>                    # the full record of one experiment
 ```
+
+Search matches both words and meaning, but meaning matching uses a small model and can
+miss. Before concluding "nobody tried this", search with **two or three phrasings**: the
+technique's usual name, a plain description of the mechanism, and the symptom it fixes.
+Then read what comes back yourself. You decide what is relevant, not the score.
+
+**Tag every experiment** with the techniques it uses, by their standard names
+(`--tags simulated-annealing,2-opt` at `prereg`, or `arpp tag <exp> ...` later). Reuse the
+tags `prereg` shows you. Tags are how the next agent finds your work even if they describe
+it in completely different words.
 
 The same information is also kept as plain markdown in `.arpp/views/`: `INDEX.md`,
 `areas/`, `experiments/` and `fixtures/`. It is regenerated after every change, so you can
@@ -55,7 +67,8 @@ fixtures and budget.
    accepted version. Prefer the weakest fixture. Name a concrete thing that goes wrong
    and the evidence for it. Do not invent explanations you have not checked.
 2. **Check it is not already done.** Run `arpp brief <area>` and `arpp search "<your idea>"`.
-   `prereg` also warns you about similar earlier work and near-duplicate area names. If a
+   `prereg` also warns you about similar earlier work (by words and by meaning) and about
+   near-duplicate area and tag names. If a
    similar idea was rejected, only retry it with a *materially different* mechanism or new
    evidence, and say in the plan what is different. Reuse existing area names, so the history
    stays together.

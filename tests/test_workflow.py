@@ -16,7 +16,8 @@ FAST_CONFIG = REPO.joinpath("research.toml").read_text().replace(
     'dev = ["uniform-200-1", "uniform-500-2", "clustered-300-3", "clustered-600-4", "grid-400-5", "ring-300-6"]',
     'dev = ["uniform-120-1", "clustered-150-2"]').replace(
     'holdout = ["uniform-800-7", "clustered-800-8", "grid-625-9", "ring-500-10"]',
-    'holdout = ["uniform-160-3"]').replace("seeds = [0, 1]", "seeds = [0]")
+    'holdout = ["uniform-160-3"]').replace("seeds = [0, 1]", "seeds = [0]").replace(
+    'embed = "uv run --quiet tools/embed.py"', 'embed = "python3 fake_embed.py"')
 
 TWO_OPT = '''
 
@@ -42,7 +43,7 @@ def solve(points, seed, time_limit):
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        for name in ("arpp.py", "evaluate.py"):
+        for name in ("arpp.py", "evaluate.py", "tests/fake_embed.py"):
             shutil.copy(REPO / name, self.dir)
         shutil.copytree(REPO / "target", self.dir / "target")
         (self.dir / "research.toml").write_text(FAST_CONFIG)
@@ -257,6 +258,44 @@ class Workflow(unittest.TestCase):
         (self.dir / ".arpp/versions/v1/partial.py").write_text("half")
         self.assertIn("ACCEPTED y as v1", self.arpp("lead", "accept", "y"))
         self.assertFalse((self.dir / ".arpp/versions/v1/partial.py").exists())
+
+    def test_search_by_meaning_and_tags(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("bob", "join")
+        out = self.arpp("alice", "prereg", "alice-sa", "--area", "metaheuristic",
+                        "--hypothesis", "simulated annealing with geometric cooling", "--criteria", "c")
+        self.assertIn("tip: tag the techniques", out)
+        self.arpp("alice", "tag", "alice-sa", "Simulated Annealing, 2-opt")
+        self.assertIn("simulated-annealing", self.arpp("alice", "tags"))
+        self.assertIn("simulated-annealing", (self.dir / ".arpp/views/INDEX.md").read_text())
+
+        # a paraphrase with no shared words is found by meaning, and flagged as a duplicate
+        out = self.arpp("bob", "search", "metropolis acceptance at high temperature")
+        self.assertIn("alice-sa", out)
+        self.assertIn("meaning", out)
+        out = self.arpp("bob", "prereg", "bob-metro", "--area", "metaheuristic",
+                        "--hypothesis", "Metropolis rule: accept worse tours depending on temperature", "--criteria", "c")
+        self.assertIn("similar earlier work", out)
+        self.assertIn("alice-sa", out)
+        self.assertRegex(out, r"tags in use: .*simulated-annealing")   # untagged plan is shown the vocabulary
+        self.assertIn("looks like existing simulated-annealing", self.arpp("bob", "tag", "bob-metro", "simulated-anealing"))
+        self.assertIn("alice-sa", self.arpp("bob", "search", "--tag", "2-opt"))
+
+        # several phrasings are merged into one ranking
+        out = self.arpp("bob", "search", "kd tree", "simulated annealing", "--experiments")
+        self.assertIn("alice-sa", out)
+
+        # embeddings are cached: a second search embeds nothing new
+        before = (self.dir / ".arpp/embeddings.jsonl").read_text().count("\n")
+        self.arpp("bob", "search", "metropolis acceptance at high temperature")
+        self.assertEqual(before, (self.dir / ".arpp/embeddings.jsonl").read_text().count("\n"))
+
+        # a broken embedder degrades to word matching with one clear warning
+        (self.dir / "fake_embed.py").write_text("raise SystemExit(3)\n")
+        out = self.arpp("bob", "search", "brand new phrasing about annealing")
+        self.assertIn("semantic search unavailable", out)
+        self.assertIn("alice-sa", out)
 
 
 if __name__ == "__main__":
