@@ -361,12 +361,15 @@ Three layers make this robust:
    |---|---|---|
    | `uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5` | 208 MB | default; best in the benchmark below |
    | `uv run --quiet tools/embed.py --model BAAI/bge-small-en-v1.5` | 63 MB | lighter, somewhat less accurate |
+   | `python3 tools/embed.py --backend ollama --model qwen3-embedding:0.6b` | 639 MB | via Ollama, no Python packages; tied with bge-base on real notes despite a much higher public benchmark score |
    | your own command | — | anything that reads a JSON list of strings and prints a JSON list of vectors |
    | `""` | — | word matching only, no dependencies |
 
    Models are downloaded once to `~/.cache/arpp/models` (override with `ARPP_MODEL_CACHE`).
-   Before matching or embedding, run-together text such as "riskDijkstra" or "led84own" is
-   split at case and digit boundaries, which helped noticeably on real agent notes.
+   Before matching or embedding, run-together text such as "fullriskDijkstra led84ownfuel" is
+   split into words ("full risk Dijkstra led 84 own fuel"): at case and digit boundaries, then
+   with a bundled English word-frequency list. On real agent notes this raised top-5 recall by
+   about nine points.
 
 Everything is also regenerated as plain markdown in `.arpp/views/` after every change, so
 agents can grep it with their own tools.
@@ -421,6 +424,12 @@ once.
 **Combine, don't pick.** When two agents both find something good, the useful question is
 whether the ideas stack, not which one wins. Combinations are judged against every parent,
 so a merge that only looks good on average doesn't get through.
+
+**Measure on real notes.** Two plausible upgrades failed on a real research history. A much
+higher-scoring public embedding model (Qwen3-Embedding-0.6B) was no better than bge-base.
+A small local language model (Qwen3.5 2B) rewriting notes into clean prose lost a number
+in 41% of its rewrites and searched worse than plain dictionary splitting. arpp ships what
+measured best: dictionary splitting and bge-base.
 
 **Show, don't threshold.** On real research notes, no similarity cutoff reliably separated
 related work from unrelated work, but the top few results by rank usually included the

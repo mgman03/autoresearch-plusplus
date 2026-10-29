@@ -228,7 +228,8 @@ def ranked(cfg, idx, queries, keep=lambda d: True, semantic_min=None):
     for q in queries:
         for rank, (sc, d) in enumerate(idx.query(q, keep)):
             add(d, rank, words=sc)
-    vecs = embed_texts(cfg, [semantic_text(d) for d in idx.docs] + queries) if idx.docs else None
+    vecs = embed_texts(cfg, [semantic_text(d) for d in idx.docs] + [searchable(q) for q in queries]) \
+        if idx.docs else None
     if vecs:
         docs_v, qs_v = vecs[: len(idx.docs)], vecs[len(idx.docs):]
         for qv in qs_v:
