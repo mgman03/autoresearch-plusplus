@@ -292,7 +292,9 @@ Three layers make this robust:
    `uv`, which installs its dependencies in an isolated environment on first use, so `arpp.py`
    itself stays dependency-free. Vectors are cached in `.arpp/`, so only new text is
    embedded. If the command is missing or fails, search falls back to word matching with a
-   single warning. Any model or API works if it reads JSON strings and prints JSON vectors.
+   single warning. Any model or API works if it reads JSON strings and prints JSON vectors. The embedder keeps the
+   model loaded in a small background process (it exits after 10 idle minutes), so a search
+   costs a few hundredths of a second, not a model load.
 
 Everything is also regenerated as plain markdown in `.arpp/views/` after every change, so
 agents can grep it with their own tools.

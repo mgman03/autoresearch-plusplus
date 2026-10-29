@@ -286,10 +286,22 @@ class Workflow(unittest.TestCase):
         out = self.arpp("bob", "search", "kd tree", "simulated annealing", "--experiments")
         self.assertIn("alice-sa", out)
 
-        # embeddings are cached: a second search embeds nothing new
-        before = (self.dir / ".arpp/embeddings.jsonl").read_text().count("\n")
+        # embeddings are cached once per text: repeated and concurrent searches add nothing twice
+        keys = lambda: [l for l in next((self.dir / ".arpp").glob("embeddings-*.keys")).read_text().splitlines()[1:]]
+        before = len(keys())
         self.arpp("bob", "search", "metropolis acceptance at high temperature")
-        self.assertEqual(before, (self.dir / ".arpp/embeddings.jsonl").read_text().count("\n"))
+        self.assertEqual(before, len(keys()))
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(lambda i: self.arpp("bob", "search", "a brand new shared query"), range(6)))
+        self.assertEqual(len(keys()), len(set(keys())))
+        self.assertEqual(len(keys()), before + 1)
+        # a vector file with a half-written tail (killed writer) is reconciled, not misaligned
+        vec = next((self.dir / ".arpp").glob("embeddings-*.f32"))
+        with open(vec, "ab") as f:
+            f.write(b"\x00" * 7)
+        self.assertIn("alice-sa", self.arpp("bob", "search", "yet another annealing query"))
+        dim = int(next((self.dir / ".arpp").glob("embeddings-*.keys")).read_text().splitlines()[0][5:])
+        self.assertEqual(vec.stat().st_size, len(keys()) * dim * 4)
 
         # a broken embedder degrades to word matching with one clear warning
         (self.dir / "fake_embed.py").write_text("raise SystemExit(3)\n")

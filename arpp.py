@@ -13,6 +13,7 @@ Run `python3 arpp.py -h` for commands. Identify yourself with ARPP_AGENT=<name>
 or --as <name>.
 """
 import argparse
+import array
 import contextlib
 import datetime as dt
 import difflib
@@ -465,7 +466,6 @@ def score_table(fixtures, base, cand):
 STOP = set("a an the and or of to in on for with is are be by as at it its this that from into than then "
            "not no we our they them use using via if so do does was were will can may".split())
 VIEWS = STATE / "views"
-EMBEDDINGS = STATE / "embeddings.jsonl"
 
 
 @functools.lru_cache(maxsize=1 << 16)
@@ -761,20 +761,59 @@ def semantic_text(d):
 _embed_warned = []
 
 
+# math.sumprod (Python 3.12+) computes dot products in C; fall back to a generator on 3.11.
+dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))
+
+
+def embed_store(cmd):
+    """Binary embedding cache for one embed command: a keys file plus packed float32 vectors."""
+    h = hashlib.sha256(cmd.encode()).hexdigest()[:12]
+    return STATE / f"embeddings-{h}.keys", STATE / f"embeddings-{h}.f32"
+
+
+def load_embeddings(cmd):
+    """{key: vector}. Tolerates a write cut short by a killed process (counts are reconciled)."""
+    kp, vp = embed_store(cmd)
+    if not kp.exists() or not vp.exists():
+        return {}, None
+    lines = kp.read_text().splitlines()
+    if not lines or not lines[0].startswith("#dim "):
+        return {}, None
+    dim, keys = int(lines[0][5:]), lines[1:]
+    vec = array.array("f")
+    vec.frombytes(vp.read_bytes()[: len(keys) * dim * 4])
+    n = min(len(keys), len(vec) // dim)
+    return {keys[i]: vec[i * dim:(i + 1) * dim] for i in range(n)}, dim
+
+
+def save_embeddings(cmd, rows):
+    """Append (key, unit vector) rows that are not stored yet. Call with the ledger lock held."""
+    kp, vp = embed_store(cmd)
+    dim = len(rows[0][1])
+    lines = kp.read_text().splitlines() if kp.exists() else []
+    if not lines or lines[0] != f"#dim {dim}":
+        lines = [f"#dim {dim}"]
+    keys = lines[1:]
+    n = min(len(keys), (vp.stat().st_size if vp.exists() else 0) // (dim * 4))
+    keys, have = keys[:n], set(keys[:n])  # drop a half-written tail before appending
+    new = [(k, v) for k, v in dict(rows).items() if k not in have]
+    if not new and len(lines) - 1 == n:
+        return
+    with open(vp, "ab" if n else "wb") as f:
+        f.truncate(n * dim * 4)
+        f.seek(0, os.SEEK_END)
+        for _, v in new:
+            f.write(array.array("f", v).tobytes())
+    kp.write_text("\n".join([f"#dim {dim}"] + keys + [k for k, _ in new]) + "\n")
+
+
 def embed_texts(cfg, texts):
     """Vectors for texts via the configured [search] embed command, cached in .arpp/. None if unavailable."""
     cmd = cfg["search"]["embed"]
     if not cmd or not texts:
         return None
-    key = lambda t: hashlib.sha256(f"{cmd}\0{t}".encode()).hexdigest()[:24]
-    cache = {}
-    if EMBEDDINGS.exists():
-        for line in EMBEDDINGS.read_text().splitlines():
-            try:
-                row = json.loads(line)
-                cache[row["k"]] = row["v"]
-            except (json.JSONDecodeError, KeyError):
-                continue
+    key = lambda t: hashlib.sha256(t.encode()).hexdigest()[:24]
+    cache, _ = load_embeddings(cmd)
     missing = list(dict.fromkeys(t for t in texts if key(t) not in cache))
     if missing:
         try:
@@ -793,10 +832,9 @@ def embed_texts(cfg, texts):
         for t, v in zip(missing, vecs):
             norm = math.sqrt(sum(x * x for x in v)) or 1.0
             cache[key(t)] = [x / norm for x in v]
-            rows.append(json.dumps({"k": key(t), "v": [round(x / norm, 6) for x in v]}))
+            rows.append((key(t), cache[key(t)]))
         with locked():
-            with open(EMBEDDINGS, "a") as f:
-                f.write("\n".join(rows) + "\n")
+            save_embeddings(cmd, rows)
     return [cache[key(t)] for t in texts]
 
 
@@ -821,7 +859,7 @@ def ranked(cfg, idx, queries, keep, semantic_min=None):
     if vecs:
         docs_v, qs_v = vecs[: len(idx.docs)], vecs[len(idx.docs):]
         for qv in qs_v:
-            hits = sorted(((sum(a * b for a, b in zip(qv, dv)), d) for d, dv in zip(idx.docs, docs_v) if keep(d)),
+            hits = sorted(((dot(qv, dv), d) for d, dv in zip(idx.docs, docs_v) if keep(d)),
                           key=lambda h: -h[0])
             for rank, (sc, d) in enumerate(h for h in hits if h[0] >= floor):
                 add(d, rank, meaning=sc)
