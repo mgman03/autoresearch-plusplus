@@ -8,8 +8,8 @@ from ..experiments import create_combination, evaluate_experiment, register as r
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..reports import inbox_lines
-from ..search import (closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, run_together,
-                      similar_areas)
+from ..search import closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, similar_areas
+from ..text import run_together
 from ..state import CLOSED, family, known_areas, known_tags, lease_holder, outcome, replay
 from ..util import Fail, iso
 from ..workspace import rel_path, workspace
@@ -55,8 +55,8 @@ def cmd_prereg(args, cfg):
     warn_about_prior_work(cfg, s, args.exp, plan)
     glued = run_together(" ".join(plan[k] for k in ("hypothesis", "evidence", "change", "criteria", "risks")))
     if glued:
-        print(f"⚠ write words separately so others can find this: {', '.join(glued[:5])}"
-              " (the plan is kept as written)")
+        print(f"⚠ write words separately so others can find this: {', '.join(glued[:5])}\n"
+              f"  fix it with `arpp amend {args.exp} --hypothesis \"...\"` (any text field; the old text is kept)")
 
 
 def warn_about_prior_work(cfg, s, exp_id, plan):
@@ -144,6 +144,41 @@ def cmd_suggest(args, cfg):
     lines = combine.suggestion_lines(s, pairs, rechecks)
     print("\n".join(lines) if lines else "no combination candidates: they appear once two or more open "
                                          "experiments are promising (or mixed)")
+
+
+AMENDABLE = ("area", "hypothesis", "evidence", "change", "criteria", "risks", "lesson")
+
+
+def cmd_amend(args, cfg):
+    """Rewrite text fields of an experiment, e.g. to make them readable and searchable. The old
+    text stays in the ledger. Success criteria can only change before the first evaluation."""
+    agent = require_agent(args)
+    require_init()
+    fields = {k: getattr(args, k) for k in AMENDABLE if getattr(args, k) is not None}
+    if not fields:
+        raise Fail("nothing to amend: pass e.g. --hypothesis \"...\" (fields: " + ", ".join(AMENDABLE) + ")")
+    if "area" in fields:
+        fields["area"] = norm_area(fields["area"])
+    with locked():
+        s = replay()
+        e = s["experiments"].get(args.exp)
+        if not e:
+            raise Fail(f"no experiment {args.exp}")
+        if not owns(s, agent, e) and lease_holder(s, cfg) != agent:
+            raise Fail("only the author, its parent or the lease holder can amend an experiment")
+        if "criteria" in fields and e["evals"]:
+            raise Fail("success criteria are fixed once results exist (plan before results); "
+                       "pre-register a new experiment instead")
+        if "lesson" in fields and e["status"] != "rejected":
+            raise Fail("only rejected experiments have a lesson to amend")
+        c = s["claims"].get(fields.get("area", e["area"]))
+        if "area" in fields and c and c["agent"] not in family(s, e["agent"]):
+            raise Fail(f"area '{fields['area']}' is claimed by {c['agent']}")
+        append("amend", agent, exp=args.exp, fields=fields)
+    print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
+    glued = run_together(" ".join(v for k, v in fields.items() if k != "area"))
+    if glued:
+        print(f"⚠ still run-together: {', '.join(glued[:5])}")
 
 
 def cmd_tag(args, cfg):
@@ -263,6 +298,10 @@ def register(add):
     p.add_argument("--tags", default="", help="added to the parents' tags")
     p = add("suggest", cmd_suggest, "complementary experiments worth combining, and stale ones to re-check")
     p.add_argument("--limit", type=int, default=10)
+    p = add("amend", cmd_amend, "rewrite an experiment's text fields (history is kept)")
+    p.add_argument("exp")
+    for field in AMENDABLE:
+        p.add_argument(f"--{field}")
     p = add("tag", cmd_tag, "add tags to an experiment (author, parent or lead)")
     p.add_argument("exp")
     p.add_argument("tags", help="comma-separated")

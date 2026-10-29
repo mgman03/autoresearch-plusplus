@@ -200,6 +200,14 @@ class Workflow(unittest.TestCase):
         self.assertIn("local-search", self.arpp("bob", "areas"))
         self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
                                                        "--criteria", "c", ok=False))
+        self.assertIn("arpp amend bob-glued", out)
+        out = self.arpp("bob", "amend", "bob-glued", "--hypothesis", "full risk Dijkstra led to 84 own fuel and better routes")
+        self.assertIn("amended bob-glued: hypothesis", out)
+        show = self.arpp("bob", "show", "bob-glued")
+        self.assertIn("full risk Dijkstra led to 84", show)
+        self.assertIn("**Amended:**", show)
+        self.assertIn("fullriskDijkstra", self.arpp("bob", "show", "bob-glued", "--json"))   # old text is kept
+        self.arpp("alice", "amend", "bob-glued", "--hypothesis", "x", ok=False)               # not alice's
         self.assertNotIn("write words separately", self.arpp("bob", "prereg", "bob-clean", "--area", "x",
                                                               "--hypothesis", "try 2-opt on 800 cities", "--criteria", "c"))
 
@@ -211,6 +219,10 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("alice-2opt", out)
         self.assertIn("alice-2opt", self.arpp("alice", "search", "--tag", "tour-improvement"))
         self.assertIn("alice-2opt", self.arpp("alice", "search", "--fixture", "uniform-120-1"))
+
+        # criteria are fixed once results exist
+        self.assertIn("fixed once results exist", self.arpp("alice", "amend", "alice-2opt", "--criteria", "any gain", ok=False))
+        self.arpp("alice", "amend", "alice-2opt", "--evidence", "tours cross themselves often")
 
         # brief, fixture, areas, show
         brief = self.arpp("alice", "brief", "construction")

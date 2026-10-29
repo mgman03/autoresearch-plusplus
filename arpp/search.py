@@ -20,15 +20,11 @@ from collections import Counter
 from .ledger import locked
 from .paths import ROOT, STATE
 from .state import known_areas, known_tags
+from .text import searchable
 from .util import name_key
 
 STOP = set("a an the and or of to in on for with is are be by as at it its this that from into than then "
            "not no we our they them use using via if so do does was were will can may".split())
-
-# Agents often run words together ("riskDijkstra", "led84ownfuel"): split at case and digit
-# boundaries before matching or embedding. Measured on a real 118-experiment history, this
-# raised top-5 recall of related earlier work from 52% to 59%.
-RUN_TOGETHER = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])")
 
 # math.sumprod (Python 3.12+) computes dot products in C; fall back to a generator on 3.11.
 dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))
@@ -38,7 +34,7 @@ dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(
 
 def tokens(text):
     out = []
-    for w in re.findall(r"[a-z0-9]+", RUN_TOGETHER.sub(" ", text).lower()):
+    for w in re.findall(r"[a-z0-9]+", searchable(text).lower()):
         if w in STOP or len(w) < 2:
             continue
         for suf in ("ing", "es", "ed", "s"):
@@ -83,9 +79,9 @@ def semantic_text(d):
     """What gets embedded: the parts of a record that say what was tried and learned."""
     f = d["fields"]
     if d["kind"] == "msg":
-        return RUN_TOGETHER.sub(" ", f["text"])
-    return RUN_TOGETHER.sub(" ", ". ".join(x for x in (f["area"], f["hypothesis"], f["evidence"], f["change"],
-                                                       f["lesson"], f["tags"]) if x))
+        return searchable(f["text"])
+    return searchable(". ".join(x for x in (f["area"], f["hypothesis"], f["evidence"], f["change"],
+                                            f["lesson"], f["tags"]) if x))
 
 
 def snippet(doc, text, width=110):
@@ -274,14 +270,6 @@ def norm_tag(t):
 
 
 norm_area = norm_tag
-
-# Run-together words the agent should have written with spaces: "riskDijkstra", "led84own".
-GLUED = re.compile(r"\b\w*(?:[a-z]{2}[A-Z][a-z]|[a-z]{2}\d+[a-z]{2})\w*\b")
-
-
-def run_together(text):
-    """Words in `text` that look like several words written without spaces."""
-    return [w for w in GLUED.findall(text or "") if not re.fullmatch(r"[a-z]+\d+", w)]
 
 
 def parse_tags(text):

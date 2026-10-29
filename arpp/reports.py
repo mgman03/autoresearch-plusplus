@@ -25,6 +25,9 @@ def experiment_md(cfg, s, e):
         L.append(f"- **Combines:** {', '.join(e['parents'])}")
     if e["children"]:
         L.append(f"- **Combined into:** {', '.join(e['children'])}")
+    if e.get("amendments"):
+        L.append("- **Amended:** " + "; ".join(f"{a['ts']} by {a['agent']} ({', '.join(a['fields'])})"
+                                               for a in e["amendments"]))
     if e.get("superseded_by"):
         L.append(f"- **Superseded by:** {e['superseded_by']} (its change is part of that accepted combination)")
     L += ["", "## Plan", ""]

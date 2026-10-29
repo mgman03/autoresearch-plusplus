@@ -10,6 +10,7 @@ Module map, from the bottom up:
   permissions             roles, the lease, sub-agent rules
   workspace               snapshots, private workspaces, diffs and patches
   evaluation              scoring candidates, verdicts, the evaluation budget
+  text                    making notes searchable: splitting run-together words
   search                  word + meaning search over the history, tags
   combine                 combining experiments: merging changes, synergy, suggestions
   experiments             workflows shared by commands: register, combine, evaluate, re-check

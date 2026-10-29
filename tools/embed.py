@@ -9,6 +9,10 @@ Runs a small ONNX model on CPU (no GPU, no PyTorch). The model (~70 MB) is downl
 on first use and cached by fastembed. Invoked by arpp as `uv run --quiet tools/embed.py`,
 which builds an isolated environment automatically.
 
+Backends:
+    uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5        # fastembed (ONNX on CPU)
+    python3 tools/embed.py --backend ollama --model qwen3-embedding:0.6b   # Ollama, stdlib only
+
 Choose the model with --model (default BAAI/bge-base-en-v1.5, 208 MB; BAAI/bge-small-en-v1.5 is
 63 MB and somewhat less accurate). Models are cached in ~/.cache/arpp/models ($ARPP_MODEL_CACHE).
 
@@ -24,6 +28,7 @@ import os
 import socket
 import subprocess
 import sys
+import urllib.request
 
 MODEL = (sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv
          else os.environ.get("ARPP_EMBED_MODEL", "BAAI/bge-base-en-v1.5"))
@@ -34,6 +39,16 @@ if len(SOCK) > 100:  # unix socket paths are limited to ~104 bytes; fall back to
     SOCK = os.path.join("/tmp", f"arpp-embed-{hashlib.sha256((STATE + MODEL).encode()).hexdigest()[:16]}.sock")
 IDLE = float(os.environ.get("ARPP_EMBED_IDLE", "600"))
 USE_SERVER = os.environ.get("ARPP_EMBED_SERVER", "1") != "0" and os.path.isdir(STATE)
+BACKEND = sys.argv[sys.argv.index("--backend") + 1] if "--backend" in sys.argv else "fastembed"
+OLLAMA = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+
+
+def embed_ollama(texts):
+    """Ollama keeps models loaded itself, so no helper server is needed on this path."""
+    body = json.dumps({"model": MODEL, "input": texts}).encode()
+    req = urllib.request.Request(f"{OLLAMA}/api/embed", body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        return json.load(r)["embeddings"]
 
 
 def embed_local(texts):
@@ -102,6 +117,9 @@ def main():
     texts = json.load(sys.stdin)
     if not texts:
         print("[]")
+        return
+    if BACKEND == "ollama":
+        print(json.dumps(embed_ollama(texts)))
         return
     vecs = ask_server(texts) if USE_SERVER else None
     if vecs is None:

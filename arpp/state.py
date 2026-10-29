@@ -79,6 +79,14 @@ def _review(s, ev):
     s["messages"].append({**ev, "to": e["agent"], "text": f"{ev['verdict'].upper()}: {ev['text']}"})
 
 
+def _amend(s, ev):
+    e = s["experiments"][ev["exp"]]
+    before = {k: e.get(k, "") for k in ev["fields"]}
+    e.setdefault("amendments", []).append({"ts": ev["ts"], "agent": ev["agent"], "before": before,
+                                           "fields": sorted(ev["fields"])})
+    e.update(ev["fields"])
+
+
 def _tag(s, ev):
     e = s["experiments"][ev["exp"]]
     e["tags"] = sorted(set(e.get("tags") or []) | set(ev["tags"]))
@@ -124,6 +132,7 @@ APPLY = {
     "handoff": _handoff,
     "review": _review,
     "tag": _tag,
+    "amend": _amend,
     "msg": lambda s, ev: s["messages"].append(ev),
     "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["upto"]}),
     "accept": _accept,
