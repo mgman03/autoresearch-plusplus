@@ -4,7 +4,7 @@
   \fill[muted] (0,0) circle (4pt) coordinate (start);
   \card{reg}{2.5,0}{muted}{registered}{plan written}
   \card{prom}{7.3,1.7}{res}{promising}{beats accepted on dev}
-  \card{fail}{7.3,-1.7}{bad}{not good enough}{worse · no-effect · mixed · invalid · no-synergy}
+  \node[box=bad] (fail) at (7.3,-1.7) {\textbf{not good enough}\\[-1pt]{\footnotesize\color{muted}worse · no-effect · mixed}\\[-2pt]{\footnotesize\color{muted}invalid · no-synergy}};
   \card{hand}{13.9,1.7}{lead}{handed off}{waiting for the lead}
   \card{acc}{19.6,1.7}{good}{accepted}{new version \code{v(n+1)}}
   \card{rej}{13.9,-1.7}{bad}{rejected}{kept in the log, with its lesson}
