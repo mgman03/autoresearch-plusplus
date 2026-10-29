@@ -29,6 +29,7 @@ one file to edit, one metric and a fixed budget, and let it experiment overnight
 | Regression guard | single metric | mean **and** worst-fixture check |
 | Noise | one run | every evaluation averages **multiple seeds** |
 | Memory | `results.tsv` | append-only **ledger** of every experiment, failures included |
+| Finding prior work | read the log | ranked **search**, per-area **briefs**, per-fixture histories, **duplicate warnings** at planning time |
 | Duplicate work | — | **claims** on research areas, messages, handoffs |
 | Organisation | — | **roles** (lead, researcher, reviewer, analyst, or your own) with enforced permissions |
 | Parallelism inside an agent | — | registered **sub-agents** with their own workspace and budget |
@@ -167,6 +168,38 @@ are neither the author's family nor the lease holder. With the gate off, reviews
 recorded and shown, and a `changes` verdict still blocks acceptance until a later revision
 is approved. `--override "<reason>"` bypasses the gate, and the reason is recorded for everyone.
 
+## Finding what is already known
+
+A swarm only stays efficient if agents can quickly see what has already been tried.
+The ledger is built for that:
+
+```bash
+arpp areas                                  # every area: experiments, accepted, rejected, who claims it
+arpp brief local-search                     # one area: accepted changes, failed attempts + lessons, messages
+arpp search "time limit crossing edges"     # ranked full-text search over plans, lessons, reviews, messages
+arpp search --status rejected --area construction    # also --agent --tag --fixture --since
+arpp fixture clustered-600-4                # score by version, and which experiments helped or hurt it
+```
+
+- **Duplicate warnings at planning time.** `arpp prereg` compares the new plan with every
+  earlier experiment and warns before any work starts:
+
+  ```text
+  ⚠ similar earlier work (0.54): alice-2opt by alice [local-search] accepted (+10.12%)
+      2-opt removes crossing edges from nearest neighbour tours
+  ```
+
+  It also warns when a new area name looks like an existing one (`localsearch` vs
+  `local-search`), so the history doesn't scatter across near-duplicate names.
+- **Lessons, not just verdicts.** `reject` requires a one-line `--lesson`, which is what
+  `brief` and `search` show. Experiments can carry `--tags`.
+- **Plain files, too.** After every change arpp regenerates `.arpp/views/`: `INDEX.md`,
+  `areas/*.md`, `experiments/*.md` and `fixtures/*.md`. Agents in any runtime can grep or read
+  them with their own tools.
+
+Search is TF-IDF with cosine similarity, standard library only. It needs no index server
+and is rebuilt from the ledger on every call.
+
 ## Workflows
 
 ### The life of an experiment
@@ -292,15 +325,17 @@ and a `roles/toolsmith.md`.
 | `init` | lead role | snapshot `target/` as `v0`, score baseline, take the lease |
 | `join [--role R] [--reset]` | — | register and create (or reset) your workspace from the accepted version |
 | `rebase` | — | re-apply your workspace changes onto a newer accepted version |
-| `status` · `log` · `roles` · `show <exp>` · `diff <exp>` | — | read the shared state |
+| `status` · `log` · `roles` · `show <exp> [--json]` · `diff <exp>` | — | read the shared state |
+| `search "<text>" [--area --agent --status --tag --fixture --since]` | — | ranked search over the whole history |
+| `brief <area>` · `areas` · `fixture <name>` | — | what is known about an area or a fixture |
 | `post "<text>" [--to agent]` · `inbox` | — | short messages; inbox also shows handoffs, reviews, decisions |
 | `claim <area> [note]` · `unclaim <area>` | claim | reserve or release a research area |
-| `prereg <exp> --area --hypothesis --criteria [...]` | prereg | write the plan **before** results |
+| `prereg <exp> --area --hypothesis --criteria [--tags ...]` | prereg | write the plan **before** results; warns about similar work |
 | `eval <exp>` | eval | snapshot and score your workspace vs the accepted version |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
 | `review <exp> approve\|changes "<note>"` | review | independent verdict on someone else's experiment |
 | `spawn <name> [--task] [--evals N] [--launch]` · `retire <agent>` | spawn | manage your sub-agents |
-| `reject <exp> "<reason>"` | author / parent / lead | close a failed experiment, keeping the lesson |
+| `reject <exp> "<reason>" --lesson "<one line>"` | author / parent / lead | close a failed experiment, keeping the lesson |
 | `accept <exp> [--override "<why>"]` | lease | review gate + holdout check, then adopt as the next version |
 | `rollback "<reason>" [--version vN]` | lease | return to an earlier version |
 | `lease [take\|renew\|give\|release]` · `assign <agent> <role>` · `handover <agent>` | lease | lead management |
@@ -358,13 +393,13 @@ domain, for example what counts as a "real failure" there.
   endless tweaking under one plan is just a parameter sweep.
 - **The ledger is the memory.** Free-form shared notes grow until agents can't read them
   anymore. Structured events plus a *generated* checkpoint stay short and always correct.
-- **Failures are results.** Rejected experiments and their reasons stay visible in `log`,
-  so the next agent doesn't rediscover the same dead end.
+- **Failures are results.** Rejected experiments and their lessons stay searchable, and
+  `prereg` points them out, so the next agent doesn't rediscover the same dead end.
 - **Distrust single numbers.** Results are averaged over seeds, the worst fixture is checked
   alongside the mean, and the holdout set is only scored at acceptance.
 - **Rotate when stuck.** `status` warns an agent after repeated failures in one area, or a long
   stretch without an accepted change there.
-- **Small and hackable.** One ~1200-line stdlib script, plain JSON on disk, `fcntl` file locks.
+- **Small and hackable.** One ~1500-line stdlib script, plain JSON on disk, `fcntl` file locks.
   Read it in one sitting and change whatever doesn't fit.
 
 ## Project structure
@@ -380,7 +415,8 @@ tests/           end-to-end workflow test
 docs/diagrams/   TikZ sources of the README figures (./build.sh → docs/img/, light + dark)
 
 # created at runtime (git-ignored)
-.arpp/           ledger.jsonl, immutable versions/ and candidates/, cached results/
+.arpp/           ledger.jsonl, immutable versions/ and candidates/, cached results/,
+                 views/ (generated markdown: INDEX, areas, experiments, fixtures)
 work/<agent>/    each agent's private workspace (sub-agents: work/<parent>--<name>/)
 CHECKPOINT.md    generated summary of the current state
 ```

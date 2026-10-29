@@ -74,7 +74,7 @@ class Workflow(unittest.TestCase):
         self.arpp("bob", "prereg", "bob-broken", "--area", "construction", "--hypothesis", "h", "--criteria", "c")
         (self.dir / "work/bob/solve.py").write_text("def solve(points, seed, time_limit):\n    return [0]\n")
         self.assertIn("verdict: invalid", self.arpp("bob", "eval", "bob-broken"))
-        self.arpp("bob", "reject", "bob-broken", "returns an incomplete tour")
+        self.arpp("bob", "reject", "bob-broken", "returns an incomplete tour", "--lesson", "always return every city")
 
         # Only the lease holder accepts; acceptance runs the holdout.
         self.arpp("alice", "handoff", "alice-2opt", "--to", "lead", "ready")
@@ -163,6 +163,51 @@ class Workflow(unittest.TestCase):
         self.assertIn("ARPP_AGENT=bob codex", out)
         self.assertIn("ARPP_AGENT=rita claude", out)
         self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
+
+    def test_finding_things(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("bob", "join")
+        self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--tags", "tour-improvement",
+                  "--hypothesis", "2-opt removes crossing edges from nearest neighbour tours",
+                  "--change", "add a 2-opt pass after construction", "--criteria", "mean improves")
+        with open(self.dir / "work/alice/solve.py", "a") as f:
+            f.write(TWO_OPT)
+        self.arpp("alice", "eval", "alice-2opt")
+        self.arpp("bob", "prereg", "bob-greedy", "--area", "construction", "--hypothesis", "greedy edge matching",
+                  "--criteria", "c")
+        self.arpp("bob", "reject", "bob-greedy", "never finished", "--lesson", "greedy edge is O(n^2 log n), too slow")
+        self.arpp("bob", "post", "clustered fixtures are where nearest neighbour fails worst")
+
+        # prereg warns about similar earlier work and near-duplicate area names
+        out = self.arpp("bob", "prereg", "bob-2opt", "--area", "localsearch",
+                        "--hypothesis", "use 2-opt to remove crossing edges", "--change", "2-opt pass", "--criteria", "c")
+        self.assertIn("similar earlier work", out)
+        self.assertIn("alice-2opt", out)
+        self.assertIn("looks like existing local-search", out)
+
+        # search ranks experiments, lessons and messages, with filters
+        self.assertIn("bob-greedy", self.arpp("alice", "search", "too slow"))
+        self.assertIn("msg", self.arpp("alice", "search", "clustered nearest neighbour"))
+        out = self.arpp("alice", "search", "--status", "rejected")
+        self.assertIn("bob-greedy", out)
+        self.assertNotIn("alice-2opt", out)
+        self.assertIn("alice-2opt", self.arpp("alice", "search", "--tag", "tour-improvement"))
+        self.assertIn("alice-2opt", self.arpp("alice", "search", "--fixture", "uniform-120-1"))
+
+        # brief, fixture, areas, show
+        brief = self.arpp("alice", "brief", "construction")
+        self.assertIn("greedy edge is O(n^2 log n)", brief)
+        self.assertIn("Did you mean", self.arpp("alice", "brief", "constructoin"))
+        self.assertIn("alice-2opt", self.arpp("alice", "fixture", "uniform-120-1"))
+        self.assertIn("construction", self.arpp("alice", "areas"))
+        self.assertIn("## Evaluations", self.arpp("alice", "show", "alice-2opt"))
+
+        # generated views exist and stay current
+        views = self.dir / ".arpp/views"
+        self.assertIn("bob-2opt", (views / "INDEX.md").read_text())
+        self.assertTrue((views / "areas/construction.md").exists())
+        self.assertIn("v0", (views / "fixtures/uniform-120-1.md").read_text())
 
 
 if __name__ == "__main__":

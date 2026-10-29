@@ -27,6 +27,23 @@ python3 arpp.py inbox        # messages, handoffs and decisions since you last l
 python3 arpp.py log          # every experiment so far, including the failures
 ```
 
+## Finding what is already known
+
+Never start work blind. The ledger answers most questions faster than re-running things:
+
+```bash
+python3 arpp.py areas                         # every research area: experiments, accepted, rejected, claims
+python3 arpp.py brief local-search            # one area: claim, accepted changes, failures + lessons, messages
+python3 arpp.py search "time limit crossing"  # ranked search over plans, lessons, reviews, messages
+python3 arpp.py search --status rejected --area construction   # filters: --agent --tag --fixture --since
+python3 arpp.py fixture clustered-600-4       # one fixture's score by version, what helped and hurt it
+python3 arpp.py show <exp>                    # the full record of one experiment
+```
+
+The same information is also kept as plain markdown in `.arpp/views/`: `INDEX.md`,
+`areas/`, `experiments/` and `fixtures/`. It is regenerated after every change, so you can
+grep it or read it with your own tools. Never edit it.
+
 If you have not joined yet: `python3 arpp.py join` (your role comes from the roster in
 `research.toml`, or `--role <role>` if the role allows self-joining). If `status` says your workspace
 is STALE: `python3 arpp.py rebase`. Read `research.toml` once so you know the metric,
@@ -37,9 +54,11 @@ fixtures and budget.
 1. **Find a real failure.** Look at per-fixture scores, logs and outputs of the
    accepted version. Prefer the weakest fixture. Name a concrete thing that goes wrong
    and the evidence for it. Do not invent explanations you have not checked.
-2. **Check it is not already done.** Read `arpp log` and the claims in `status`. If a
-   similar idea was rejected, only retry it with a *materially different* mechanism or
-   new evidence, and say what is different.
+2. **Check it is not already done.** Run `arpp brief <area>` and `arpp search "<your idea>"`.
+   `prereg` also warns you about similar earlier work and near-duplicate area names. If a
+   similar idea was rejected, only retry it with a *materially different* mechanism or new
+   evidence, and say in the plan what is different. Reuse existing area names, so the history
+   stays together.
 3. **Claim the area** so nobody duplicates you:
    `arpp claim <area> "<one line>"`. One or two areas at a time; release with `arpp unclaim`.
 4. **Pre-register BEFORE you see results.** This is what keeps a swarm honest:
@@ -60,7 +79,8 @@ fixtures and budget.
    either the hypothesis was wrong or you need a new one.
 7. **Close the loop, every time.**
    - Promising: `arpp handoff <exp> --to <lease holder> "<what changed, why it works>"`.
-   - Anything else: `arpp reject <exp> "<what you learned>"`, then
+   - Anything else: `arpp reject <exp> "<what happened>" --lesson "<one line the next agent
+     must know>"`, then
      `arpp join --reset` so the failed change does not leak into your next experiment.
    A recorded failure is a result. An unrecorded one gets repeated by the next agent.
 8. **Rotate.** If `status` shows a *Rotate* warning (several failures or a long time in

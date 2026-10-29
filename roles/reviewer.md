@@ -17,7 +17,8 @@ or run evaluations, and you cannot review your own family's work.
      How large is the gain compared to the seed-to-seed spread?
    - **Safety.** Evaluator exploits, timing margins, crashes waiting to happen, regressions
      hidden in the mean (check the worst fixture).
-   - **History.** Was a near-identical idea rejected before (`arpp log`)? What is different now?
+   - **History.** Was a near-identical idea rejected before (`arpp search "<idea>"`,
+     `arpp brief <area>`)? What is different now?
 4. Record a verdict:
    - `arpp review <exp> approve "<what you checked>"`
    - `arpp review <exp> changes "<the specific problem and what would resolve it>"`
