@@ -1,0 +1,188 @@
+"""The shared state, rebuilt by replaying the ledger from the start.
+
+Experiment lifecycle (see docs/img/lifecycle-*.png):
+  registered -> promising | mixed | no-effect | worse | invalid | no-synergy   (eval)
+             -> handed-off                                                     (handoff)
+             -> accepted | rejected | superseded                               (closed)
+A combination records its parents; when it is accepted, its still-open parents become
+`superseded` because their changes are now part of the accepted version.
+"""
+import datetime as dt
+from collections import Counter
+
+from .ledger import events
+from .util import fmt, now, parse_iso
+
+CLOSED = {"accepted", "rejected", "superseded"}
+FAILED = {"rejected", "worse", "no-effect", "invalid", "mixed", "no-synergy"}
+COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combining
+
+
+def replay(evs=None):
+    s = {"versions": {}, "accepted": None, "lease": None, "agents": {}, "claims": {},
+         "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": []}
+    for ev in events() if evs is None else evs:
+        APPLY.get(ev["kind"], lambda s, ev: None)(s, ev)
+    return s
+
+
+def _init(s, ev):
+    s["versions"][ev["version"]] = {"id": ev["version"], "hash": ev["hash"], "exp": None, "ts": ev["ts"]}
+    s["accepted"] = ev["version"]
+    s["agents"][ev["agent"]] = {"role": ev["role"], "base": ev["version"], "parent": None, "retired": False}
+    s["lease"] = {"holder": ev["agent"], "renewed": ev["ts"]}
+
+
+def _join(s, ev):
+    old = s["agents"].get(ev["agent"], {})
+    s["agents"][ev["agent"]] = {**old, "role": ev.get("role", old.get("role")), "base": ev["version"],
+                                "parent": old.get("parent"), "retired": False}
+
+
+def _spawn(s, ev):
+    s["agents"][ev["child"]] = {"role": s["agents"][ev["agent"]]["role"], "base": ev["version"],
+                                "parent": ev["agent"], "retired": False,
+                                "evals_per_hour": ev.get("evals_per_hour", 0), "task": ev.get("task", "")}
+
+
+def _retire(s, ev):
+    s["agents"][ev["target"]]["retired"] = True
+    s["claims"] = {c: v for c, v in s["claims"].items() if v["agent"] != ev["target"]}
+
+
+def _prereg(s, ev):
+    e = {**ev["plan"], "id": ev["exp"], "agent": ev["agent"], "ts": ev["ts"], "status": "registered",
+         "evals": [], "reviews": [], "handoffs": [], "children": []}
+    s["experiments"][ev["exp"]] = e
+    for p in e.get("parents") or []:
+        s["experiments"][p]["children"].append(ev["exp"])
+
+
+def _eval_done(s, ev):
+    e = s["experiments"][ev["exp"]]
+    e["evals"].append(ev)
+    e["status"] = ev["verdict"]
+    if ev.get("lesson"):
+        e["auto_lesson"] = ev["lesson"]
+
+
+def _handoff(s, ev):
+    e = s["experiments"][ev["exp"]]
+    e["status"] = "handed-off"
+    e["handoffs"].append({"agent": ev["agent"], "to": ev["to"], "ts": ev["ts"], "text": ev.get("text", "")})
+    s["messages"].append(ev)
+
+
+def _review(s, ev):
+    e = s["experiments"][ev["exp"]]
+    e["reviews"].append(ev)
+    s["messages"].append({**ev, "to": e["agent"], "text": f"{ev['verdict'].upper()}: {ev['text']}"})
+
+
+def _tag(s, ev):
+    e = s["experiments"][ev["exp"]]
+    e["tags"] = sorted(set(e.get("tags") or []) | set(ev["tags"]))
+
+
+def _accept(s, ev):
+    s["versions"][ev["version"]] = {"id": ev["version"], "hash": ev["hash"], "exp": ev["exp"], "ts": ev["ts"]}
+    s["accepted"] = ev["version"]
+    e = s["experiments"][ev["exp"]]
+    e["status"] = "accepted"
+    for p in e.get("parents") or []:
+        parent = s["experiments"][p]
+        if parent["status"] not in CLOSED:
+            parent["status"], parent["superseded_by"] = "superseded", ev["exp"]
+    s["decisions"].append(ev)
+
+
+def _reject(s, ev):
+    e = s["experiments"][ev["exp"]]
+    e.update(status="rejected", reason=ev["reason"], lesson=ev.get("lesson", ""))
+    s["decisions"].append(ev)
+
+
+def _rollback(s, ev):
+    s["accepted"] = ev["version"]
+    s["decisions"].append(ev)
+
+
+APPLY = {
+    "init": _init,
+    "join": _join,
+    "rebase": lambda s, ev: s["agents"][ev["agent"]].update(base=ev["version"]),
+    "spawn": _spawn,
+    "retire": _retire,
+    "assign": lambda s, ev: s["agents"][ev["target"]].update(role=ev["role"]),
+    "claim": lambda s, ev: s["claims"].update({ev["area"]: {"agent": ev["agent"], "note": ev.get("note", ""),
+                                                            "since": ev["ts"]}}),
+    "unclaim": lambda s, ev: s["claims"].pop(ev["area"], None),
+    "prereg": _prereg,
+    "eval_start": lambda s, ev: s["evals"].append({"ts": ev["ts"], "agent": ev["agent"], "exp": ev.get("exp"),
+                                                   "holdout": ev.get("holdout", False)}),
+    "eval_done": _eval_done,
+    "handoff": _handoff,
+    "review": _review,
+    "tag": _tag,
+    "msg": lambda s, ev: s["messages"].append(ev),
+    "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["upto"]}),
+    "accept": _accept,
+    "reject": _reject,
+    "rollback": _rollback,
+    "lease": lambda s, ev: s.update(lease={"holder": ev["holder"], "renewed": ev["ts"]} if ev["holder"] else None),
+}
+
+
+# ---------------------------------------------------------------- derived queries
+
+def lease_holder(s, cfg):
+    lease = s["lease"]
+    if not lease:
+        return None
+    if now() - parse_iso(lease["renewed"]) > dt.timedelta(minutes=cfg["workflow"]["lease_ttl_minutes"]):
+        return None
+    return lease["holder"]
+
+
+def family(s, agent):
+    """An agent, its parent and its siblings/children: people who cannot review each other."""
+    root = s["agents"].get(agent, {}).get("parent") or agent
+    return {root} | {n for n, a in s["agents"].items() if a["parent"] == root}
+
+
+def role_seats(s, role):
+    return sum(1 for a in s["agents"].values() if a["role"] == role and not a["retired"] and not a["parent"])
+
+
+def last_eval(e):
+    return e["evals"][-1] if e["evals"] else None
+
+
+def known_areas(s):
+    areas = Counter(e["area"] for e in s["experiments"].values())
+    for a in s["claims"]:
+        areas.setdefault(a, 0)
+    return areas
+
+
+def known_tags(s):
+    return Counter(t for e in s["experiments"].values() for t in (e.get("tags") or []))
+
+
+def outcome(e):
+    """One-line status of an experiment, with its lesson when it failed."""
+    if e["status"] == "rejected":
+        return f"rejected — {e.get('lesson') or e.get('reason', '')}"
+    if e["status"] == "superseded":
+        return f"superseded by {e['superseded_by']}"
+    last = last_eval(e)
+    text = e["status"] + (f" ({fmt(last['improvement'], True)})" if last else "")
+    return text + (f" — {e['auto_lesson']}" if e["status"] == "no-synergy" and e.get("auto_lesson") else "")
+
+
+def decision_text(d):
+    if d["kind"] == "accept":
+        return f"ACCEPTED {d['exp']} as {d['version']} (dev {fmt(d.get('dev_improvement'), True)})"
+    if d["kind"] == "reject":
+        return f"rejected {d['exp']}: {d['reason']}"
+    return f"rolled back to {d['version']}: {d.get('reason', '')}"

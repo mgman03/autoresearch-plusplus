@@ -1,0 +1,277 @@
+"""Everything agents read: status/CHECKPOINT.md, experiment pages, area briefs, fixture
+histories, the generated .arpp/views/ and the inbox. All of it is derived from the ledger."""
+import datetime as dt
+import shutil
+from collections import Counter
+
+from . import combine
+from .evaluation import evaluate, rel
+from .paths import CHECKPOINT, STATE, VIEWS
+from .permissions import review_state
+from .search import similar_areas, token_set
+from .state import CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, outcome
+from .util import fmt, iso, now, parse_iso, slug
+from .workspace import version_dir
+
+
+def experiment_md(cfg, s, e):
+    L = [f"# {e['id']}", "",
+         f"- **Agent:** {e['agent']}  **Area:** {e['area']}  **Status:** {e['status']}",
+         f"- **Registered:** {e['ts']} on {e['base']}" + (f"  **Tags:** {', '.join(e['tags'])}" if e.get("tags") else "")]
+    if e.get("lesson") or e.get("reason") or e.get("auto_lesson"):
+        L.append(f"- **Lesson:** {e.get('lesson') or e.get('auto_lesson') or '-'}"
+                 + (f"  (reason: {e['reason']})" if e.get("reason") else ""))
+    if e.get("parents"):
+        L.append(f"- **Combines:** {', '.join(e['parents'])}")
+    if e["children"]:
+        L.append(f"- **Combined into:** {', '.join(e['children'])}")
+    if e.get("superseded_by"):
+        L.append(f"- **Superseded by:** {e['superseded_by']} (its change is part of that accepted combination)")
+    L += ["", "## Plan", ""]
+    L += [f"- **{k.title()}:** {e[k]}" for k in ("evidence", "hypothesis", "change", "criteria", "risks") if e.get(k)]
+    if e["evals"]:
+        L += evaluations_md(cfg, e)
+    for title, items, render in (
+            ("Handoffs", e["handoffs"], lambda h: f"- {h['ts']} {h['agent']} → {h['to']}: {h.get('text', '')}"),
+            ("Reviews", e["reviews"], lambda r: f"- {r['ts']} {r['agent']} on r{r['rev']}: **{r['verdict']}** — {r['text']}")):
+        if items:
+            L += ["", f"## {title}", ""] + [render(x) for x in items]
+    return "\n".join(L) + "\n"
+
+
+def evaluations_md(cfg, e):
+    L = ["", "## Evaluations", "", "| rev | base | verdict | dev mean | worst fixture | candidate |",
+         "|---|---|---|---|---|---|"]
+    for ev in e["evals"]:
+        L.append(f"| r{ev['rev']} | {ev['base']} | {ev['verdict']} | {fmt(ev['improvement'], True)} | "
+                 f"{fmt(ev['worst_fixture'], True)} | `{ev['candidate']}` |")
+    last = last_eval(e)
+    if last.get("parent_means"):
+        L += ["", "Combination vs its parents (dev mean):", ""]
+        L += [f"- {pid}: {fmt(m)}" for pid, m in last["parent_means"].items()]
+        L.append(f"- combined: {fmt(sum(last['scores'].values()) / len(last['scores']) if last['scores'] else None)}"
+                 f" ({fmt(last.get('synergy'), True)} vs best parent {last.get('best_parent')})")
+    L += ["", "| fixture | base | candidate | change |", "|---|---|---|---|"]
+    for f, c in sorted((last.get("scores") or {}).items()):
+        b = (last.get("base_scores") or {}).get(f)
+        L.append(f"| {f} | {fmt(b)} | {fmt(c)} | {fmt(rel(cfg, c, b), True) if b is not None else '-'} |")
+    if last.get("errors"):
+        L += ["", "Errors:", ""] + [f"- {x}" for x in last["errors"][:10]]
+    return L
+
+
+def brief_md(cfg, s, area):
+    exps = sorted((e for e in s["experiments"].values() if e["area"] == area), key=lambda e: e["ts"])
+    L = [f"# Area: {area}", ""]
+    c = s["claims"].get(area)
+    L.append(f"- **Claimed by:** {c['agent']} since {c['since']} — {c['note']}" if c else "- **Claimed by:** nobody")
+    near = similar_areas(s, area)
+    if near:
+        L.append(f"- **Similar area names:** {', '.join(near)} (check them too)")
+    groups = [("Accepted changes", [e for e in exps if e["status"] == "accepted"]),
+              ("Failed attempts and their lessons", [e for e in exps if e["status"] in FAILED]),
+              ("Superseded by combinations", [e for e in exps if e["status"] == "superseded"]),
+              ("Open", [e for e in exps if e["status"] not in CLOSED | FAILED])]
+    for title, items in groups:
+        if items or title != "Superseded by combinations":
+            L += ["", f"## {title}", ""]
+            L += [f"- **{e['id']}** ({e['agent']}): {outcome(e)} — {e['hypothesis']}" for e in items] or ["- none"]
+    ids = {e["id"] for e in exps}
+    words = token_set(area)
+    msgs = [m for m in s["messages"] if m["kind"] in ("msg", "handoff", "review") and
+            (m.get("exp") in ids or area in m.get("text", "") or (words and words <= token_set(m.get("text", ""))))]
+    if msgs:
+        L += ["", "## Related messages", ""] + [f"- {m['ts']} {m['agent']}: {m.get('text', '')}" for m in msgs[-15:]]
+    effects = Counter()
+    for e in exps:
+        if e["status"] == "accepted" and e["evals"]:
+            ev = last_eval(e)
+            for f, val in (ev.get("scores") or {}).items():
+                b = (ev.get("base_scores") or {}).get(f)
+                if b is not None:
+                    effects[f] += rel(cfg, val, b)
+    if effects:
+        L += ["", "## What accepted changes in this area did to each fixture", ""]
+        L += [f"- {f}: {fmt(v, True)}" for f, v in sorted(effects.items(), key=lambda x: -x[1])]
+    return "\n".join(L) + "\n"
+
+
+def version_scores(s):
+    """{version: {fixture: score}} reconstructed from the ledger (dev from evals, holdout from accepts)."""
+    vs = {}
+    for e in s["experiments"].values():
+        for ev in e["evals"]:
+            vs.setdefault(ev["base"], {}).update(ev.get("base_scores") or {})
+    for d in s["decisions"]:
+        if d["kind"] == "accept":
+            vs.setdefault(d["version"], {}).update(last_eval(s["experiments"][d["exp"]]).get("scores") or {})
+            vs[d["version"]].update(d.get("holdout_scores") or {})
+            vs.setdefault(d["previous"], {}).update(d.get("holdout_base_scores") or {})
+    return vs
+
+
+def fixture_effects(cfg, s, fixture):
+    """(experiment, relative effect on this fixture vs its base) for every experiment's latest eval."""
+    out = []
+    for e in s["experiments"].values():
+        ev = last_eval(e)
+        if ev:
+            c, b = (ev.get("scores") or {}).get(fixture), (ev.get("base_scores") or {}).get(fixture)
+            if c is not None and b is not None:
+                out.append((e, rel(cfg, c, b)))
+    return out
+
+
+def fixture_md(cfg, s, fixture):
+    vs = version_scores(s)
+    L = [f"# Fixture: {fixture}", "",
+         f"Kind: {'holdout' if fixture in cfg['fixtures']['holdout'] else 'dev'} · metric: {cfg['metric']['name']} "
+         f"({cfg['metric']['direction']})", "", "## Score by version", "", "| version | from | score |", "|---|---|---|"]
+    for v in s["versions"].values():
+        mark = " ← accepted" if v["id"] == s["accepted"] else ""
+        L.append(f"| {v['id']}{mark} | {v['exp'] or 'baseline'} | {fmt(vs.get(v['id'], {}).get(fixture))} |")
+    eff = sorted(fixture_effects(cfg, s, fixture), key=lambda x: -x[1])
+    if eff:
+        L += ["", "## Experiments that helped most", ""]
+        L += [f"- {fmt(d, True)} **{e['id']}** ({e['area']}, {outcome(e)})" for e, d in eff[:5] if d > 0] or ["- none"]
+        L += ["", "## Experiments that hurt most", ""]
+        L += [f"- {fmt(d, True)} **{e['id']}** ({e['area']}, {outcome(e)})"
+              for e, d in reversed(eff[-5:]) if d < 0] or ["- none"]
+    return "\n".join(L) + "\n"
+
+
+def refresh_views(cfg, s):
+    """Regenerate .arpp/views/ (plain markdown, grep-friendly). Call with the ledger lock held."""
+    if not s["accepted"]:
+        return
+    tmp = STATE / "views.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    for d in ("experiments", "areas", "fixtures"):
+        (tmp / d).mkdir(parents=True)
+    for e in s["experiments"].values():
+        (tmp / "experiments" / f"{slug(e['id'])}.md").write_text(experiment_md(cfg, s, e))
+    areas = known_areas(s)
+    for a in areas:
+        (tmp / "areas" / f"{slug(a)}.md").write_text(brief_md(cfg, s, a))
+    fixtures = cfg["fixtures"]["dev"] + cfg["fixtures"]["holdout"]
+    for f in fixtures:
+        (tmp / "fixtures" / f"{slug(f)}.md").write_text(fixture_md(cfg, s, f))
+    (tmp / "INDEX.md").write_text(index_md(s, areas, fixtures))
+    old = STATE / "views.old"
+    shutil.rmtree(old, ignore_errors=True)
+    if VIEWS.exists():
+        VIEWS.rename(old)
+    tmp.rename(VIEWS)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def index_md(s, areas, fixtures):
+    L = ["# Research index (generated — do not edit)", "",
+         "Grep this directory, or use `arpp search`, `arpp brief <area>`, `arpp fixture <name>`.", "",
+         f"Accepted version: **{s['accepted']}**", "", "## Areas", ""]
+    L += [f"- [{a}](areas/{slug(a)}.md): {n} experiments" for a, n in sorted(areas.items())] or ["- none yet"]
+    tag_counts = known_tags(s)
+    if tag_counts:
+        L += ["", "## Tags", ""]
+        for t, n in tag_counts.most_common():
+            ids = [e["id"] for e in s["experiments"].values() if t in (e.get("tags") or [])]
+            L.append(f"- **{t}** ({n}): " + ", ".join(f"[{i}](experiments/{slug(i)}.md)" for i in ids))
+    L += ["", "## Fixtures", ""] + [f"- [{f}](fixtures/{slug(f)}.md)" for f in fixtures]
+    L += ["", "## Experiments (newest first)", ""]
+    L += [f"- [{e['id']}](experiments/{slug(e['id'])}.md) — {e['area']} — {outcome(e)}"
+          for e in sorted(s["experiments"].values(), key=lambda e: e["ts"], reverse=True)] or ["- none yet"]
+    return "\n".join(L) + "\n"
+
+
+# ---------------------------------------------------------------- status and inbox
+
+def rotation_warnings(s, cfg):
+    w, out, by_area = cfg["workflow"], [], {}
+    for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
+        by_area.setdefault((e["agent"], e["area"]), []).append(e)
+    for (agent, area), exps in by_area.items():
+        if s["agents"].get(agent, {}).get("retired"):
+            continue
+        tail = []
+        for e in exps:
+            tail = [] if e["status"] == "accepted" else tail + [e]
+        failed = [e for e in tail if e["status"] in FAILED]
+        if len(failed) >= w["rotate_after_failures"]:
+            out.append(f"{agent}: {len(failed)} failed experiments in '{area}' since its last accepted change -> rotate")
+        elif tail and now() - parse_iso(tail[0]["ts"]) > dt.timedelta(minutes=w["rotate_after_minutes"]):
+            out.append(f"{agent}: >{w['rotate_after_minutes']} min in '{area}' without an accepted change -> rotate")
+    return out
+
+
+def build_status(cfg, s, me=None):
+    acc = s["versions"][s["accepted"]]
+    base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
+    used = sum(1 for e in s["evals"] if parse_iso(e["ts"]) > now() - dt.timedelta(hours=1))
+    L = ["# CHECKPOINT (generated by `arpp status` — do not edit)", "",
+         f"Updated {iso()}", "", "## Goal", "", cfg["goal"]["statement"].strip(), "",
+         "## Now", "",
+         f"- Accepted: **{acc['id']}** ({acc['hash']}" + (f", from {acc['exp']})" if acc["exp"] else ", baseline)")
+         + f" — dev mean {cfg['metric']['name']} = {fmt(base['mean'])} ({cfg['metric']['direction']})",
+         f"- Lease holder: {lease_holder(s, cfg) or 'nobody (free)'}",
+         f"- Review gate: {'required' if cfg['review']['required'] else 'optional'}",
+         f"- Evaluations in the last hour: {used}/{cfg['budget']['evals_per_hour']} "
+         f"(reserve {cfg['budget']['reserve']} for the lease holder)", "", "## Agents", ""]
+    for a, info in sorted(s["agents"].items()):
+        if info["retired"]:
+            continue
+        stale = "" if info["base"] == s["accepted"] else " — STALE, run `arpp rebase`"
+        mine = [c for c, v in s["claims"].items() if v["agent"] == a]
+        kind = f"sub-agent of {info['parent']}" if info["parent"] else info["role"]
+        L.append(f"- {a} ({kind}): workspace on {info['base']}{stale}; claims: {', '.join(mine) or 'none'}")
+    L += ["", "## Claimed areas", ""]
+    L += [f"- {k}: {v['agent']} — {v['note']}" for k, v in sorted(s["claims"].items())] or ["- none"]
+    L += ["", "## Open experiments", ""]
+    open_ = sorted((e for e in s["experiments"].values() if e["status"] not in CLOSED), key=lambda e: e["ts"])
+    for e in open_:
+        last = last_eval(e)
+        res = f"{last['verdict']} {fmt(last['improvement'], True)}" if last else "not evaluated"
+        rv = ""
+        if last:
+            ok, no = review_state(cfg, s, e, last["rev"])
+            rv = f", reviews +{len(ok)}/-{len(no)}" if ok or no else ""
+        lineage = f" [combines {' + '.join(e['parents'])}]" if e.get("parents") else ""
+        L.append(f"- {e['id']} ({e['agent']}, {e['area']}){lineage}: {e['status']} — {res}{rv} — {e['hypothesis']}")
+    if not open_:
+        L.append("- none")
+    pairs, rechecks = combine.suggestions(cfg, s, limit=3)
+    if pairs or rechecks:
+        L += ["", "## Combination candidates (`arpp suggest` for more)", ""] + combine.suggestion_lines(s, pairs, rechecks)
+    L += ["", "## Recent decisions", ""]
+    L += [f"- {d['ts']} {d['agent']}: {decision_text(d)}" for d in s["decisions"][-10:]] or ["- none yet"]
+    warn = rotation_warnings(s, cfg)
+    if warn:
+        L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
+    if me:
+        L += ["", f"## Unread for {me}: {len(inbox_lines(s, me))} (run `arpp inbox`)"]
+    return "\n".join(L) + "\n"
+
+
+def write_checkpoint(cfg, s, me=None):
+    text = build_status(cfg, s)
+    tmp = CHECKPOINT.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(CHECKPOINT)
+    return build_status(cfg, s, me) if me else text
+
+
+def inbox_lines(s, agent, show_all=False):
+    cursor = s["cursors"].get(agent, "")
+    out = []
+    for m in s["messages"]:
+        if m["agent"] == agent or (m.get("to") and m["to"] != agent):
+            continue
+        if not show_all and m["ts"] <= cursor:
+            continue
+        ref = f" [{m['exp']}]" if m.get("exp") else ""
+        tag = {"handoff": "HANDOFF", "review": "REVIEW"}.get(m["kind"], "to you" if m.get("to") else "all")
+        out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
+    for d in s["decisions"]:
+        if d["agent"] != agent and (show_all or d["ts"] > cursor):
+            hint = " — run `arpp rebase`" if d["kind"] in ("accept", "rollback") else ""
+            out.append(f"{d['ts']}  {d['agent']} {decision_text(d)}{hint}")
+    return sorted(out)

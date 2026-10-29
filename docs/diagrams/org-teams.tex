@@ -3,19 +3,21 @@
 \begin{diagram}
   \card{a1}{0,2.6}{res}{alice/s1}{sub-agent}
   \card{a2}{0,1.3}{res}{alice/s2}{sub-agent}
-  \card{a}{3.9,1.95}{res}{alice}{researcher}
+  \card{a}{4.1,1.95}{res}{alice}{combines s1 + s2}
   \card{b1}{0,-1.3}{res}{bob/s1}{sub-agent}
   \card{b2}{0,-2.6}{res}{bob/s2}{sub-agent}
-  \card{b}{3.9,-1.95}{res}{bob}{researcher}
+  \card{b}{4.1,-1.95}{res}{bob}{combines s1 + s2}
   \begin{scope}[on background layer]
     \node[group, draw=res, fit=(a1)(a2)(a)] (ta) {};
     \node[group, draw=res, fit=(b1)(b2)(b)] (tb) {};
   \end{scope}
   \node[title, anchor=south west] at (ta.north west) {ALICE'S TEAM};
   \node[title, anchor=north west] at (tb.south west) {BOB'S TEAM};
-  \card{lead}{9.0,0}{lead}{lead}{sees only vetted work}
+  \card{x}{9.2,0}{store}{alice + bob}{cross-team combination}
+  \card{lead}{15.2,0}{lead}{lead}{accepts what stacks}
   \foreach \s/\p in {a1/a,a2/a,b1/b,b2/b} {\draw[flow] (\s.east) -- (\p.west);}
-  \draw[flow] (a.east) -| node[lbl, pos=0.3, above] {forwards the best} (lead.north);
-  \draw[flow] (b.east) -| node[lbl, pos=0.3, below] {forwards the best} (lead.south);
+  \draw[flow] (a.east) -| node[lbl, pos=0.3, above] {team result} (x.north);
+  \draw[flow] (b.east) -| node[lbl, pos=0.3, below] {team result} (x.south);
+  \draw[flow] (x) -- node[lbl, above] {beats both} node[lbl, below] {parents} (lead);
 \end{diagram}
 \end{document}

@@ -1,0 +1,49 @@
+"""Command-line entry point: `python3 arpp.py <command>` or `python3 -m arpp <command>`."""
+import argparse
+import sys
+
+from . import __doc__ as package_doc
+from . import ledger
+from .commands import lead, reading, research, setup
+from .config import load_config
+from .reports import refresh_views
+from .state import replay
+from .util import Fail
+
+GROUPS = [("setting up and managing agents", setup), ("the research loop", research),
+          ("the lead", lead), ("reading the shared state", reading)]
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="arpp", description=package_doc.split("\n\n")[0],
+                                 epilog="Identify yourself with --as <name> or ARPP_AGENT=<name>.")
+    ap.add_argument("--as", dest="agent", help="agent name (default: $ARPP_AGENT)")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
+
+    def add(name, fn, help_):
+        p = sub.add_parser(name, help=help_, description=help_)
+        p.add_argument("--as", dest="agent", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        p.set_defaults(fn=fn)
+        return p
+
+    for _, module in GROUPS:
+        module.register(add)
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        cfg = load_config()
+        before = ledger.size()
+        try:
+            args.fn(args, cfg)
+        finally:
+            # Keep .arpp/views/ in step with the ledger whenever a command changed what they show.
+            if ledger.size() != before and ledger.changed_views_since(before):
+                with ledger.locked():
+                    refresh_views(cfg, replay())
+    except Fail as e:
+        print(f"arpp: {e}", file=sys.stderr)
+        return 1
+    return 0

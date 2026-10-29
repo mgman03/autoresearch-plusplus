@@ -49,6 +49,10 @@ lease_ttl_minutes = 120
 default_role = "researcher"
 # Live sub-agents per agent (see `arpp spawn`).
 max_subagents = 3
+# After every accept, re-check the best open results that were measured on the previous
+# version on top of the new one (`arpp combine` run by the lead, at most auto_combine_max).
+auto_combine = false
+auto_combine_max = 2
 
 [review]
 # Off: reviews are optional (an explicit "changes" review still blocks acceptance).

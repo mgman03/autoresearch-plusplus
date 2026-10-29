@@ -4,10 +4,11 @@
   \fill[muted] (0,0) circle (4pt) coordinate (start);
   \card{reg}{2.5,0}{muted}{registered}{plan written}
   \card{prom}{7.3,1.7}{res}{promising}{beats accepted on dev}
-  \card{fail}{7.3,-1.7}{bad}{not good enough}{worse · no-effect · mixed · invalid}
+  \card{fail}{7.3,-1.7}{bad}{not good enough}{worse · no-effect · mixed · invalid · no-synergy}
   \card{hand}{13.9,1.7}{lead}{handed off}{waiting for the lead}
   \card{acc}{19.6,1.7}{good}{accepted}{new version \code{v(n+1)}}
   \card{rej}{13.9,-1.7}{bad}{rejected}{kept in the log, with its lesson}
+  \card{sup}{19.6,-1.7}{muted}{superseded}{its change lives on in a combination}
 
   \draw[flow] (start) -- node[lbl, above] {\code{prereg}} (reg);
   \draw[line width=1.1pt, draw=muted] (reg.east) -- node[lbl, above] {\code{eval}} ++(1.1,0) coordinate (j);
@@ -17,6 +18,7 @@
   \draw[flow] (hand) -- node[lbl, above] {\code{accept}} node[lbl, below] {gates + holdout} (acc);
   \draw[flow] (hand) -- node[lbl, right, align=left] {holdout fails,\\changes requested\\or lead rejects} (rej);
   \draw[flow] (fail) -- node[lbl, above] {\code{reject}} (rej);
+  \draw[soft] (acc) -- node[lbl, right, align=left] {accepting a\\combination\\closes its parents} (sup);
   \draw[soft] (fail.south) -- ++(0,-0.75) -| node[lbl, pos=0.25, below] {revise and \code{eval} again (at most \code{evals\_per\_experiment} times)} (reg.south);
 \end{diagram}
 \end{document}

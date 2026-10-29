@@ -90,13 +90,21 @@ fixtures and budget.
    verdict: `promising`, `mixed` (gains but hurts some fixture), `no-effect`, `worse`
    or `invalid` (errors). You get a few revisions per pre-registration. After that,
    either the hypothesis was wrong or you need a new one.
-7. **Close the loop, every time.**
+7. **Combine what works.** If someone else (or one of your sub-agents) has a promising
+   result in a different area, try stacking it with yours. `arpp suggest` lists good pairs.
+   ```bash
+   python3 arpp.py combine alice-2opt+bob-start alice-2opt bob-start   # merge their changes
+   python3 arpp.py eval alice-2opt+bob-start      # must beat the accepted version AND each parent
+   ```
+   Resolve any `*.rej` conflicts so that both ideas keep working. A `no-synergy` verdict
+   means they don't stack; the lesson is recorded automatically.
+8. **Close the loop, every time.**
    - Promising: `arpp handoff <exp> --to <lease holder> "<what changed, why it works>"`.
    - Anything else: `arpp reject <exp> "<what happened>" --lesson "<one line the next agent
      must know>"`, then
      `arpp join --reset` so the failed change does not leak into your next experiment.
    A recorded failure is a result. An unrecorded one gets repeated by the next agent.
-8. **Rotate.** If `status` shows a *Rotate* warning (several failures or a long time in
+9. **Rotate.** If `status` shows a *Rotate* warning (several failures or a long time in
    one area without an accepted change), release the claim and pick another weak area.
    Come back only with a different mechanism or new evidence.
 
@@ -135,9 +143,10 @@ subagent, or add `--launch` to start a new process with your runtime.
 
 - The sub-agent must run every command with `--as alice/scout1`, because its environment
   may still say `ARPP_AGENT=alice`.
-- It hands off only to you. You review it (`arpp diff`), then forward it to the lead with
-  `arpp handoff <exp> --to <lead> "..."`. The lead cannot accept sub-agent work you have
-  not forwarded.
+- It hands off only to you. You review it (`arpp diff`). If several of your sub-agents have
+  promising results, combine them (`arpp combine`) instead of picking one, then forward the
+  combination, or the single best result, to the lead with `arpp handoff <exp> --to <lead>
+  "..."`. The lead cannot accept sub-agent work you have not forwarded.
 - You can reject its experiments and release its claims. Retire it when its task is done:
   `arpp retire alice/scout1`.
 - Sub-agents cannot spawn further sub-agents, and cannot review their own family's work.

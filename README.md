@@ -31,7 +31,8 @@ project. Each one is handled by a small, enforced rule, not a prompt the agents 
 - Everything goes into an append-only ledger that agents can actually search. Planning a
   near-duplicate of an earlier experiment triggers a warning before any work starts.
 
-The whole thing is a single Python script with no dependencies.
+The whole thing is a small Python package with no dependencies. Each module is short and
+does one job, so you can read it and adapt it.
 
 ## What it looks like
 
@@ -144,6 +145,40 @@ Failures are closed with a one-line lesson that later shows up in `search` and `
 
 </details>
 
+## Combining experiments
+
+Two agents often find two different good ideas at once. Rather than keeping only the
+better one, `combine` merges their changes and checks whether they actually stack:
+
+```console
+$ arpp combine 2opt+start alice-2opt bob-start
+  alice-2opt: applied cleanly
+  bob-start: applied cleanly
+
+$ arpp eval 2opt+start
+  fixture                             v0    alice-2opt     bob-start      combined
+  uniform-500-2                  1.33063       1.15716       1.30136       1.12186
+  clustered-600-4               0.756241      0.624403       0.69438      0.618759
+  ...
+  MEAN                           1.03354      0.883078       1.00812      0.874732
+verdict: promising  (mean +15.37% vs v0, worst fixture +8.84%)
+vs best parent (alice-2opt): +0.95%
+```
+
+A combination is an ordinary experiment that records its parents. Its workspace is the
+accepted version with each parent's change applied as a patch. Conflicts are reported for
+the agent to resolve. The combination only counts as promising if it beats the accepted
+version **and every parent on its own**. If the ideas don't stack, the verdict is
+`no-synergy` and a lesson such as "A + B don't stack" is recorded, so nobody tries that
+pair again. When a combination is accepted, its parents are marked `superseded`.
+
+- `arpp suggest`, and the status page, list pairs worth combining. Complementary results
+  come first: ones that improve different fixtures. Results measured on an older version
+  are listed too, so they can be re-checked on the current one.
+- With `[workflow] auto_combine = true`, every `accept` automatically re-checks the best
+  open results from the previous version on top of the new one, and tells their authors
+  whether their idea still helps.
+
 ## Organising the agents
 
 Roles are defined in `research.toml`, and every command checks them. An agent without the
@@ -159,8 +194,8 @@ right permission is refused, whatever its prompt says.
 You can rename these, delete them or add your own. Each role has a number of seats, a
 setting for whether agents may pick it themselves, an optional evaluation budget and its own
 prompt file. Researchers can also **spawn sub-agents** (`arpp spawn scout1`). A sub-agent
-gets its own identity, workspace and budget cap, and its results reach the lead only
-through its parent.
+gets its own identity, workspace and budget cap. Its results reach the lead only through
+its parent, which can combine its sub-agents' best ideas before passing them on.
 
 Four common setups:
 
@@ -191,7 +226,8 @@ noisy or easy to game.
 <tr>
 <td width="50%" valign="top">
 
-**Teams.** Researchers try competing ideas through sub-agents and forward only the best.
+**Teams.** Sub-agents explore in parallel. Each researcher combines what works, and team
+results can be combined again across teams.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-teams-dark.png">
@@ -235,6 +271,7 @@ min_approvals = 1
 # Teams: let researchers run sub-agents on a shared budget
 [workflow]
 max_subagents = 3
+auto_combine = true        # re-check open results on top of every newly accepted version
 [roles.researcher]
 evals_per_hour = 15
 
@@ -316,6 +353,8 @@ agents can grep it with their own tools.
 | `eval <exp>` | eval | snapshot and score your workspace |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
 | `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
+| `combine <new-exp> <exp> [<exp> ...]` | prereg + eval | merge experiments' changes into a new one |
+| `suggest` | — | pairs worth combining, stale results worth re-checking |
 | `spawn <name>` · `retire <agent>` | spawn | manage your sub-agents |
 | `reject <exp> "<reason>" --lesson "<line>"` | author / lead | close a failed experiment |
 | `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
@@ -357,7 +396,8 @@ Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks.
 ## Repository layout
 
 ```
-arpp.py          the coordinator CLI
+arpp.py          entry point: python3 arpp.py <command>
+arpp/            the coordinator, a stdlib-only package (start at arpp/__init__.py)
 program.md       shared instructions for every agent        ← you edit this
 roles/           one instruction file per role              ← and these
 research.toml    goal, metric, fixtures, budget, roles      ← and this

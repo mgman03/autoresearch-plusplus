@@ -46,6 +46,7 @@ class Workflow(unittest.TestCase):
         for name in ("arpp.py", "evaluate.py", "tests/fake_embed.py"):
             shutil.copy(REPO / name, self.dir)
         shutil.copytree(REPO / "target", self.dir / "target")
+        shutil.copytree(REPO / "arpp", self.dir / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
         (self.dir / "research.toml").write_text(FAST_CONFIG)
 
     def tearDown(self):
