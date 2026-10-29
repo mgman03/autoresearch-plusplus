@@ -3,18 +3,47 @@ import json
 import os
 
 from ..evaluation import rel
-from ..ledger import require_init
+from ..ledger import require_init, verify_chain
 from ..paths import ROOT
 from ..reports import brief_md, experiment_md, fixture_md, write_checkpoint
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay
 from ..util import Fail, fmt, name_key
-from ..workspace import tree_diff, version_dir
+from ..workspace import tree_diff, tree_hash, version_dir
+
+
+def integrity_problems(s):
+    """Ledger lines edited by hand, and snapshots whose files changed after they were recorded."""
+    problems = [f"ledger chain broken at line {n}: an earlier event was edited, inserted or deleted"
+                for n in verify_chain()]
+    for v in s["versions"].values():
+        if version_dir(v["id"]).exists() and tree_hash(version_dir(v["id"])) != v["hash"]:
+            problems.append(f"version {v['id']} was modified after it was recorded")
+    for e in s["experiments"].values():
+        for ev in e["evals"]:
+            snap = ROOT / ev["candidate"]
+            if snap.exists() and tree_hash(snap) != ev["hash"]:
+                problems.append(f"candidate {ev['candidate']} ({e['id']}) was modified after it was evaluated")
+    return problems
 
 
 def cmd_status(args, cfg):
     require_init()
-    print(write_checkpoint(cfg, replay(), args.agent or os.environ.get("ARPP_AGENT")))
+    s = replay()
+    print(write_checkpoint(cfg, s, args.agent or os.environ.get("ARPP_AGENT")), end="")
+    problems = integrity_problems(s)
+    if problems:
+        print("\n## ⚠ Integrity\n\n" + "\n".join(f"- {p}" for p in problems[:10]) + "\n\nRun `arpp verify` for details.")
+
+
+def cmd_verify(args, cfg):
+    require_init()
+    problems = integrity_problems(replay())
+    if not problems:
+        print("ledger chain intact; every version and candidate snapshot matches its recorded hash")
+        return
+    print("\n".join(problems))
+    raise Fail(f"{len(problems)} integrity problem(s): someone changed shared state outside arpp")
 
 
 def cmd_log(args, cfg):
@@ -170,3 +199,4 @@ def register(add):
     p.add_argument("name")
     add("areas", cmd_areas, "every research area with counts and claims")
     add("tags", cmd_tags, "every tag in use, most common first")
+    add("verify", cmd_verify, "check that nobody edited the ledger or snapshots by hand")

@@ -347,6 +347,30 @@ class Workflow(unittest.TestCase):
         self.assertIn("semantic search unavailable", out)
         self.assertIn("alice-sa", out)
 
+    def test_tampering_is_detected(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("alice", "post", "first")
+        self.arpp("alice", "post", "second")
+        self.arpp("alice", "post", "third")
+        self.assertIn("ledger chain intact", self.arpp("lead", "verify"))
+        # a partial line from a killed writer is not tampering
+        with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
+            f.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "msg", "ag')
+        self.arpp("alice", "post", "after the crash")
+        self.assertIn("ledger chain intact", self.arpp("lead", "verify"))
+        # editing an earlier event by hand breaks the chain
+        path = self.dir / ".arpp/ledger.jsonl"
+        path.write_text(path.read_text().replace('"text": "second"', '"text": "SECOND"'))
+        out = self.arpp("lead", "verify", ok=False)
+        self.assertIn("ledger chain broken", out)
+        self.assertIn("Integrity", self.arpp("lead", "status"))
+        # changing a recorded snapshot is caught too
+        snap = self.dir / ".arpp/versions/v0/solve.py"
+        snap.chmod(0o644)
+        snap.write_text(snap.read_text() + "# sneaky\n")
+        self.assertIn("version v0 was modified", self.arpp("lead", "verify", ok=False))
+
 
 if __name__ == "__main__":
     unittest.main()
