@@ -197,7 +197,7 @@ If the ideas don't stack, the verdict is `no-synergy` and a lesson such as "A + 
 stack" is recorded, so nobody tries that pair again. When a combination is accepted, its
 parents are marked `superseded`.
 
-- `arpp suggest`, and the status page, list pairs worth combining. Complementary results
+- The status page lists pairs worth combining. Complementary results
   come first: ones that improve different fixtures. Results measured on an older version
   are listed too, so they can be re-checked on the current one.
 - With `[workflow] auto_combine = true`, every `accept` automatically re-checks the best
@@ -345,7 +345,7 @@ arpp search "simulated annealing" "metropolis"   # several phrasings, merged int
 arpp search --status rejected --area construction    # filters: --agent --tag --fixture --since --wide
 arpp brief local-search      # an area on one page: accepted changes, failed attempts and their lessons
 arpp fixture clustered-600-4 # one test case's score by version, and what helped or hurt it
-arpp tags                    # the shared vocabulary of technique names
+arpp brief                   # with no area: every area and tag in use, the names to reuse
 ```
 
 Three layers make this robust:
@@ -387,24 +387,23 @@ agents can grep it with their own tools.
 | `init` | lead role | snapshot `target/` as `v0`, score baseline, take the lease |
 | `join [--role R] [--reset]` | — | register and create (or reset) your workspace |
 | `rebase` | — | re-apply your changes onto a newer accepted version |
-| `status` · `log` · `roles` · `show <exp>` · `diff <exp>` | — | read the shared state |
-| `search` · `brief <area>` · `areas` · `fixture <name>` · `tags` | — | find prior work |
-| `tag <exp> <tags>` | author / lead | add technique tags to an experiment |
+| `status` | — | the current state: roles, agents, open work, combinations to try, integrity check |
+| `log` · `show <exp>` · `diff <exp>` | — | every experiment · one in full · its code change |
+| `search` · `brief [<area>]` · `fixture <name>` | — | find prior work (`brief` with no area: every area and tag) |
+| `amend <exp> --<field> "..." [--tags a,b]` | author / lead | rewrite a plan's text or add tags (history kept) |
 | `post "<text>" [--to agent]` · `inbox` | — | messages, handoffs, reviews, decisions |
-| `claim <area>` · `unclaim <area>` | claim | reserve or release a research area |
+| `claim <area> [--release]` | claim | reserve or release a research area |
 | `prereg <exp> --area --hypothesis --criteria [--tags]` | prereg | write the plan before results |
 | `eval <exp> [--full]` | eval | snapshot and score your workspace (`--full`: every fixture) |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
 | `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
 | `combine <new-exp> <exp> [<exp> ...]` | prereg + eval | merge experiments' changes into a new one |
-| `suggest` | — | pairs worth combining, stale results worth re-checking |
 | `spawn <name>` · `retire <agent>` | spawn | manage your sub-agents |
 | `reject <exp> "<reason>" --lesson "<line>"` | author / lead | close a failed experiment |
 | `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
-| `lease` · `assign` · `handover` | lease | manage the lead role |
+| `lease [take\|give <agent>\|...]` · `assign <agent> <role>` | lease | manage the lead role (giving the lease to a non-lead swaps your roles) |
 | `prompt <name>` · `launch [--print] [--loop]` | — | start agents in any runtime (`--loop`: a fresh session per experiment) |
-| `verify` | — | check that nobody edited the ledger or snapshots by hand |
-| `wait` · `help` | — | pause between `--loop` sessions until something is new · list every command |
+| `help` | — | list every command |
 | `hooks install\|status\|uninstall` | — | Claude Code hooks that enforce the rules |
 
 Pass your identity with `--as <name>` or `ARPP_AGENT=<name>`.
@@ -427,7 +426,7 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
    normalised.
 3. **Bypassing arpp is visible, or blocked.** The ledger is hash-chained, so editing any earlier
    event by hand breaks the chain, and stored snapshots are checked against their recorded
-   hashes. `arpp verify` and every `status` report it. With `arpp hooks install`, Claude Code
+   hashes. Every `status` checks both. With `arpp hooks install`, Claude Code
    agents get their status and unread messages injected at session start. They also can't edit
    files outside their own workspace, scratch folder and `tools/`, and are stopped from running shell
    commands that write to shared state. Optionally (`[context] max_read_lines`), they can't

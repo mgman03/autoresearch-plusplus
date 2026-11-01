@@ -32,17 +32,10 @@ def cmd_status(args, cfg):
     s = replay()
     print(build_status(cfg, s, args.agent or os.environ.get("ARPP_AGENT")), end="")
     problems = integrity_problems(s)
-    if problems:
-        print("\n## ⚠ Integrity\n\n" + "\n".join(f"- {p}" for p in problems[:10]) + "\n\nRun `arpp verify` for details.")
-
-
-def cmd_verify(args, cfg):
-    require_init()
-    problems = integrity_problems(replay())
     if not problems:
-        print("ledger chain intact; every version and candidate snapshot matches its recorded hash")
+        print("\nIntegrity: ledger chain intact; every version and candidate snapshot matches its recorded hash")
         return
-    print("\n".join(problems))
+    print("\n## ⚠ Integrity\n\n" + "\n".join(f"- {p}" for p in problems))
     raise Fail(f"{len(problems)} integrity problem(s): someone changed shared state outside arpp")
 
 
@@ -137,6 +130,9 @@ def cmd_search(args, cfg):
 def cmd_brief(args, cfg):
     require_init()
     s = replay()
+    if not args.area:
+        print(vocabulary(s))
+        return
     area = args.area if args.area in known_areas(s) else norm_area(args.area)
     if area not in known_areas(s):
         near = similar_areas(s, area)
@@ -154,28 +150,26 @@ def cmd_fixture(args, cfg):
     print(fixture_md(cfg, replay(), args.name).rstrip())
 
 
-def cmd_areas(args, cfg):
-    require_init()
-    s = replay()
-    rows = []
+def vocabulary(s):
+    """Every area (with counts and claims) and every tag: the names to reuse."""
+    rows = ["areas:"]
     for a, n in sorted(known_areas(s).items()):
         exps = [e for e in s["experiments"].values() if e["area"] == a]
         acc = sum(1 for e in exps if e["status"] == "accepted")
         rej = sum(1 for e in exps if e["status"] == "rejected")
         c = s["claims"].get(a)
-        rows.append(f"{a:<24}{n:>4} exp {acc:>3} accepted {rej:>3} rejected   "
+        rows.append(f"  {a:<24}{n:>4} exp {acc:>3} accepted {rej:>3} rejected   "
                     f"{'claimed by ' + c['agent'] if c else 'unclaimed'}")
-    print("\n".join(rows) if rows else "no areas yet")
-
-
-def cmd_tags(args, cfg):
-    require_init()
-    tags = known_tags(replay())
-    print("\n".join(f"{n:>4}  {t}" for t, n in tags.most_common()) if tags else "no tags yet")
+    if len(rows) == 1:
+        rows.append("  none yet")
+    tags = known_tags(s)
+    rows += ["", "tags: " + (", ".join(f"{t} ({n})" for t, n in tags.most_common()) if tags else "none yet")]
+    return "\n".join(rows)
 
 
 def register(add):
-    add("status", cmd_status, "the current state: accepted version, lease, agents, open work, suggestions")
+    add("status", cmd_status, "the current state: accepted version, lease, roles, agents, open work, "
+                              "combinations worth trying, integrity check")
     add("log", cmd_log, "table of every experiment, including failures")
     p = add("show", cmd_show, "full record of one experiment")
     p.add_argument("exp")
@@ -193,10 +187,9 @@ def register(add):
     p.add_argument("--since", help="ISO timestamp, e.g. 2026-10-28")
     p.add_argument("--experiments", action="store_true", help="skip messages")
     p.add_argument("--limit", type=int, default=0)
-    p = add("brief", cmd_brief, "everything known about one area: claims, accepted, failures + lessons, messages")
-    p.add_argument("area")
+    p = add("brief", cmd_brief, "everything known about one area: claims, accepted, failures + lessons, "
+                                "messages; with no area, every area and tag in use")
+    p.add_argument("area", nargs="?")
     p = add("fixture", cmd_fixture, "one fixture's score by version and the experiments that moved it")
     p.add_argument("name")
-    add("areas", cmd_areas, "every research area with counts and claims")
-    add("tags", cmd_tags, "every tag in use, most common first")
-    add("verify", cmd_verify, "check that nobody edited the ledger or snapshots by hand")
+

@@ -157,22 +157,6 @@ def cmd_retire(args, cfg):
     print(f"retired {args.target}; its claims are released, its experiments stay in the ledger")
 
 
-def cmd_roles(args, cfg):
-    s = replay() if LEDGER.exists() else {"agents": {}}
-    for name, r in cfg["roles"].items():
-        seats = f"{role_seats(s, name)}/{r['count'] or '∞'}"
-        members = ", ".join(n for n, a in s["agents"].items()
-                            if a["role"] == name and not a["retired"] and not a["parent"])
-        how = "self-join" if r["self_join"] else "assigned only"
-        print(f"{name:<12} seats {seats:<6} {how:<14} can: {', '.join(r['can']) or '(read/post only)'}")
-        if members:
-            print(f"{'':<12} members: {members}")
-    if cfg["agents"]:
-        print("\nroster: " + ", ".join(f"{a['name']}={a['role']}/{a.get('runtime', '?')}" for a in cfg["agents"]))
-    gate = cfg["review"]
-    print(f"\nreview gate: {'required, ' + str(gate['min_approvals']) + ' approval(s)' if gate['required'] else 'optional'}")
-
-
 def cmd_prompt(args, cfg):
     require_init()
     print(onboarding(cfg, replay(), args.name))
@@ -244,7 +228,6 @@ def register(add):
     p.add_argument("--session", default="arpp")
     p = add("retire", cmd_retire, "stop a sub-agent (parent) or any agent (lease holder)")
     p.add_argument("target")
-    add("roles", cmd_roles, "roles, seats, permissions, roster and review gate")
     p = add("prompt", cmd_prompt, "print the onboarding prompt for an agent (paste into any runtime)")
     p.add_argument("name")
     p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")

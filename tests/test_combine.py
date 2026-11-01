@@ -99,7 +99,7 @@ class Combine(unittest.TestCase):
         self.assertIn("verdict: promising", self.experiment("bob", "B", "area-b", "b.txt"))
 
         # suggest and status point out the complementary pair
-        self.assertIn("combine A + B", self.arpp("lead", "suggest"))
+        self.assertIn("combine A + B", self.arpp("lead", "status"))
         self.assertIn("Combination candidates", self.arpp("lead", "status"))
 
         out = self.arpp("alice", "combine", "AB", "A", "B")
@@ -121,7 +121,7 @@ class Combine(unittest.TestCase):
         self.assertIn("**Combines:** A, B", show)
         self.assertIn("Combination vs its parents", show)
         self.assertIn("Combined into:** AB", self.arpp("lead", "show", "A"))
-        self.assertNotIn("combine A + B", self.arpp("lead", "suggest"))   # done, no longer suggested
+        self.assertNotIn("combine A + B", self.arpp("lead", "status"))   # done, no longer suggested
         self.arpp("alice", "eval", "A", ok=False)                          # superseded experiments are closed
 
     def test_combination_that_does_not_stack_records_the_lesson(self):
@@ -189,7 +189,7 @@ class Combine(unittest.TestCase):
         self.experiment("bob", "B", "area-b", "b.txt")
         self.arpp("lead", "accept", "A")
         self.assertIn("stale", self.arpp("lead", "accept", "B", ok=False))
-        self.assertIn("re-check B on v1", self.arpp("lead", "suggest"))
+        self.assertIn("re-check B on v1", self.arpp("lead", "status"))
         self.arpp("bob", "combine", "B-on-v1", "B")
         self.assertIn("verdict: promising", self.arpp("bob", "eval", "B-on-v1"))
 
@@ -214,6 +214,6 @@ class AutoCombine(Combine):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.experiment("bob", "B", "area-b", "b.txt")
         self.arpp("lead", "accept", "A")
-        self.assertNotIn("re-check B", self.arpp("lead", "suggest"))
+        self.assertNotIn("re-check B", self.arpp("lead", "status"))
 
     # the other inherited tests also run with auto_combine on

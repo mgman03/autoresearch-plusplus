@@ -61,6 +61,8 @@ def cmd_claim(args, cfg):
     agent = require_agent(args)
     require_init()
     area = norm_area(args.area)
+    if args.release:
+        return release_claim(cfg, agent, area)
     with locked():
         s = replay()
         require(s, cfg, agent, "claim")
@@ -71,10 +73,7 @@ def cmd_claim(args, cfg):
     print(f"{agent} claimed '{area}'")
 
 
-def cmd_unclaim(args, cfg):
-    agent = require_agent(args)
-    require_init()
-    area = norm_area(args.area)
+def release_claim(cfg, agent, area):
     with locked():
         s = replay()
         c = s["claims"].get(area)
@@ -126,9 +125,9 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
         related = Counter(t for h in hits[:8] for t in (h["doc"]["exp"].get("tags") or []))
         order = sorted(tags, key=lambda t: (-related[t], -tags[t]))[:12]
         print(f"⚠ no tags. Name the techniques so others can find this, reusing existing tags where they fit:\n"
-              f"    arpp tag {exp_id} <tag,tag>      tags in use: {', '.join(order)}")
+              f"    arpp amend {exp_id} --tags <tag,tag>      tags in use: {', '.join(order)}")
     elif not plan["tags"]:
-        print(f"  tip: tag the techniques by name (`arpp tag {exp_id} simulated-annealing,2-opt`) so others find it")
+        print(f"  tip: tag the techniques by name (`arpp amend {exp_id} --tags simulated-annealing,2-opt`) so others find it")
 
 
 def cmd_eval(args, cfg):
@@ -178,15 +177,6 @@ def smoke_check(cfg, ws):
         print(f"✓ smoke check: runs cleanly on {fixture} ({out['scores'][fixture]:.6g})")
 
 
-def cmd_suggest(args, cfg):
-    require_init()
-    s = replay()
-    pairs, rechecks = combine.suggestions(cfg, s, limit=args.limit)
-    lines = combine.suggestion_lines(s, pairs, rechecks)
-    print("\n".join(lines) if lines else "no combination candidates: they appear once two or more open "
-                                         "experiments are promising (or mixed)")
-
-
 AMENDABLE = ("area", "hypothesis", "evidence", "change", "criteria", "risks", "lesson")
 
 
@@ -196,11 +186,13 @@ def cmd_amend(args, cfg):
     agent = require_agent(args)
     require_init()
     fields = {k: getattr(args, k) for k in AMENDABLE if getattr(args, k) is not None}
-    if not fields:
-        raise Fail("nothing to amend: pass e.g. --hypothesis \"...\" (fields: " + ", ".join(AMENDABLE) + ")")
+    tags = parse_tags(args.tags or "")
+    if not fields and not tags:
+        raise Fail("nothing to amend: pass e.g. --hypothesis \"...\" or --tags a,b (fields: "
+                   + ", ".join(AMENDABLE) + ")")
     if "area" in fields:
         fields["area"] = norm_area(fields["area"])
-    fields, raw = tidy_fields(cfg, fields)
+    fields, raw = tidy_fields(cfg, fields) if fields else ({}, None)
     with locked():
         s = replay()
         e = s["experiments"].get(args.exp)
@@ -216,25 +208,16 @@ def cmd_amend(args, cfg):
         c = s["claims"].get(fields.get("area", e["area"]))
         if "area" in fields and c and c["agent"] not in family(s, e["agent"]):
             raise Fail(f"area '{fields['area']}' is claimed by {c['agent']}")
-        append("amend", agent, exp=args.exp, fields=fields, **({"raw": raw} if raw else {}))
-    print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
-
-
-def cmd_tag(args, cfg):
-    agent = require_agent(args)
-    require_init()
-    tags = parse_tags(args.tags)
-    with locked():
-        s = replay()
-        e = s["experiments"].get(args.exp)
-        if not e:
-            raise Fail(f"no experiment {args.exp}")
-        if not owns(s, agent, e) and lease_holder(s, cfg) != agent:
-            raise Fail("only the author, its parent or the lease holder can tag an experiment")
-        append("tag", agent, exp=args.exp, tags=tags)
-    print(f"{args.exp}: tags {', '.join(sorted(set(e.get('tags') or []) | set(tags)))}")
-    for w in new_tag_warnings(s, tags):
-        print(w)
+        if fields:
+            append("amend", agent, exp=args.exp, fields=fields, **({"raw": raw} if raw else {}))
+        if tags:
+            append("tag", agent, exp=args.exp, tags=tags)
+    if fields:
+        print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
+    if tags:
+        print(f"{args.exp}: tags {', '.join(sorted(set(e.get('tags') or []) | set(tags)))}")
+        for w in new_tag_warnings(s, tags):
+            print(w)
 
 
 def cmd_handoff(args, cfg):
@@ -317,11 +300,10 @@ def cmd_inbox(args, cfg):
 
 
 def register(add):
-    p = add("claim", cmd_claim, "claim a research area so nobody duplicates it")
+    p = add("claim", cmd_claim, "claim a research area so nobody duplicates it (--release to free it)")
     p.add_argument("area")
     p.add_argument("note", nargs="?", default="")
-    p = add("unclaim", cmd_unclaim, "release an area")
-    p.add_argument("area")
+    p.add_argument("--release", action="store_true", help="release the claim instead")
     p = add("prereg", cmd_prereg, "write the plan BEFORE seeing results")
     p.add_argument("exp", help="short unique id, e.g. alice-2opt")
     p.add_argument("--area", required=True, help="what part of the problem this targets")
@@ -341,15 +323,11 @@ def register(add):
     p.add_argument("--hypothesis", help="default: why the parents should stack")
     p.add_argument("--criteria", help="default: beat the accepted version and every parent")
     p.add_argument("--tags", default="", help="added to the parents' tags")
-    p = add("suggest", cmd_suggest, "complementary experiments worth combining, and stale ones to re-check")
-    p.add_argument("--limit", type=int, default=10)
-    p = add("amend", cmd_amend, "rewrite an experiment's text fields (history is kept)")
+    p = add("amend", cmd_amend, "rewrite an experiment's text fields or add tags (history is kept)")
     p.add_argument("exp")
     for field in AMENDABLE:
         p.add_argument(f"--{field}")
-    p = add("tag", cmd_tag, "add tags to an experiment (author, parent or lead)")
-    p.add_argument("exp")
-    p.add_argument("tags", help="comma-separated")
+    p.add_argument("--tags", help="comma-separated tags to add")
     p = add("handoff", cmd_handoff, "pass an evaluated experiment to the lead (sub-agents: to their parent)")
     p.add_argument("exp")
     p.add_argument("--to", required=True)

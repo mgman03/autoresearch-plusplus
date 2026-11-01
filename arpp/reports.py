@@ -9,7 +9,8 @@ from .evaluation import evaluate, rel
 from .paths import STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
-from .state import CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, outcome
+from .state import (CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, outcome,
+                    role_seats)
 from .util import fmt, iso, now, parse_iso, slug
 from .workspace import version_dir
 
@@ -218,7 +219,12 @@ def build_status(cfg, s, me=None):
          f"- Lease holder: {lease_holder(s, cfg) or 'nobody (free)'}",
          f"- Review gate: {'required' if cfg['review']['required'] else 'optional'}",
          f"- Evaluations in the last hour: {used}/{cfg['budget']['evals_per_hour']} "
-         f"(reserve {cfg['budget']['reserve']} for the lease holder)", "", "## Agents", ""]
+         f"(reserve {cfg['budget']['reserve']} for the lease holder)", "", "## Roles", ""]
+    for name, r in cfg["roles"].items():
+        how = "self-join" if r["self_join"] else "assigned only"
+        L.append(f"- {name} ({role_seats(s, name)}/{r['count'] or '∞'} seats, {how}): "
+                 f"{', '.join(r['can']) or 'read and post only'}")
+    L += ["", "## Agents", ""]
     for a, info in sorted(s["agents"].items()):
         if info["retired"]:
             continue
@@ -241,9 +247,9 @@ def build_status(cfg, s, me=None):
         L.append(f"- {e['id']} ({e['agent']}, {e['area']}){lineage}: {e['status']} — {res}{rv} — {e['hypothesis']}")
     if not open_:
         L.append("- none")
-    pairs, rechecks = combine.suggestions(cfg, s, limit=3)
+    pairs, rechecks = combine.suggestions(cfg, s, limit=5)
     if pairs or rechecks:
-        L += ["", "## Combination candidates (`arpp suggest` for more)", ""] + combine.suggestion_lines(s, pairs, rechecks)
+        L += ["", "## Combination candidates", ""] + combine.suggestion_lines(s, pairs, rechecks)
     L += ["", "## Recent decisions", ""]
     L += [f"- {d['ts']} {d['agent']}: {decision_text(d)}" for d in s["decisions"][-10:]] or ["- none yet"]
     warn = rotation_warnings(s, cfg)

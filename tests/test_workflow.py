@@ -128,10 +128,14 @@ class Workflow(unittest.TestCase):
         # The lead can reassign roles and hand over the lease.
         self.arpp("lead", "assign", "eve", "researcher")
         self.prereg("eve", "eve-x", "a")
-        self.arpp("lead", "handover", "alice")
-        roles = self.arpp("lead", "roles")
-        self.assertIn("members: alice", roles.split("researcher")[0])  # alice now in the lead row
+        self.assertIn("alice is now 'lead'", self.arpp("lead", "lease", "give", "alice"))  # swaps roles
+        status = self.arpp("lead", "status")
+        self.assertIn("- alice (lead)", status)
+        self.assertIn("- lead (researcher)", status)
+        self.assertIn("- researcher (", status.split("## Roles")[1])                 # roles are on the status page
         self.assertIn("lease holder: alice", self.arpp("lead", "lease"))
+        self.arpp("alice", "claim", "local-search")
+        self.assertIn("released 'local-search'", self.arpp("alice", "claim", "local-search", "--release"))
 
     def test_subagents_and_review_gate(self):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("required = false", "required = true"))
@@ -256,7 +260,7 @@ class Workflow(unittest.TestCase):
         show = self.arpp("bob", "show", "bob-glued")
         self.assertIn("full risk Dijkstra led 84 own fuel and better routes, see `fooBar()`", show)  # code left alone
         self.assertIn("fullriskDijkstra", self.arpp("bob", "show", "bob-glued", "--json"))   # original kept as raw
-        self.assertIn("local-search", self.arpp("bob", "areas"))
+        self.assertIn("local-search", self.arpp("bob", "brief"))
         self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
                                                        "--criteria", "c", ok=False))
         # every write command tidies, not only prereg
@@ -292,7 +296,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("greedy edge is O(n^2 log n)", brief)
         self.assertIn("Did you mean", self.arpp("alice", "brief", "constructoin"))
         self.assertIn("alice-2opt", self.arpp("alice", "fixture", "uniform-120-1"))
-        self.assertIn("construction", self.arpp("alice", "areas"))
+        self.assertIn("construction", self.arpp("alice", "brief"))
         self.assertIn("## Evaluations", self.arpp("alice", "show", "alice-2opt"))
 
         # generated views exist and stay current
@@ -355,8 +359,8 @@ class Workflow(unittest.TestCase):
         out = self.arpp("alice", "prereg", "alice-sa", "--area", "metaheuristic",
                         "--hypothesis", "simulated annealing with geometric cooling", "--criteria", "c")
         self.assertIn("tip: tag the techniques", out)
-        self.arpp("alice", "tag", "alice-sa", "Simulated Annealing, 2-opt")
-        self.assertIn("simulated-annealing", self.arpp("alice", "tags"))
+        self.arpp("alice", "amend", "alice-sa", "--tags", "Simulated Annealing, 2-opt")
+        self.assertIn("simulated-annealing (1)", self.arpp("alice", "brief"))
         self.assertIn("simulated-annealing", (self.dir / ".arpp/views/INDEX.md").read_text())
 
         # a paraphrase with no shared words is found by meaning, and flagged as a duplicate
@@ -368,7 +372,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("closest earlier work", out)
         self.assertRegex(out, r"alice-sa .*very similar")
         self.assertRegex(out, r"tags in use: .*simulated-annealing")   # untagged plan is shown the vocabulary
-        self.assertIn("looks like existing simulated-annealing", self.arpp("bob", "tag", "bob-metro", "simulated-anealing"))
+        self.assertIn("looks like existing simulated-annealing", self.arpp("bob", "amend", "bob-metro", "--tags", "simulated-anealing"))
         self.assertIn("alice-sa", self.arpp("bob", "search", "--tag", "2-opt"))
 
         # several phrasings are merged into one ranking
@@ -404,23 +408,23 @@ class Workflow(unittest.TestCase):
         self.arpp("alice", "post", "first")
         self.arpp("alice", "post", "second")
         self.arpp("alice", "post", "third")
-        self.assertIn("ledger chain intact", self.arpp("lead", "verify"))
+        self.assertIn("ledger chain intact", self.arpp("lead", "status"))
         # a partial line from a killed writer is not tampering
         with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
             f.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "msg", "ag')
         self.arpp("alice", "post", "after the crash")
-        self.assertIn("ledger chain intact", self.arpp("lead", "verify"))
+        self.assertIn("ledger chain intact", self.arpp("lead", "status"))
         # editing an earlier event by hand breaks the chain
         path = self.dir / ".arpp/ledger.jsonl"
         path.write_text(path.read_text().replace('"text": "second"', '"text": "SECOND"'))
-        out = self.arpp("lead", "verify", ok=False)
+        out = self.arpp("lead", "status", ok=False)
         self.assertIn("ledger chain broken", out)
-        self.assertIn("Integrity", self.arpp("lead", "status"))
+        self.assertIn("⚠ Integrity", out)
         # changing a recorded snapshot is caught too
         snap = self.dir / ".arpp/versions/v0/solve.py"
         snap.chmod(0o644)
         snap.write_text(snap.read_text() + "# sneaky\n")
-        self.assertIn("version v0 was modified", self.arpp("lead", "verify", ok=False))
+        self.assertIn("version v0 was modified", self.arpp("lead", "status", ok=False))
 
     def hook(self, event, payload, agent="alice"):
         env = {k: v for k, v in os.environ.items() if k != "ARPP_AGENT"}

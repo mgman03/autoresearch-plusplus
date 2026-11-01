@@ -8,7 +8,7 @@ files. The human edits this file and `research.toml`; you edit only your workspa
 Your name and role are given to you when you start ("You are agent alice with role
 'researcher'"). Pass your name on every command with `--as alice`, or `export ARPP_AGENT=alice`.
 **Your role decides what you may do, and arpp enforces it.** This file is the shared
-core. Also read `roles/<your role>.md`. See all roles with `python3 arpp.py roles`.
+core. Also read `roles/<your role>.md`. `python3 arpp.py status` lists every role and what it may do.
 
 | Role | Does |
 |---|---|
@@ -47,12 +47,11 @@ says your idea no longer helps on the new version, treat that as a lesson, not a
 Never start work blind. The ledger answers most questions faster than re-running things:
 
 ```bash
-python3 arpp.py areas                         # every research area: experiments, accepted, rejected, claims
+python3 arpp.py brief                         # every research area (experiments, accepted, rejected, claims) and tag
 python3 arpp.py brief local-search            # one area: claim, accepted changes, failures + lessons, messages
 python3 arpp.py search "simulated annealing" "metropolis" "temperature schedule"  # several phrasings, merged
 python3 arpp.py search --status rejected --area construction   # filters: --agent --tag --fixture --since
 python3 arpp.py search --wide "<idea>"        # more, looser results when you need to be sure
-python3 arpp.py tags                          # the shared vocabulary of technique names
 python3 arpp.py fixture clustered-600-4       # one fixture's score by version, what helped and hurt it
 python3 arpp.py show <exp>                    # the full record of one experiment
 ```
@@ -63,7 +62,7 @@ technique's usual name, a plain description of the mechanism, and the symptom it
 Then read what comes back yourself. You decide what is relevant, not the score.
 
 **Tag every experiment** with the techniques it uses, by their standard names
-(`--tags simulated-annealing,2-opt` at `prereg`, or `arpp tag <exp> ...` later). Reuse the
+(`--tags simulated-annealing,2-opt` at `prereg`, or `arpp amend <exp> --tags ...` later). Reuse the
 tags `prereg` shows you. Tags are how the next agent finds your work even if they describe
 it in completely different words.
 
@@ -89,7 +88,7 @@ fixtures and budget.
    evidence, and say in the plan what is different. Reuse existing area names, so the history
    stays together.
 3. **Claim the area** so nobody duplicates you:
-   `arpp claim <area> "<one line>"`. One or two areas at a time; release with `arpp unclaim`.
+   `arpp claim <area> "<one line>"`. One or two areas at a time; release with `arpp claim <area> --release`.
 4. **Pre-register BEFORE you see results.** This is what keeps a swarm honest:
    ```bash
    python3 arpp.py prereg alice-2opt --area local-search \
@@ -108,7 +107,7 @@ fixtures and budget.
    has the full table. You get a few revisions per pre-registration. After that,
    either the hypothesis was wrong or you need a new one.
 7. **Combine what works.** If someone else (or one of your sub-agents) has a promising
-   result in a different area, try stacking it with yours. `arpp suggest` lists good pairs.
+   result in a different area, try stacking it with yours. `arpp status` lists good pairs.
    ```bash
    python3 arpp.py combine alice-2opt+bob-start alice-2opt bob-start   # merge their changes
    python3 arpp.py eval alice-2opt+bob-start      # must beat the accepted version AND each parent
@@ -183,8 +182,8 @@ Everyone searches everyone else's records, so name things the same way:
 | experiment id | `<your name>-<mechanism>`, short, no spaces | `alice-2opt`, `bob-greedy-start` |
 | combination id | `<id>+<id>` | `alice-2opt+bob-start` |
 | re-check on a newer version | `<id>-on-<version>` | `bob-start-on-v3` |
-| area | a short noun phrase for the part of the problem, lowercase with hyphens. Reuse one from `arpp areas` whenever it fits | `local-search`, `construction`, `time-budget` |
-| tags | standard names of the techniques used, lowercase with hyphens. Reuse ones from `arpp tags` | `2-opt`, `simulated-annealing`, `kd-tree` |
+| area | a short noun phrase for the part of the problem, lowercase with hyphens. Reuse one from `arpp brief` whenever it fits | `local-search`, `construction`, `time-budget` |
+| tags | standard names of the techniques used, lowercase with hyphens. Reuse ones from `arpp brief` | `2-opt`, `simulated-annealing`, `kd-tree` |
 
 arpp lowercases and hyphenates areas and tags for you ("Local Search" becomes
 `local-search`), and refuses ids with spaces or odd characters.

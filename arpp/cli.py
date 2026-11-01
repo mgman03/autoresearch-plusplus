@@ -22,7 +22,8 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
 
     def add(name, fn, help_):
-        p = sub.add_parser(name, help=help_, description=help_)
+        listed = {} if name in INTERNAL else {"help": help_}       # without help=, argparse doesn't list it
+        p = sub.add_parser(name, description=help_, **listed)
         p.add_argument("--as", dest="agent", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         p.set_defaults(fn=fn)
         return p
@@ -33,6 +34,7 @@ def build_parser():
     return ap
 
 
+INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
 QUIET = {"status", "inbox", "prompt", "launch", "hook", "wait", "help"}   # commands whose output is the notice, or machine-read
 
 

@@ -11,5 +11,5 @@ in your workspace, evaluate, then hand off or reject.
   Typical uses: one sub-agent per competing hypothesis, or a scout that diagnoses a
   different fixture while you implement.
 - When your sub-agents (or other researchers) have promising results that improve different
-  fixtures, combine them (`arpp combine`, `arpp suggest`). Two ideas that stack are worth
+  fixtures, combine them (`arpp combine`; `arpp status` lists good pairs). Two ideas that stack are worth
   more than the better one alone.

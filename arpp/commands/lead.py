@@ -121,10 +121,17 @@ def cmd_lease(args, cfg):
             require_lease(s, cfg, agent)
             if not args.to:
                 raise Fail("lease give needs a recipient")
-            if "accept" not in caps_of(s, cfg, args.to):
-                raise Fail(f"{args.to} has no 'accept' capability; use `arpp handover {args.to}` to swap roles")
-            append("lease", agent, holder=args.to)
-            append("msg", agent, to=args.to, text="you now hold the lease (accept/rollback/holdout)")
+            if "accept" in caps_of(s, cfg, args.to):
+                append("lease", agent, holder=args.to)
+                append("msg", agent, to=args.to, text="you now hold the lease (accept/rollback/holdout)")
+            else:                                            # they can't accept in their role: swap roles
+                t = top_level_agent(s, args.to)
+                mine, theirs = s["agents"][agent]["role"], t["role"]
+                append("assign", agent, target=args.to, role=mine)
+                append("assign", agent, target=agent, role=theirs)
+                append("lease", agent, holder=args.to)
+                append("msg", agent, to=args.to, text=f"you are now '{mine}' and hold the lease (read roles/{mine}.md)")
+                print(f"{args.to} is now '{mine}'; {agent} is now '{theirs}'")
         elif args.action == "release":
             require_lease(s, cfg, agent)
             append("lease", agent, holder=None)
@@ -151,25 +158,9 @@ def cmd_assign(args, cfg):
         if r["count"] and role_seats(s, args.role) >= r["count"] and t["role"] != args.role:
             raise Fail(f"role '{args.role}' is full ({r['count']} seats)")
         if args.target == agent and "accept" not in r["can"]:
-            raise Fail("hand over first: `arpp handover <agent>`")
+            raise Fail("hand over first: `arpp lease give <agent>` (swaps your roles)")
         append("assign", agent, target=args.target, role=args.role)
     print(f"{args.target} is now '{args.role}'")
-
-
-def cmd_handover(args, cfg):
-    """Swap roles with another agent and give them the lease."""
-    agent = require_agent(args)
-    require_init()
-    with locked():
-        s = replay()
-        require_lease(s, cfg, agent)
-        t = top_level_agent(s, args.to)
-        mine, theirs = s["agents"][agent]["role"], t["role"]
-        append("assign", agent, target=args.to, role=mine)
-        append("assign", agent, target=agent, role=theirs)
-        append("lease", agent, holder=args.to)
-        append("msg", agent, to=args.to, text=f"you are now '{mine}' and hold the lease (read roles/{mine}.md)")
-    print(f"{args.to} is now '{mine}' with the lease; {agent} is now '{theirs}'")
 
 
 def register(add):
@@ -179,11 +170,9 @@ def register(add):
     p = add("rollback", cmd_rollback, "lease holder: return to an earlier version")
     p.add_argument("reason")
     p.add_argument("--version")
-    p = add("lease", cmd_lease, "show | take | renew | give <agent> | release")
+    p = add("lease", cmd_lease, "show | take | renew | give <agent> | release (give to a non-lead swaps roles)")
     p.add_argument("action", nargs="?", default="show", choices=["show", "take", "renew", "give", "release"])
     p.add_argument("to", nargs="?")
     p = add("assign", cmd_assign, "lease holder: change an agent's role")
     p.add_argument("target")
     p.add_argument("role")
-    p = add("handover", cmd_handover, "lease holder: swap roles with another agent and give them the lease")
-    p.add_argument("to")

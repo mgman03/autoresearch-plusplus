@@ -15,7 +15,7 @@ waiting slows down every other agent.
      `arpp post --to <reviewer> "please review <exp>"`.
    - `arpp accept <exp>`. It enforces the gates, runs the holdout and records the decision.
      If it is not good enough: `arpp reject <exp> "<why>" --lesson "<one line>"`. Either way, tell the author what you saw.
-3. Look for ideas that should stack: `arpp suggest` lists complementary pairs and results
+3. Look for ideas that should stack: `arpp status` lists complementary pairs and results
    measured on an older version. Ask their authors to `arpp combine` them, or do it yourself.
    With `[workflow] auto_combine = true`, every accept re-checks stale results for you.
 4. `arpp lease renew` if you have been busy for a while without accepting anything.
@@ -29,4 +29,4 @@ waiting slows down every other agent.
   exists, ask one.
 - `--override` exists for real exceptions. Its reason is recorded and everyone sees it.
 - If an accepted version turns out bad, `arpp rollback "<reason>"` straight away.
-- Before you stop, `arpp handover <agent>` so the swarm is never without a lead.
+- Before you stop, `arpp lease give <agent>` (it swaps your roles) so the swarm is never without a lead.
