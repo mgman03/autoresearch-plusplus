@@ -88,6 +88,9 @@ No tmux? Run `python3 arpp.py launch --print` and paste each command into its ow
 or `python3 arpp.py prompt <name>` to get an agent's onboarding prompt for any tool.
 For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
 `codex-once`) gives every experiment a fresh session (see [Context is the bill](#design-notes)).
+After a session that changed nothing, the loop waits until something new arrives for that
+agent instead of restarting. One-shot sessions can't ask for permission, so give the runtime
+the permission flags your agents need (see the comment in `research.toml`).
 Watch progress with `arpp status`, `arpp log` and `arpp brief <area>`. The examples
 here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
 
@@ -401,6 +404,7 @@ agents can grep it with their own tools.
 | `lease` · `assign` · `handover` | lease | manage the lead role |
 | `prompt <name>` · `launch [--print] [--loop]` | — | start agents in any runtime (`--loop`: a fresh session per experiment) |
 | `verify` | — | check that nobody edited the ledger or snapshots by hand |
+| `wait` · `help` | — | pause between `--loop` sessions until something is new · list every command |
 | `hooks install\|status\|uninstall` | — | Claude Code hooks that enforce the rules |
 
 Pass your identity with `--as <name>` or `ARPP_AGENT=<name>`.
@@ -465,6 +469,13 @@ higher-scoring public embedding model (Qwen3-Embedding-0.6B) was no better than 
 A small local language model (Qwen3.5 2B) rewriting notes into clean prose lost a number
 in 41% of its rewrites and searched worse than plain dictionary splitting. arpp ships what
 measured best: dictionary splitting and bge-base.
+
+**Tested with real agents.** Four agents (lead, two researchers and a reviewer, one of them on
+Codex) ran unattended with `launch --loop` on the example. In under ten minutes they produced
+17 experiments, 10 reviews and 3 accepted versions through the review gate. arpp
+refused stale accepts, unreviewed accepts and work on others' experiments along the way.
+The runs also exposed two problems, since fixed: false alarms in the shell check, and idle
+agents restarting every few seconds.
 
 **Context is the bill.** An agent re-reads its whole context on every turn. In the real
 sessions behind this project, those re-reads were about 85% of the cost. Whole reads of long

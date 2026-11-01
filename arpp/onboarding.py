@@ -58,8 +58,8 @@ def launch_command(cfg, s, name, runtime, loop=False):
     prompt = onboarding(cfg, s, name, loop)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop:
-        inner = (f"while :; do {inner}; echo 'arpp: session ended, starting a fresh one in 5 s (Ctrl-C stops)'; "
-                 "sleep 5; done")
+        inner = (f"while :; do {inner}; echo 'arpp: session ended (Ctrl-C stops the loop)'; "
+                 f"python3 arpp.py --as {shlex.quote(name)} wait; sleep 2; done")
     return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)} && {inner}"
 
 

@@ -101,6 +101,20 @@ def size():
     return LEDGER.stat().st_size if LEDGER.exists() else 0
 
 
+def events_since(offset):
+    """Events appended after byte `offset` (damaged lines are skipped, as in events())."""
+    with open(LEDGER, "rb") as f:
+        f.seek(offset)
+        tail = f.read().decode(errors="replace")
+    out = []
+    for line in tail.splitlines():
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
 def changed_views_since(offset):
     """Did the events appended after byte `offset` change anything the views show?"""
     with open(LEDGER, "rb") as f:

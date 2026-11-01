@@ -29,11 +29,12 @@ from ..workspace import workspace
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
-                       r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\(.*['\"][wa])")
+                       r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\([^)]*,\s*['\"][^'\"]*[wa])")
 PROTECTED = ("research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
 HARMLESS = re.compile(r"\d*>&\d+|&?\d*>>?\s*/dev/null")       # 2>&1, >/dev/null: no file is written
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2)([^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
-PY_WRITE = re.compile(r"open\(.*['\"][wa]")                     # python -c "open(..., 'w')": can't tell where
+PY_OPEN = re.compile(r"""open\(\s*(?:(['"])(.*?)\1|[^,)]*)\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]""")
+PY_OTHER_WRITE = re.compile(r"\.write_(?:text|bytes)\(|\bshutil\.|\bos\.(?:remove|unlink|rename|replace)\b|\.unlink\(")
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
 WRITES_ARGS = {"rm", "rmdir", "touch", "mkdir", "truncate", "tee", "mv", "unlink"}
 WRITES_LAST = {"cp", "ln", "install", "rsync"}
@@ -85,9 +86,12 @@ def edit_allowed(agent, path):
 def write_targets(command, cwd):
     """The paths a shell command writes to, or None when that can't be told from the text.
     Quoted text and heredoc bodies are data, not commands, so they are never mistaken for writes."""
-    if PY_WRITE.search(command):
-        return None
-    text = HEREDOC.sub(r"\1\4", HARMLESS.sub(" ", command))
+    bodies = []
+
+    def keep_body(m):                                         # heredoc bodies leave the command text
+        bodies.append(m.group(0).split("\n", 1)[1])
+        return f"<< __heredoc{len(bodies) - 1}__{m.group(4)}"
+    text = HEREDOC.sub(keep_body, HARMLESS.sub(" ", command))
     text = re.sub(r"(?<![\w\-])\d+(?=>)", "", text)                   # 2>file: the fd number is not an argument
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
@@ -95,7 +99,7 @@ def write_targets(command, cwd):
         tokens = list(lex)
     except ValueError:
         return None
-    targets, words, cwd = [], [], Path(cwd)
+    targets, words, code, cwd = [], [], [], Path(cwd)
     tokens.append(";")
     i = 0
     while i < len(tokens):
@@ -105,6 +109,9 @@ def write_targets(command, cwd):
             i += 2
             continue
         if tok in ("<", "<<", "<<<", "<<-"):
+            body = re.fullmatch(r"__heredoc(\d+)__", tokens[i + 1]) if i + 1 < len(tokens) else None
+            if body:
+                code.append(bodies[int(body.group(1))])
             i += 2
             continue
         if tok not in SEPARATORS:
@@ -130,9 +137,28 @@ def write_targets(command, cwd):
                 targets += [cwd / a[3:] for a in args if a.startswith("of=")]
             elif prog == "git" and GIT_WRITES & set(args):
                 targets.append(cwd)
-        words = []
+            elif prog.startswith("python"):                  # python -c "..." or python - <<EOF ... EOF
+                inline = [words[words.index("-c") + 1]] if "-c" in words[:-1] else []
+                written = python_writes(inline + code, cwd)
+                if written is None:
+                    return None
+                targets += written
+        words, code = [], []
         i += 1
     return [Path(os.path.expandvars(os.path.expanduser(str(t)))) for t in targets]
+
+
+def python_writes(sources, cwd):
+    """Files that inline Python opens for writing, or None when it writes somewhere it doesn't name."""
+    found = []
+    for src in sources:
+        if PY_OTHER_WRITE.search(src):
+            return None
+        for m in PY_OPEN.finditer(src):
+            if m.group(2) is None:                        # open(path_variable, "w")
+                return None
+            found.append(cwd / m.group(2))
+    return found
 
 
 def shell_allowed(agent, command, cwd=ROOT):

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import json
 import os
@@ -178,11 +179,34 @@ class Workflow(unittest.TestCase):
         self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
         out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
         self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
+        self.assertIn("python3 arpp.py --as rita wait", out)          # ...unless the last one was idle
         self.assertIn("Each session takes one experiment", out)
         self.assertIn("otherwise start the next one", out)
         self.assertIn("Don", out)
         self.assertIn("use join --reset just", out)                       # later sessions keep the workspace
         self.assertNotIn("Keep going until the human stops you", out)
+
+    def test_wait_between_loop_sessions(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.assertIn("changed nothing", self.arpp("alice", "wait", "--max", "1", "--poll", "0.1"))  # joining isn't progress
+        self.arpp("alice", "claim", "local-search")                                # progress: no waiting
+        t = time.time()
+        self.assertEqual(self.arpp("alice", "wait", "--max", "30", "--poll", "0.1"), "")
+        self.assertLess(time.time() - t, 10)
+        t = time.time()                                                            # idle: waits out --max
+        self.assertIn("changed nothing", self.arpp("alice", "wait", "--max", "1", "--poll", "0.1"))
+        self.assertGreaterEqual(time.time() - t, 1)
+        self.arpp("bob", "post", "--to", "alice", "look at ring fixtures")         # old unread: still waits
+        t = time.time()
+        self.arpp("alice", "wait", "--max", "1", "--poll", "0.1")
+        self.assertGreaterEqual(time.time() - t, 1)
+        waiting = subprocess.Popen([sys.executable, "arpp.py", "--as", "alice", "wait", "--max", "60", "--poll", "0.1"],
+                                   cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(1.5)                                                            # a new message ends the wait
+        self.arpp("bob", "post", "--to", "alice", "ring fixtures regress")
+        waiting.wait(timeout=20)
+        self.assertIn("list every command", self.arpp("alice", "help"))
 
     def test_eval_prints_only_the_biggest_changes(self):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
@@ -439,7 +463,11 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.hook("pre-tool", bash("echo x 2>&1 > research.toml"))[0], 2)     # still a write
         # Commands a live agent was wrongly blocked on: quoted text, heredoc bodies and read-only uses
         # of protected paths are not writes.
-        for ok in ['python3 arpp.py --as alice prereg x --hypothesis "beats target/ by > 2%" --criteria "rm noise"',
+        for ok in ["cp work/alice/a.py work/alice/a.bak && cp .arpp/candidates/x-r1/solve.py work/alice/solve.py "
+                   "&& python3 -c \"import ast; ast.parse(open('work/alice/solve.py').read())\"",
+                   "mkdir -p /tmp/r && cd /tmp/r && cp ../x/.arpp/candidates/c/solve.py s.py && python3 - <<'EOF'\n"
+                   "src = open('s.py').read()\nopen('s.py', 'w').write(src)\nEOF",
+                   'python3 arpp.py --as alice prereg x --hypothesis "beats target/ by > 2%" --criteria "rm noise"',
                    "rm -f work/alice/solve.py.rej && python3 arpp.py --as alice eval x 2>&1 | tail -15",
                    "cp target/solve.py work/alice/solve.py && cat > work/alice/solve.py <<'EOF'\n"
                    "# rewrites research.toml > program.md\nimport math\nEOF",
@@ -449,7 +477,9 @@ class Workflow(unittest.TestCase):
         for bad in ["cp work/alice/solve.py target/solve.py", "mv work/bob/solve.py work/alice/",
                     "cat > research.toml <<EOF\nx = 1\nEOF", "cd work && rm -rf bob", "git checkout .",
                     "tee -a .arpp/ledger.jsonl < x", "python3 -c \"open('research.toml', 'w')\"",
-                    "touch work/alice/x; rm program.md", "sed -i -e s/a/b/ roles/lead.md"]:
+                    "touch work/alice/x; rm program.md", "sed -i -e s/a/b/ roles/lead.md",
+                    "python3 - <<'EOF'\nopen('.arpp/ledger.jsonl', 'a').write('x')\nEOF",
+                    "cd work/alice && python3 -c \"open('../bob/solve.py', mode='w')\""]:
             self.assertEqual(self.hook("pre-tool", bash(bad))[0], 2, bad)
         self.assertEqual(self.hook("pre-tool", bash("cp work/alice/a.py work/alice/b.py"))[0], 0)
         self.assertEqual(self.hook("pre-tool", write("work/bob/solve.py"), agent=None)[0], 0)  # humans aren't policed

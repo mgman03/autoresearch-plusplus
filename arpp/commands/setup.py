@@ -1,12 +1,16 @@
-"""Starting a project and managing agents: init, join, rebase, spawn, retire, roles, prompt, launch."""
+"""Starting a project and managing agents: init, join, rebase, spawn, retire, roles, prompt, launch, wait."""
+import argparse
+import time
+
 from ..config import roster_role
 from ..evaluation import evaluate, score_table
-from ..ledger import append, locked, require_init
+from ..ledger import BOOKKEEPING, append, events_since, locked, require_init, size
 from ..onboarding import launch_command, onboarding, tmux_open
-from ..paths import LEDGER, ROOT, VERSIONS, WORK
+from ..paths import LEDGER, ROOT, STATE, VERSIONS, WORK
 from ..permissions import caps_of, check_name, require, require_agent
+from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
-from ..util import Fail
+from ..util import Fail, slug
 from ..workspace import (apply_patch, backup, fresh_workspace, rel_path, snapshot, tree_diff, version_dir,
                          workspace, writable_copy)
 
@@ -192,6 +196,35 @@ def cmd_launch(args, cfg):
               "editing outside their own workspace")
 
 
+NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
+
+
+def cmd_wait(args, cfg):
+    """Between `launch --loop` sessions. If the last session got something done, return at once.
+    Otherwise wait until something new arrives for this agent (a message, handoff, review or
+    decision) or --max seconds pass: an idle agent restarting every few seconds only re-reads
+    the same state and asks the same questions. Only items that arrive during the wait count:
+    sessions see unread items at start without marking them read, so old ones would end every wait."""
+    agent = require_agent(args)
+    require_init()
+    marker = STATE / f"wait-{slug(agent)}"
+    since = int(marker.read_text()) if marker.exists() else 0
+    progress = any(e.get("agent") == agent and e.get("kind") not in NOT_PROGRESS for e in events_since(since))
+    deadline, seen, unread = time.time() + args.max, -1, None
+    if not progress:
+        print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {args.max} s)",
+              flush=True)
+    while not progress and time.time() < deadline:
+        if size() != seen:                                    # replay only when the ledger grew
+            seen = size()
+            n = len(inbox_lines(replay(), agent))           # only grows while the agent is away
+            if unread is not None and n > unread:
+                break
+            unread = n
+        time.sleep(args.poll)
+    marker.write_text(str(size()))
+
+
 def register(add):
     p = add("init", cmd_init, "snapshot target/ as v0, score the baseline; you become the lead")
     p.add_argument("--role", default="lead")
@@ -217,3 +250,6 @@ def register(add):
     p.add_argument("--loop", action="store_true",
                    help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
     p.add_argument("--session", default="arpp")
+    p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
+    p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
+    p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

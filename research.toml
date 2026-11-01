@@ -144,8 +144,10 @@ runtime = "claude"
 claude = "claude {prompt_q}"
 codex = "codex {prompt_q}"
 gemini = "gemini -i {prompt_q}"
-claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `arpp launch --loop`
-codex-once = "codex exec {prompt_q}"
+# One-shot sessions, for `arpp launch --loop`. They can't stop to ask for permission, so allow
+# what agents need, e.g. --permission-mode acceptEdits --allowedTools 'Bash(python3:*)' Read Edit
+claude-once = "claude -p {prompt_q}"
+codex-once = "codex exec --skip-git-repo-check -s workspace-write {prompt_q}"
 manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool
 
 # ---------------------------------------------------------------- search

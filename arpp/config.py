@@ -28,7 +28,7 @@ DEFAULT_RUNTIMES = {
     "codex": "codex {prompt_q}",
     "gemini": "gemini -i {prompt_q}",
     "claude-once": "claude -p {prompt_q}",
-    "codex-once": "codex exec {prompt_q}",
+    "codex-once": "codex exec --skip-git-repo-check -s workspace-write {prompt_q}",
     "manual": "echo {prompt_q}",
 }
 DEFAULTS = {

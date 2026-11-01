@@ -29,10 +29,11 @@ def build_parser():
 
     for _, module in GROUPS:
         module.register(add)
+    add("help", lambda args, cfg: ap.print_help(), "list every command")
     return ap
 
 
-QUIET = {"status", "inbox", "prompt", "launch", "hook"}   # commands whose output is the notice, or machine-read
+QUIET = {"status", "inbox", "prompt", "launch", "hook", "wait", "help"}   # commands whose output is the notice, or machine-read
 
 
 def show_notices(args, cfg):
