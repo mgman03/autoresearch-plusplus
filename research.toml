@@ -71,6 +71,11 @@ min_approvals = 1
 # paths, identifiers from the target code and short labels such as v18 are left alone.
 tidy = true
 
+[context]
+# Agents pay for everything in their context again on every later turn, so keep it small.
+eval_rows = 8           # `arpp eval` prints the fixtures that changed most; `arpp show <exp>` has them all
+max_read_lines = 0      # with `arpp hooks install`: block whole-file reads of longer files (0 = off)
+
 # ---------------------------------------------------------------- roles
 # Every command checks the caller's role. Capabilities:
 #   claim prereg eval handoff review spawn accept
@@ -139,6 +144,8 @@ runtime = "claude"
 claude = "claude {prompt_q}"
 codex = "codex {prompt_q}"
 gemini = "gemini -i {prompt_q}"
+claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `arpp launch --loop`
+codex-once = "codex exec {prompt_q}"
 manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool
 
 # ---------------------------------------------------------------- search

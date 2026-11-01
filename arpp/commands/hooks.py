@@ -4,7 +4,9 @@
     SessionStart -> `arpp hook session-start`: the agent's status, unread messages and open
                     experiments are put into its context before it starts
     PreToolUse   -> `arpp hook pre-tool`: file edits outside the agent's own workspace (and
-                    tools/) are blocked, as are shell commands that write to shared state
+                    tools/) are blocked, as are shell commands that write to shared state.
+                    With [context] max_read_lines set, whole-file reads of longer files are
+                    blocked too (ranged reads pass): a full read is paid for again on every turn.
 
 Hooks know who the agent is from ARPP_AGENT, which `arpp launch` sets. Without it they do
 nothing, so a human working in the same folder is never blocked. Only Claude Code is supported:
@@ -28,6 +30,7 @@ SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
                        r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\(.*['\"][wa])")
 PROTECTED = ("research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
+WHOLE_FILE = re.compile(r"^\s*(?:cat|less|more)\s+([^\s|;&<>]+)\s*$")   # `cat x | grep` and the like pass
 SETTINGS = ROOT / ".claude" / "settings.json"
 HOOK_CMD = 'python3 "$CLAUDE_PROJECT_DIR/arpp.py" hook {event}'
 EVENTS = {"SessionStart": ("startup|resume|clear|compact", "session-start"),
@@ -81,9 +84,37 @@ def shell_allowed(agent, command):
     return all(m == own for m in re.findall(r"\bwork/([\w.+-]+)", command))
 
 
-def pre_tool_decision(agent, event):
+def line_count(path):
+    """Lines in a text file, or 0 for binaries (images, PDFs) and anything unreadable."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return 0
+    return 0 if b"\0" in data[:4096] else data.count(b"\n")
+
+
+def read_too_long(path, max_lines):
+    n = line_count(path) if max_lines else 0
+    if n <= max_lines:
+        return None
+    return (f"arpp: {path} has {n} lines (limit for whole-file reads: {max_lines}). Read only the part you "
+            "need: find it with grep -n, then read that range (Read with offset/limit, or sed -n 'a,bp'). "
+            "Or have a helper read it and report back only the answer. A full read stays in your context and "
+            "is paid for again on every later turn.")
+
+
+def pre_tool_decision(agent, event, max_lines=0):
     tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
     cwd = event.get("cwd") or str(ROOT)
+    if tool == "Read" and not (args.get("offset") or args.get("limit")) and args.get("file_path"):
+        reason = read_too_long(Path(cwd) / args["file_path"], max_lines)
+        if reason:
+            return reason
+    whole = WHOLE_FILE.match(args.get("command", "")) if tool in SHELL_TOOLS else None
+    if whole:
+        reason = read_too_long(Path(cwd) / whole.group(1), max_lines)
+        if reason:
+            return reason
     if tool in FILE_TOOLS:
         path = args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("absolute_path")
         if path and not edit_allowed(agent, Path(cwd) / path):
@@ -109,7 +140,7 @@ def cmd_hook(args, cfg):
     if args.event == "session-start":
         print(session_context(cfg, agent))
     elif args.event == "pre-tool":
-        reason = pre_tool_decision(agent, event)
+        reason = pre_tool_decision(agent, event, cfg["context"]["max_read_lines"])
         if reason:
             print(reason, file=sys.stderr)
             raise SystemExit(2)                       # exit code 2 = block (Claude Code hooks)

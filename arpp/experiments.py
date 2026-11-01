@@ -3,7 +3,7 @@ and the lead's automatic re-checks after an accept."""
 import re
 
 from . import combine
-from .evaluation import budget_check, compare, evaluate, score_table
+from .evaluation import budget_check, compare, evaluate, notable_fixtures, score_table
 from .ledger import append, locked
 from .paths import AUTO_WORK, CANDIDATES, ROOT
 from .permissions import require
@@ -62,9 +62,12 @@ def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **pl
     return s, plan, results, warnings, old
 
 
-def evaluate_experiment(cfg, agent, exp_id):
+def evaluate_experiment(cfg, agent, exp_id, full=False):
     """Snapshot the experiment's workspace, score it (and its parents, for a combination),
-    record the verdict and print the result. Returns the eval_done event."""
+    record the verdict and print the result. Returns the eval_done event.
+
+    Only the fixtures that changed most are printed unless `full`: agents pay for every line
+    again on each later turn, and `arpp show` has the whole table."""
     fx, seeds = cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"]
     with locked():
         s = replay()
@@ -123,9 +126,15 @@ def evaluate_experiment(cfg, agent, exp_id):
         done = append("eval_done", agent, exp=exp_id, rev=rev, candidate=str(rel_path(snap)), hash=h,
                       base=base_v, verdict=verdict, improvement=imp, worst_fixture=worst,
                       scores=cand["scores"], base_scores=base["scores"], errors=cand["errors"], **extra)
-    print(score_table(fx, columns))
+    rows = len(fx) if full else cfg["context"]["eval_rows"]
+    shown = fx if len(fx) <= rows else notable_fixtures(cfg, fx, cand, base, rows)
+    print(score_table(shown, columns))
+    if len(shown) < len(fx):
+        hidden = len(fx) - len(shown)
+        print(f"  ({hidden} fixture{'s' * (hidden != 1)} with smaller changes not shown: `arpp show {exp_id}`)")
     if cand["errors"]:
-        print("ERRORS:\n  " + "\n  ".join(cand["errors"][:20]))
+        more = f"\n  ... {len(cand['errors']) - 5} more: `arpp show {exp_id}`" if len(cand["errors"]) > 5 else ""
+        print("ERRORS:\n  " + "\n  ".join(e[:300] for e in cand["errors"][:5]) + more)
     print(f"verdict: {verdict}  (mean {fmt(imp, True)} vs {base_v}, worst fixture {fmt(worst, True)})")
     for line in lines:
         print(line)

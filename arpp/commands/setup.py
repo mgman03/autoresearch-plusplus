@@ -177,7 +177,7 @@ def cmd_launch(args, cfg):
     if not roster:
         raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to research.toml")
     s = replay()
-    cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"))) for a in roster]
+    cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"), args.loop)) for a in roster]
     if args.print:
         for name, c in cmds:
             print(f"# {name}\n{c}\n")
@@ -214,4 +214,6 @@ def register(add):
     p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")
     p.add_argument("--only", nargs="*", help="launch only these names")
     p.add_argument("--print", action="store_true", help="print the commands instead of running them")
+    p.add_argument("--loop", action="store_true",
+                   help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
     p.add_argument("--session", default="arpp")

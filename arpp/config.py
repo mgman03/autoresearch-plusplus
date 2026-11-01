@@ -27,6 +27,8 @@ DEFAULT_RUNTIMES = {
     "claude": "claude {prompt_q}",
     "codex": "codex {prompt_q}",
     "gemini": "gemini -i {prompt_q}",
+    "claude-once": "claude -p {prompt_q}",
+    "codex-once": "codex exec {prompt_q}",
     "manual": "echo {prompt_q}",
 }
 DEFAULTS = {
@@ -41,6 +43,7 @@ DEFAULTS = {
                  "auto_combine": False, "auto_combine_max": 2, "combine_smoke": True},
     "review": {"required": False, "min_approvals": 1},
     "text": {"tidy": True},
+    "context": {"eval_rows": 8, "max_read_lines": 0},
     "search": {"embed": "", "timeout_s": 300, "semantic_min": 0.55, "semantic_duplicate": 0.82,
                "lexical_duplicate": 0.3, "prereg_show": 3},
 }

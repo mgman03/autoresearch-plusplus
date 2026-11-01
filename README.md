@@ -86,6 +86,8 @@ edit the `[[agents]]` list in `research.toml` to match what you have installed.
 
 No tmux? Run `python3 arpp.py launch --print` and paste each command into its own terminal,
 or `python3 arpp.py prompt <name>` to get an agent's onboarding prompt for any tool.
+For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
+`codex-once`) gives every experiment a fresh session (see [Context is the bill](#design-notes)).
 Watch progress with `arpp status`, `arpp log` and `arpp brief <area>`. The examples
 here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
 
@@ -309,6 +311,7 @@ Runtimes are command templates, so adding a new agent CLI is one line:
 claude = "claude {prompt_q}"
 codex  = "codex {prompt_q}"
 gemini = "gemini -i {prompt_q}"
+claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `launch --loop`
 ```
 
 </details>
@@ -387,7 +390,7 @@ agents can grep it with their own tools.
 | `post "<text>" [--to agent]` · `inbox` | — | messages, handoffs, reviews, decisions |
 | `claim <area>` · `unclaim <area>` | claim | reserve or release a research area |
 | `prereg <exp> --area --hypothesis --criteria [--tags]` | prereg | write the plan before results |
-| `eval <exp>` | eval | snapshot and score your workspace |
+| `eval <exp> [--full]` | eval | snapshot and score your workspace (`--full`: every fixture) |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
 | `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
 | `combine <new-exp> <exp> [<exp> ...]` | prereg + eval | merge experiments' changes into a new one |
@@ -396,7 +399,7 @@ agents can grep it with their own tools.
 | `reject <exp> "<reason>" --lesson "<line>"` | author / lead | close a failed experiment |
 | `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
 | `lease` · `assign` · `handover` | lease | manage the lead role |
-| `prompt <name>` · `launch [--print]` | — | start agents in any runtime |
+| `prompt <name>` · `launch [--print] [--loop]` | — | start agents in any runtime (`--loop`: a fresh session per experiment) |
 | `verify` | — | check that nobody edited the ledger or snapshots by hand |
 | `hooks install\|status\|uninstall` | — | Claude Code hooks that enforce the rules |
 
@@ -423,8 +426,9 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
    hashes. `arpp verify` and every `status` report it. With `arpp hooks install`, Claude Code
    agents get their status and unread messages injected at session start. They also can't edit
    files outside their own workspace (and `tools/`), and are stopped from running shell
-   commands that write to shared state. Hooks only apply to agents started with `ARPP_AGENT`
-   set, so a human working in the folder is never blocked.
+   commands that write to shared state. Optionally (`[context] max_read_lines`), they can't
+   read a long file whole either, only the range they need. Hooks only apply to agents
+   started with `ARPP_AGENT` set, so a human working in the folder is never blocked.
 
 | Runtime | Session-start context | Blocking writes outside the workspace |
 |---|---|---|
@@ -461,6 +465,15 @@ higher-scoring public embedding model (Qwen3-Embedding-0.6B) was no better than 
 A small local language model (Qwen3.5 2B) rewriting notes into clean prose lost a number
 in 41% of its rewrites and searched worse than plain dictionary splitting. arpp ships what
 measured best: dictionary splitting and bge-base.
+
+**Context is the bill.** An agent re-reads its whole context on every turn. In the real
+sessions behind this project, those re-reads were about 85% of the cost. Whole reads of long
+files, which [Spotify's Shunt](https://engineering.atspotify.com/2026/9/portal-by-spotify-cut-my-claude-code-token-usage-by-90/)
+blocks, were under 1% of them. Command output was 18%, and the conversation itself was most
+of the rest. So arpp prints short results (`eval` lists only the fixtures that changed most,
+and the rest is one `arpp show` away), and `launch --loop` replaces one ever-growing session
+with a fresh one per experiment. The read limit is there, off by default, for projects with
+huge source files.
 
 **Show, don't threshold.** On real research notes, no similarity cutoff reliably separated
 related work from unrelated work, but the top few results by rank usually included the

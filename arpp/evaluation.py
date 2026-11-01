@@ -110,6 +110,15 @@ def budget_check(s, cfg, agent):
         raise Fail(f"{agent} used its {own_cap} evals this hour (cap set by {me['parent']})")
 
 
+def notable_fixtures(cfg, fixtures, cand, base, n):
+    """The n fixtures that changed most against the base (missing scores first), in their usual order."""
+    def change(f):
+        c, b = cand["scores"].get(f), base["scores"].get(f)
+        return float("inf") if c is None or b is None else abs(rel(cfg, c, b))
+    keep = set(sorted(fixtures, key=change, reverse=True)[:n])
+    return [f for f in fixtures if f in keep]
+
+
 def score_table(fixtures, columns):
     """Fixture-by-column table; `columns` is a list of (label, evaluate() result)."""
     width = max(14, *(len(label) + 2 for label, _ in columns))

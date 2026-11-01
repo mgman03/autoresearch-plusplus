@@ -10,7 +10,12 @@ from .util import Fail
 from .workspace import rel_path, workspace
 
 
-def onboarding(cfg, s, name):
+ONE_EXPERIMENT = ("Work through one experiment (until it is handed off, accepted or rejected), then end your "
+                  "session: a fresh one starts automatically with your status, so nothing is lost and your "
+                  "context stays small.")
+
+
+def onboarding(cfg, s, name, loop=False):
     a = s["agents"].get(name)
     if a and a["parent"]:
         return subagent_prompt(cfg, s, name, a)
@@ -18,11 +23,15 @@ def onboarding(cfg, s, name):
     r = cfg["roles"][role]
     arpp = f"python3 arpp.py --as {name}"
     join = "" if a else f"First run `{arpp} join`. "
+    if loop:  # the prompt is reused for every session, so the first one joins and later ones must not reset
+        join = (f"If `{arpp} status` does not list you yet, run `{arpp} join` first (never with --reset: your "
+                "workspace carries over between sessions). ")
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
     return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
             f"Run every coordination command as `{arpp} ...`. {join}Then read program.md{prompt} and "
             f"research.toml and follow them, including the naming rules in program.md. Your permissions: "
-            f"{', '.join(r['can']) or 'read and post only'}. Keep going until the human stops you.")
+            f"{', '.join(r['can']) or 'read and post only'}. "
+            + (ONE_EXPERIMENT if loop else "Keep going until the human stops you."))
 
 
 def subagent_prompt(cfg, s, name, a):
@@ -39,13 +48,18 @@ def subagent_prompt(cfg, s, name, a):
             f"Stop when your task is done.")
 
 
-def launch_command(cfg, s, name, runtime):
+def launch_command(cfg, s, name, runtime, loop=False):
+    """The shell command that starts `name`. With `loop`, each session does one experiment and
+    a new one starts when it ends: a long session re-reads its whole history on every turn."""
     tpl = cfg["runtimes"].get(runtime)
     if not tpl:
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in research.toml")
-    prompt = onboarding(cfg, s, name)
+    prompt = onboarding(cfg, s, name, loop)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
-    return f"cd {shlex.quote(str(ROOT))} && ARPP_AGENT={shlex.quote(name)} {inner}"
+    if loop:
+        inner = (f"while :; do {inner}; echo 'arpp: session ended, starting a fresh one in 5 s (Ctrl-C stops)'; "
+                 "sleep 5; done")
+    return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)} && {inner}"
 
 
 def tmux_open(session, window, command):

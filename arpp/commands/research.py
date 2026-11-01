@@ -134,7 +134,7 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
 def cmd_eval(args, cfg):
     agent = require_agent(args)
     require_init()
-    evaluate_experiment(cfg, agent, args.exp)
+    evaluate_experiment(cfg, agent, args.exp, full=args.full)
 
 
 def cmd_combine(args, cfg):
@@ -333,6 +333,7 @@ def register(add):
     p.add_argument("--tags", default="", help="comma-separated, e.g. 'construction,speed'")
     p = add("eval", cmd_eval, "snapshot your workspace and score it against the accepted version")
     p.add_argument("exp")
+    p.add_argument("--full", action="store_true", help="print every fixture, not just the biggest changes")
     p = add("combine", cmd_combine, "merge the changes of evaluated experiments into a new experiment")
     p.add_argument("exp", help="id of the new combination, e.g. alice-oropt+restarts")
     p.add_argument("parents", nargs="+", help="experiments to combine, applied in this order")

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import json
 import os
 import unittest
@@ -172,9 +173,32 @@ class Workflow(unittest.TestCase):
     def test_launch_is_runtime_agnostic(self):
         self.arpp("lead", "init")
         out = self.arpp("lead", "launch", "--print")
-        self.assertIn("ARPP_AGENT=bob codex", out)
-        self.assertIn("ARPP_AGENT=rita claude", out)
+        self.assertIn("ARPP_AGENT=bob && codex", out)
+        self.assertIn("ARPP_AGENT=rita && claude", out)
         self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
+        out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
+        self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
+        self.assertIn("Work through one experiment", out)
+        self.assertIn("never with --reset", out)                       # later sessions keep the workspace
+        self.assertNotIn("Keep going until the human stops you", out)
+
+    def test_eval_prints_only_the_biggest_changes(self):
+        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--hypothesis", "h", "--criteria", "c")
+        with open(self.dir / "work/alice/solve.py", "a") as f:
+            f.write(TWO_OPT)
+        fixtures = tomllib.loads(FAST_CONFIG)["fixtures"]["dev"]
+        shown = lambda out: sum(1 for f in fixtures if f"  {f} " in out)
+        out = self.arpp("alice", "eval", "alice-2opt")
+        self.assertEqual(shown(out), 1)
+        self.assertIn(f"({len(fixtures) - 1} fixture", out)
+        self.assertIn("with smaller changes not shown: `arpp show alice-2opt`)", out)
+        self.assertIn("MEAN", out)
+        self.assertEqual(sum(1 for f in fixtures if f"| {f} |" in self.arpp("alice", "show", "alice-2opt")),
+                         len(fixtures))
+        self.assertEqual(shown(self.arpp("alice", "eval", "alice-2opt", "--full")), len(fixtures))
 
     def test_finding_things(self):
         self.arpp("lead", "init")
@@ -416,6 +440,19 @@ class Workflow(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("arpp status for alice", out)
         self.assertIn("look at clustered fixtures", out)
+
+        # Optional: whole-file reads of long files are blocked; ranged and piped reads pass.
+        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("max_read_lines = 0", "max_read_lines = 50"))
+        (self.dir / "work/alice/big.py").write_text("x = 1\n" * 100)
+        read = lambda path, **kw: {"tool_name": "Read", "cwd": str(self.dir), "tool_input": {"file_path": path, **kw}}
+        code, out = self.hook("pre-tool", read("work/alice/big.py"))
+        self.assertEqual(code, 2)
+        self.assertIn("has 100 lines", out)
+        self.assertEqual(self.hook("pre-tool", read("work/alice/big.py", offset=10, limit=20))[0], 0)
+        self.assertEqual(self.hook("pre-tool", read("work/alice/solve.py"))[0], 0)          # short file
+        self.assertEqual(self.hook("pre-tool", bash("cat work/alice/big.py"))[0], 2)
+        self.assertEqual(self.hook("pre-tool", bash("cat work/alice/big.py | grep x"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("sed -n 1,20p work/alice/big.py"))[0], 0)
 
         self.assertIn("removed", self.arpp("lead", "hooks", "uninstall"))
         self.assertNotIn("hooks", json.loads(settings.read_text()))

@@ -104,7 +104,8 @@ fixtures and budget.
 6. **Evaluate:** `python3 arpp.py eval <exp>`. It snapshots your workspace (immutable),
    scores it against the accepted version on every dev fixture and seed, and records a
    verdict: `promising`, `mixed` (gains but hurts some fixture), `no-effect`, `worse`
-   or `invalid` (errors). You get a few revisions per pre-registration. After that,
+   or `invalid` (errors). It prints only the fixtures that changed most; `arpp show <exp>`
+   has the full table. You get a few revisions per pre-registration. After that,
    either the hypothesis was wrong or you need a new one.
 7. **Combine what works.** If someone else (or one of your sub-agents) has a promising
    result in a different area, try stacking it with yours. `arpp suggest` lists good pairs.
@@ -212,6 +213,13 @@ find. `prereg` warns when it sees run-together words.
 - **Communicate briefly and through arpp.** `arpp post "<finding>"` for things the
   others need to know (a new tool, a dead end, a surprising measurement). Keep messages
   short and factual. Do not keep long prose logs; the ledger is the record.
+- **Keep your context small.** Everything you read stays in your context and is paid for
+  again on every later turn, which makes long sessions expensive. Read the part of a
+  file you need (`grep -n` first, then that range), not the whole file. Send long output
+  (test logs, tracebacks, match logs) to a file in your workspace and `grep` or `tail` it.
+  Prefer arpp's summaries (`brief`, `show`, `search`) to scrolling through raw results. If
+  you were started with `arpp launch --loop`, finish one experiment per session and then
+  end it: the next session starts with your status, unread messages and open experiments.
 
 ## Never
 
