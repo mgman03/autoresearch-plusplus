@@ -38,7 +38,7 @@ DEFAULTS = {
     "fixtures": {"dev": [], "holdout": [], "seeds": [0]},
     "budget": {"evals_per_hour": 60, "reserve": 10, "evals_per_experiment": 3},
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
-                 "claim_ttl_minutes": 120,
+                 "claim_ttl_minutes": 120, "max_open_ideas": 5, "idea_ttl_hours": 72,
                  "default_role": "researcher", "max_subagents": 3,
                  "auto_combine": False, "auto_combine_max": 2, "combine_smoke": True},
     "review": {"required": False, "min_approvals": 1},

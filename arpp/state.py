@@ -20,13 +20,17 @@ COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combini
 
 def replay(evs=None):
     s = {"versions": {}, "accepted": None, "lease": None, "agents": {}, "claims": {},
-         "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": []}
+         "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": [], "ideas": {}}
     for ev in events() if evs is None else evs:
         APPLY.get(ev["kind"], lambda s, ev: None)(s, ev)
         e = s["experiments"].get(ev.get("exp"))
         if e:
             e["active"] = ev["ts"]                            # last time anything happened to it
     s["claims"] = derived_claims(s)
+    for i in s["ideas"].values():                             # a taken idea is tried once its experiment closes
+        e = s["experiments"].get(i.get("exp"))
+        if e:
+            i["status"] = "tried" if e["status"] in CLOSED else "taken"
     return s
 
 
@@ -43,6 +47,12 @@ def derived_claims(s):
         out[e["area"]] = {"agent": e["agent"], "exp": e["id"], "since": e["ts"],
                           "active": e.get("active", e["ts"]), "note": e.get("hypothesis", "")}
     return out
+
+
+def open_ideas(s, cfg):
+    """Ideas nobody has taken up or dropped, newer than [workflow] idea_ttl_hours."""
+    cutoff = iso(now() - dt.timedelta(hours=cfg["workflow"]["idea_ttl_hours"]))
+    return {n: i for n, i in s["ideas"].items() if i["status"] == "open" and i["ts"] >= cutoff}
 
 
 def live_claims(s, cfg):
@@ -78,6 +88,9 @@ def _prereg(s, ev):
     e = {**ev["plan"], "id": ev["exp"], "agent": ev["agent"], "ts": ev["ts"], "status": "registered",
          "evals": [], "reviews": [], "handoffs": [], "children": []}
     s["experiments"][ev["exp"]] = e
+    idea = s["ideas"].get(str(e.get("idea")))
+    if idea:
+        idea.update(status="taken", exp=ev["exp"])
     for p in e.get("parents") or []:
         s["experiments"][p]["children"].append(ev["exp"])
 
@@ -155,6 +168,10 @@ APPLY = {
     "tag": _tag,
     "amend": _amend,
     "msg": lambda s, ev: s["messages"].append(ev),
+    "idea": lambda s, ev: s["ideas"].update({str(ev["n"]): {
+        "n": ev["n"], "agent": ev["agent"], "area": ev["area"], "text": ev["text"], "why": ev.get("why", ""),
+        "ts": ev["ts"], "status": "open", "exp": None}}),
+    "idea_drop": lambda s, ev: s["ideas"][str(ev["n"])].update(status="dropped"),
     "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["upto"]}),
     "accept": _accept,
     "reject": _reject,
@@ -189,7 +206,11 @@ def last_eval(e):
 
 
 def known_areas(s):
-    return Counter(e["area"] for e in s["experiments"].values())
+    areas = Counter(e["area"] for e in s["experiments"].values())
+    for i in s["ideas"].values():                             # an area may so far hold only ideas
+        if i["status"] != "dropped":
+            areas.setdefault(i["area"], 0)
+    return areas
 
 
 def known_tags(s):

@@ -10,7 +10,8 @@ from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..search import closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, similar_areas
 from ..text import learn, run_together, tidy
-from ..state import CLOSED, family, known_areas, lease_holder, outcome, replay
+from ..reports import clip
+from ..state import CLOSED, family, known_areas, lease_holder, open_ideas, outcome, replay
 from ..util import Fail
 from ..workspace import rel_path, version_dir, workspace
 
@@ -65,6 +66,8 @@ def cmd_prereg(args, cfg):
     plan = {"area": norm_area(args.area), **text, "tags": parse_tags(args.tags), **({"raw": raw} if raw else {})}
     if not plan["tags"]:
         raise Fail("name the techniques with --tags, e.g. --tags simulated-annealing,2-opt (see `arpp show`)")
+    if args.idea is not None:
+        plan["idea"] = args.idea
     rewrite = args.exp in replay()["experiments"]
     s = register_experiment(cfg, agent, args.exp, plan, start_fresh=workspace(agent), start_from=args.start_from)
     if rewrite:
@@ -97,6 +100,57 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
         print("  ⚠ Make sure your mechanism is materially different, or combine with it (`arpp combine`).")
     for w in new_tag_warnings(s, plan["tags"]):
         print(w + f" (pre-register {exp_id} again to change it)")
+    if plan.get("idea"):
+        return
+    ideas = open_ideas(s, cfg)
+    near = [h for h in closest_experiments(cfg, s, text, kinds=("idea",)) if h["doc"]["idea"]["n"] in
+            {i["n"] for i in ideas.values()}][:2]
+    for h in near:
+        i = h["doc"]["idea"]
+        print(f"open idea #{i['n']} by {i['agent']} looks related ({match_label(h)}): {clip(i['text'], 120)}\n"
+              f"    if your plan is this idea, pre-register again with --idea {i['n']} (the author is told)")
+
+
+def cmd_idea(args, cfg):
+    """Write an idea down for later, by you or anyone else, or drop one of yours."""
+    agent = require_agent(args)
+    require_init()
+    if args.drop:
+        with locked():
+            s = replay()
+            i = s["ideas"].get(str(args.drop))
+            if not i or i["status"] != "open":
+                raise Fail(f"no open idea #{args.drop}")
+            if i["agent"] not in family(s, agent) and lease_holder(s, cfg) != agent:
+                raise Fail(f"idea #{args.drop} is {i['agent']}'s")
+            append("idea_drop", agent, n=args.drop)
+        print(f"dropped idea #{args.drop}")
+        return
+    if not args.text or not args.area:
+        raise Fail('usage: arpp idea "<one line>" --area <area> [--why "<evidence>"]   (or --drop <n>)')
+    text, raw = tidy_fields(cfg, {"text": args.text, "why": args.why or ""})
+    area = norm_area(args.area)
+    with locked():
+        s = replay()
+        me = s["agents"].get(agent)
+        if not me or me["retired"]:
+            raise Fail(f"{agent} is not an active agent")
+        mine = sorted(n for n, i in open_ideas(s, cfg).items() if i["agent"] == agent)
+        cap = cfg["workflow"]["max_open_ideas"]
+        if len(mine) >= cap:
+            raise Fail(f"you already have {cap} open ideas (#{', #'.join(mine)}). Keep the best: drop one with "
+                       "`arpp idea --drop <n>`, or take one up with `arpp prereg <id> ... --idea <n>`")
+        n = len(s["ideas"]) + 1
+        append("idea", agent, n=n, area=area, **text, **({"raw": raw} if raw else {}))
+    print(f"idea #{n} recorded in '{area}'; anyone can take it up with `arpp prereg <id> ... --idea {n}`")
+    if area not in known_areas(s) and similar_areas(s, area):
+        print(f"⚠ new area '{area}' looks like existing {', '.join(similar_areas(s, area))}")
+    for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
+        d = h["doc"]
+        if h["very_similar"] and d["exp"]:
+            print(f"⚠ looks like {d['id']} ({outcome(d['exp'])}); check `arpp show {d['id']}`")
+        elif h["very_similar"]:
+            print(f"⚠ looks like {d['id']} (open idea by {d['agent']})")
 
 
 def cmd_eval(args, cfg):
@@ -224,6 +278,7 @@ def register(add):
     p.add_argument("--criteria", required=True, help="what result counts as success / failure")
     p.add_argument("--risks", default="")
     p.add_argument("--tags", required=True, help="the techniques, comma-separated, e.g. 'simulated-annealing,2-opt'")
+    p.add_argument("--idea", type=int, metavar="N", help="this plan takes up open idea #N (its author is told)")
     p.add_argument("--from", dest="start_from", metavar="EXP",
                    help="build on an evaluated experiment: start from the accepted version plus its change")
     p = add("eval", cmd_eval, "snapshot your workspace and score it against the accepted version")
@@ -248,6 +303,11 @@ def register(add):
     p.add_argument("exp")
     p.add_argument("reason", help="what happened")
     p.add_argument("--lesson", required=True, help="one line others should know before trying something similar")
+    p = add("idea", cmd_idea, "write an idea down for anyone to take up later (or --drop <n> one of yours)")
+    p.add_argument("text", nargs="?")
+    p.add_argument("--area")
+    p.add_argument("--why", help="the evidence or reasoning behind it")
+    p.add_argument("--drop", type=int, metavar="N", help="drop your open idea #N")
     p = add("post", cmd_post, "message everyone (or --to one agent)")
     p.add_argument("text")
     p.add_argument("--to")

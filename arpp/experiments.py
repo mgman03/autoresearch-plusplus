@@ -42,6 +42,10 @@ def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=(), start_
             raise Fail(f"area '{plan['area']}' is claimed by {c['agent']} (working on {c['exp']}); pick "
                        f"another area or coordinate first (arpp post --to {c['agent']})")
         plan = {**plan, "base": s["accepted"]}
+        idea = s["ideas"].get(str(plan.get("idea"))) if plan.get("idea") else None
+        if plan.get("idea") and (not idea or (idea["status"] != "open" and idea.get("exp") != exp_id)):
+            raise Fail(f"idea #{plan['idea']} is not open" + (f" ({idea['status']}"
+                       + (f" by {idea['exp']})" if idea.get("exp") else ")") if idea else ""))
         source = combine.check_parents(s, [start_from])[0][0] if start_from else None
         if source:
             plan["builds_on"] = source["id"]
@@ -50,6 +54,8 @@ def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=(), start_
         for kind, data in extra_events:
             append(kind, agent, **data)
         append("prereg", agent, exp=exp_id, plan=plan)
+        if idea and idea["status"] == "open" and idea["agent"] != agent:
+            append("msg", agent, to=idea["agent"], text=f"took up your idea #{idea['n']} with {exp_id}")
     return s
 
 

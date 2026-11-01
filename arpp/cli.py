@@ -39,7 +39,7 @@ def build_parser(visible=None):
 
 INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"init", "join", "launch", "hooks"}   # set the project up; refused to launched agents
-EVERYONE = {"status", "show", "search", "post", "help"}
+EVERYONE = {"status", "show", "search", "post", "idea", "help"}
 NEEDS = {"prereg": {"prereg"}, "combine": {"prereg"}, "eval": {"eval"}, "handoff": {"handoff"},
          "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}

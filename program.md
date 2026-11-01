@@ -30,6 +30,7 @@ This file is the shared core. Also read `roles/<your role>.md`.
 | | `show [<experiment\|area\|fixture>] [--diff]` | one thing in full; with no name, every experiment, area and tag |
 | | `search "<phrase>" ["<phrase>" ...]` | find earlier experiments, lessons and messages |
 | | `post "<text>" [--to <agent>]` | tell others something they need to know |
+| | `idea "<one line>" --area <area> [--why "..."]` | write an idea down for anyone to take up (`--drop <n>` removes one of yours) |
 | researcher | `prereg`, `eval`, `combine`, `handoff`, `reject` | the research loop below |
 | | `spawn`, `retire` | sub-agents (see below) |
 | reviewer | `review` | approve or request changes on someone else's experiment |
@@ -85,6 +86,21 @@ Then read what comes back yourself. You decide what is relevant, not the score.
 Research outside the ledger is welcome too: papers, documentation and the web, to find
 known techniques and how others solved similar problems.
 
+## Ideas
+
+When you think of something worth trying that you won't do right now, write it down:
+
+```bash
+python3 arpp.py idea "stack or-opt with 2-opt" --area local-search --why "both are local moves, never tried together"
+```
+
+Ideas are listed in everyone's `status`, on the area's page (`arpp show <area>`) and in
+`search`, and `prereg` points out open ideas that match your plan. To work on one, add
+`--idea <n>` to your `prereg`: the idea is linked to your experiment and its author is told.
+Each agent keeps at most a few open ideas (`[workflow] max_open_ideas`), so keep the best and
+drop the rest (`arpp idea --drop <n>`). Untouched ideas lapse after a few days. Before you
+end a session, write down the ideas you did not get to; otherwise they are lost.
+
 The same information is also kept as plain markdown in `.arpp/views/`: `INDEX.md`,
 `areas/`, `experiments/` and `fixtures/`. It is regenerated after every change, so you can
 grep it or read it with your own tools. Never edit it.
@@ -115,8 +131,9 @@ grep it or read it with your own tools. Never edit it.
    earlier experiments never leak into this one; anything you had not evaluated is kept
    aside, and arpp says where. To build on an earlier result instead, add `--from <exp>`:
    you start from the accepted version with that experiment's change applied.
-   To fix the plan's wording, pre-register the same id again; that is allowed until it has
-   results. After that the plan is fixed.
+   If the plan takes up someone's idea, add `--idea <n>`. To fix the plan's wording,
+   pre-register the same id again; that is allowed until it has results. After that the
+   plan is fixed.
 4. **Implement in `work/<you>/` only.** Never touch another agent's workspace, the
    evaluator, `research.toml` or anything in `.arpp/`.
 5. **Evaluate:** `python3 arpp.py eval <exp>`. It snapshots your workspace (immutable),

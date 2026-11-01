@@ -50,6 +50,10 @@ lease_ttl_minutes = 120
 # An area is claimed while its author works on an experiment there (from prereg until handoff,
 # accept or reject). A claim lapses after this long without activity on that experiment.
 claim_ttl_minutes = 120
+# Ideas: each agent may keep this many open ideas (`arpp idea`) at a time, so it keeps the
+# best ones. Untouched ideas lapse after idea_ttl_hours.
+max_open_ideas = 5
+idea_ttl_hours = 72
 # Role for agents that join without --role and are not in the roster.
 default_role = "researcher"
 # Live sub-agents per agent (see `arpp spawn`).

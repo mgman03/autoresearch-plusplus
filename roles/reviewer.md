@@ -25,4 +25,5 @@ or run evaluations, and you cannot review your own family's work.
    A `changes` review blocks acceptance until you approve a later revision.
 
 Approve good work quickly; you are a gate, not a bottleneck. Use `arpp post` for patterns
-you see across experiments, such as a fixture everyone overfits to.
+you see across experiments, such as a fixture everyone overfits to, and `arpp idea` for
+follow-ups worth trying that are outside the change you are reviewing.

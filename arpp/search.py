@@ -61,7 +61,7 @@ def exp_fields(e):
     return f
 
 
-def corpus(s, kinds=("exp", "msg")):
+def corpus(s, kinds=("exp", "msg", "idea")):
     docs = []
     if "exp" in kinds:
         for e in s["experiments"].values():
@@ -72,6 +72,12 @@ def corpus(s, kinds=("exp", "msg")):
             if m["kind"] == "msg":
                 docs.append({"kind": "msg", "id": f"msg {m['ts']}", "agent": m["agent"], "ts": m["ts"],
                              "exp": None, "fields": {"text": m["text"]}})
+    if "idea" in kinds:
+        for i in s["ideas"].values():
+            if i["status"] != "dropped":
+                docs.append({"kind": "idea", "id": f"idea #{i['n']}", "agent": i["agent"], "ts": i["ts"],
+                             "exp": None, "idea": i,
+                             "fields": {"text": i["text"], "why": i["why"], "area": i["area"]}})
     return docs
 
 
@@ -80,6 +86,8 @@ def semantic_text(d):
     f = d["fields"]
     if d["kind"] == "msg":
         return searchable(f["text"])
+    if d["kind"] == "idea":
+        return searchable(". ".join(x for x in (f["area"], f["text"], f["why"]) if x))
     return searchable(". ".join(x for x in (f["area"], f["hypothesis"], f["evidence"], f["change"],
                                             f["lesson"], f["tags"]) if x))
 
@@ -244,12 +252,12 @@ def match_label(hit):
     return f"words {hit['words']:.2f}{m}"
 
 
-def closest_experiments(cfg, s, text, exclude=()):
+def closest_experiments(cfg, s, text, exclude=(), kinds=("exp",)):
     """The earlier experiments closest to `text`, best first. Each hit gets `very_similar` when
     a score clears the duplicate thresholds. On a real research history fixed thresholds were
     unreliable (related and unrelated pairs overlap), while the top few by rank contained a
     related experiment for about half of all plans, so callers should show the top few."""
-    idx = Index(corpus(s, ("exp",)))
+    idx = Index(corpus(s, kinds))
     hits = ranked(cfg, idx, [text], lambda d: d["id"] not in exclude)
     sc = cfg["search"]
     for h in hits:

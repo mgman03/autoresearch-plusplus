@@ -11,7 +11,8 @@ from .workspace import rel_path, workspace
 
 
 ONE_EXPERIMENT = ("Each session takes one experiment to a handoff, acceptance or rejection: continue your open "
-                  "experiment if it still needs work, otherwise start the next one. Then end the session: a "
+                  "experiment if it still needs work, otherwise start the next one (or an open idea). Write "
+                  "down ideas you did not get to with `arpp idea`, then end the session: a "
                   "fresh one starts automatically with your status, so nothing is lost and your context stays "
                   "small.")
 

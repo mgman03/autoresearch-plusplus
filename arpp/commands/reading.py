@@ -122,7 +122,7 @@ def search_filter(cfg, args):
 def cmd_search(args, cfg):
     require_init()
     s = replay()
-    idx = Index(corpus(s, ("exp",) if args.experiments else ("exp", "msg")))
+    idx = Index(corpus(s, ("exp",) if args.experiments else ("exp", "msg", "idea")))
     keep = search_filter(cfg, args)
     limit = args.limit or (30 if args.wide else 10)
     text = " ".join(args.query)
@@ -169,7 +169,7 @@ def register(add):
     p.add_argument("name", nargs="?")
     p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")
     p.add_argument("--json", action="store_true")
-    p = add("search", cmd_search, "ranked search over experiments, lessons, reviews and messages")
+    p = add("search", cmd_search, "ranked search over experiments, lessons, reviews, messages and ideas")
     p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")
     p.add_argument("--wide", action="store_true", help="more, looser results (default limit 30)")
     p.add_argument("--area")

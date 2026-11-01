@@ -10,7 +10,7 @@ from .paths import STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
 from .state import (CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, live_claims,
-                    outcome, role_seats)
+                    open_ideas, outcome, role_seats)
 from .util import fmt, iso, now, parse_iso, slug
 from .workspace import version_dir
 
@@ -81,6 +81,15 @@ def brief_md(cfg, s, area):
         if items or title != "Superseded by combinations":
             L += ["", f"## {title}", ""]
             L += [f"- **{e['id']}** ({e['agent']}): {outcome(e)} — {e['hypothesis']}" for e in items] or ["- none"]
+    ideas = [i for i in s["ideas"].values() if i["area"] == area]
+    open_ = [i for i in open_ideas(s, cfg).values() if i["area"] == area]
+    L += ["", "## Open ideas (`prereg <id> ... --idea <n>` takes one up)", ""]
+    L += [x + (f"\n  why: {i['why']}" if i["why"] else "") for x, i in zip(idea_lines(open_), open_)] or ["- none"]
+    tried = [i for i in ideas if i.get("exp") in s["experiments"]]
+    if tried:
+        L += ["", "## Ideas taken up", ""]
+        L += [f"- #{i['n']} ({i['agent']}): {clip(i['text'], 100)} → {i['exp']}: "
+              f"{outcome(s['experiments'][i['exp']])}" for i in tried]
     ids = {e["id"] for e in exps}
     words = token_set(area)
     msgs = [m for m in s["messages"] if m["kind"] in ("msg", "handoff", "review") and
@@ -111,6 +120,19 @@ def clip(text, n):
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
+IDEAS_SHOWN = 10       # open ideas listed in status (the newest)
+
+
+def ago(ts):
+    mins = max(0, (now() - parse_iso(ts)).total_seconds() / 60)
+    return f"{mins:.0f}m ago" if mins < 90 else f"{mins / 60:.0f}h ago" if mins < 2880 else f"{mins / 1440:.0f}d ago"
+
+
+def idea_lines(ideas):
+    return [f"- #{i['n']} {i['area']} ({i['agent']}, {ago(i['ts'])}): {clip(i['text'], 110)}"
+            + (f" — {clip(i['why'], 70)}" if i["why"] else "") for i in ideas]
+
+
 def area_overview(cfg, s):
     """One line per area: what was tried, what got in (and by how much), what failed and why,
     and who works there now. Built from the ledger, so the numbers are exact and it is never
@@ -119,11 +141,16 @@ def area_overview(cfg, s):
     for e in s["experiments"].values():
         by_area.setdefault(e["area"], []).append(e)
     claims = live_claims(s, cfg)
-    order = sorted(by_area, key=lambda a: max(e.get("active", e["ts"]) for e in by_area[a]), reverse=True)
+    ideas = Counter(i["area"] for i in open_ideas(s, cfg).values())
+    for a in ideas:
+        by_area.setdefault(a, [])
+    latest_idea = {i["area"]: i["ts"] for i in sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"])}
+    order = sorted(by_area, key=lambda a: max([e.get("active", e["ts"]) for e in by_area[a]]
+                                              + [latest_idea.get(a, "")]), reverse=True)
     L = []
     for area in order[:OVERVIEW_AREAS]:
         exps = sorted(by_area[area], key=lambda e: e.get("active", e["ts"]))
-        parts = [f"{len(exps)} tried"]
+        parts = [f"{len(exps)} tried"] if exps else []
         won = [e for e in exps if e["status"] == "accepted"]
         if won:
             parts.append("accepted " + ", ".join(
@@ -141,6 +168,8 @@ def area_overview(cfg, s):
         c = claims.get(area)
         if c:
             parts.append(f"{c['agent']} working on {c['exp']}")
+        if ideas[area]:
+            parts.append(f"{ideas[area]} open idea{'s' * (ideas[area] > 1)}")
         L.append(f"- **{area}**: " + " · ".join(parts))
     if len(order) > OVERVIEW_AREAS:
         L.append(f"- … {len(order) - OVERVIEW_AREAS} older areas: `arpp show`")
@@ -276,6 +305,11 @@ def build_status(cfg, s, me=None):
                  f"{', '.join(r['can']) or 'read and post only'}")
     L += ["", "## What has been tried, by area (`arpp show <area>` for the full page)", ""]
     L += area_overview(cfg, s) or ["- nothing yet"]
+    fresh = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)
+    L += ["", f"## Open ideas ({len(fresh)}; take one with `prereg <id> ... --idea <n>`, add with `arpp idea`)", ""]
+    L += idea_lines(fresh[:IDEAS_SHOWN]) or ["- none yet"]
+    if len(fresh) > IDEAS_SHOWN:
+        L.append(f"- … {len(fresh) - IDEAS_SHOWN} more: `arpp show <area>`")
     L += ["", "## Agents", ""]
     claims = live_claims(s, cfg)
     for a, info in sorted(s["agents"].items()):

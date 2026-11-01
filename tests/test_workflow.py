@@ -235,6 +235,41 @@ class Workflow(unittest.TestCase):
         human = subprocess.run([sys.executable, "arpp.py", "help"], cwd=self.dir, env=env, capture_output=True, text=True)
         self.assertRegex(human.stdout, r"\n    launch ")                                    # humans see everything
 
+    def test_ideas_are_shared_and_taken_up(self):
+        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("max_open_ideas = 5", "max_open_ideas = 2"))
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("bob", "join")
+        self.assertIn("idea #1 recorded", self.arpp("alice", "idea", "stack or-opt with 2-opt", "--area", "local-search",
+                                                    "--why", "both are local moves, never tried together"))
+        self.arpp("alice", "idea", "use a kd-tree for neighbour search", "--area", "speed")
+        self.assertIn("already have 2 open ideas", self.arpp("alice", "idea", "x", "--area", "y", ok=False))
+
+        # others see them: status, the area overview, the area page (even with no experiments yet), search
+        status = self.arpp("bob", "status")
+        self.assertIn("#1 local-search (alice", status)
+        self.assertRegex(status, r"\*\*speed\*\*: 1 open idea")
+        self.assertIn("never tried together", self.arpp("bob", "show", "local-search"))
+        self.assertIn("idea #2", self.arpp("bob", "search", "kd tree neighbour lookup"))
+
+        # prereg points at a matching idea; taking it up tells the author
+        out = self.arpp("bob", "prereg", "bob-oropt", "--area", "local-search", "--tags", "or-opt", "--criteria", "c",
+                        "--hypothesis", "or-opt moves after 2-opt shorten tours further")
+        self.assertIn("open idea #1 by alice looks related", out)
+        self.arpp("bob", "prereg", "bob-oropt", "--area", "local-search", "--tags", "or-opt", "--criteria", "c",
+                  "--hypothesis", "or-opt moves after 2-opt shorten tours further", "--idea", "1")
+        self.assertIn("took up your idea #1 with bob-oropt", self.arpp("alice", "status"))
+        self.assertIn("not open", self.arpp("lead", "prereg", "lead-x", "--area", "z", "--tags", "t", "--hypothesis",
+                                            "h", "--criteria", "c", "--idea", "1", ok=False))
+        self.arpp("bob", "reject", "bob-oropt", "no gain", "--lesson", "or-opt adds nothing after 2-opt here")
+        self.assertIn("→ bob-oropt: rejected", self.arpp("bob", "show", "local-search"))
+
+        # only the author (or the lead) drops an idea
+        self.assertIn("is alice's", self.arpp("bob", "idea", "--drop", "2", ok=False))
+        self.arpp("alice", "idea", "--drop", "2")
+        self.assertNotIn("#2 speed", self.arpp("bob", "status"))
+        self.arpp("alice", "idea", "a third idea now fits", "--area", "speed")                   # the slot is free
+
     def test_claims_follow_experiments(self):
         self.arpp("lead", "init")
         self.arpp("alice", "join")

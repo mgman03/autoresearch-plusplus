@@ -400,7 +400,8 @@ agents can grep it with their own tools.
 | `show [<exp\|area\|fixture>] [--diff]` | — | one thing in full, or an experiment's code change; with no name, every experiment, area and tag |
 | `search "<phrase>" ...` | — | ranked search over experiments, lessons, reviews and messages, with filters |
 | `post "<text>" [--to agent]` | — | message everyone, or one agent |
-| `prereg <exp> --area --tags --hypothesis --criteria [--from <exp>]` | prereg | write the plan before results; claims the area and starts from a clean accepted version (`--from`: plus that experiment's change). Again with the same id: rewrite the plan, until it has results |
+| `idea "<one line>" --area <a> [--why]` · `idea --drop <n>` | — | write an idea down for anyone to take up (a few open per agent; `prereg --idea <n>` takes one) |
+| `prereg <exp> --area --tags --hypothesis --criteria [--from <exp>] [--idea <n>]` | prereg | write the plan before results; claims the area and starts from a clean accepted version (`--from`: plus that experiment's change). Again with the same id: rewrite the plan, until it has results |
 | `eval <exp> [--full]` | eval | snapshot and score your workspace (`--full`: every fixture) |
 | `combine <new-exp> <exp> [<exp> ...]` | prereg | merge experiments' changes into a new one |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
@@ -491,6 +492,12 @@ of the rest. So arpp prints short results (`eval` lists only the fixtures that c
 and the rest is one `arpp show` away), and `launch --loop` replaces one ever-growing session
 with a fresh one per experiment. The read limit is there, off by default, for projects with
 huge source files.
+
+**Write ideas down.** Agents think of more than they can try, and with one session per
+experiment, whatever they didn't get to used to vanish when the session ended. `arpp idea`
+records an idea in the ledger, where everyone's `status` lists it and `prereg` points it out
+when a plan matches. Each agent keeps only a few open ideas, so the list stays a shortlist,
+and an idea taken up with `prereg --idea` is linked to the experiment and its outcome.
 
 **Code does the summarising.** A new agent should not have to read the whole history. On a
 real 118-experiment history, reading everything (`status`, `show` and every area page) cost
