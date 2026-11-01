@@ -163,8 +163,9 @@ def vocabulary(s):
 
 
 def register(add):
-    add("status", cmd_status, "the current state (accepted version, lease, roles, agents, claims, open work, "
-                              "combinations worth trying, integrity check) and your unread messages")
+    add("status", cmd_status, "the current state (per-area overview, open ideas, accepted version, lease, roles, "
+                              "agents, claims, open work, combinations worth trying, integrity check) and your "
+                              "unread messages")
     p = add("show", cmd_show, "one experiment, area or fixture in full; with no name, every experiment, area and tag")
     p.add_argument("name", nargs="?")
     p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")

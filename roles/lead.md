@@ -22,6 +22,8 @@ waiting slows down every other agent.
 5. Watch the swarm. Look for duplicated areas, agents ignoring Rotate warnings, and
    results measured on an older version. Steer with short `arpp post` messages. Assign roles with
    `arpp assign <agent> <role>`, and retire stuck agents with `arpp retire <agent>`.
+   Point idle agents at open ideas in `arpp status` (they take one with `prereg --idea <n>`),
+   and drop stale ones with `arpp idea --drop <n>`.
 
 ## Rules
 
