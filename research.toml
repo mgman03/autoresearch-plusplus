@@ -47,6 +47,9 @@ rotate_after_failures = 3
 rotate_after_minutes = 60
 # The lease (sole right to accept/rollback) expires if not renewed or used.
 lease_ttl_minutes = 120
+# An area is claimed while its author works on an experiment there (from prereg until handoff,
+# accept or reject). A claim lapses after this long without activity on that experiment.
+claim_ttl_minutes = 120
 # Role for agents that join without --role and are not in the roster.
 default_role = "researcher"
 # Live sub-agents per agent (see `arpp spawn`).
@@ -78,7 +81,7 @@ max_read_lines = 0      # with `arpp hooks install`: block whole-file reads of l
 
 # ---------------------------------------------------------------- roles
 # Every command checks the caller's role. Capabilities:
-#   claim prereg eval handoff review spawn accept
+#   prereg eval handoff review spawn accept
 # Reading, messaging and managing your own workspace are open to everyone.
 #   count      max agents in the role (0 = unlimited; sub-agents don't take seats)
 #   self_join  may an agent pick this role itself with `arpp join --role`?
@@ -88,13 +91,13 @@ max_read_lines = 0      # with `arpp hooks install`: block whole-file reads of l
 
 [roles.lead]
 count = 1
-can = ["claim", "prereg", "eval", "handoff", "review", "spawn", "accept"]
+can = ["prereg", "eval", "handoff", "review", "spawn", "accept"]
 self_join = false
 prompt = "roles/lead.md"
 
 [roles.researcher]
 count = 0
-can = ["claim", "prereg", "eval", "handoff", "spawn"]
+can = ["prereg", "eval", "handoff", "spawn"]
 self_join = true
 prompt = "roles/researcher.md"
 
@@ -106,7 +109,7 @@ prompt = "roles/reviewer.md"
 
 [roles.analyst]
 count = 0
-can = ["claim"]
+can = []
 self_join = true
 prompt = "roles/analyst.md"
 

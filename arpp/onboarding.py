@@ -23,13 +23,9 @@ def onboarding(cfg, s, name, loop=False):
     role = a["role"] if a else (roster_role(cfg, name) or cfg["workflow"]["default_role"])
     r = cfg["roles"][role]
     arpp = f"python3 arpp.py --as {name}"
-    join = "" if a else f"First run `{arpp} join`. "
-    if loop:  # the prompt is reused for every session, so the first one joins and later ones must not reset
-        join = (f"If `{arpp} status` does not list you yet, run `{arpp} join` first. Don't use join --reset just "
-                "to start a session: your workspace carries over from the last one. ")
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
     return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
-            f"Run every coordination command as `{arpp} ...`. {join}Then read program.md{prompt} and "
+            f"Run every coordination command as `{arpp} ...`. Read program.md{prompt} and "
             f"research.toml and follow them, including the naming rules in program.md. Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}. "
             + (ONE_EXPERIMENT if loop else "Keep going until the human stops you."))
@@ -38,7 +34,7 @@ def onboarding(cfg, s, name, loop=False):
 def subagent_prompt(cfg, s, name, a):
     arpp = f"python3 arpp.py --as {name}"
     caps = ", ".join(sorted(caps_of(s, cfg, name))) or "none"
-    task = a.get("task") or f"ask {a['parent']} via arpp inbox"
+    task = a.get("task") or f"ask {a['parent']} (`arpp post --to {a['parent']}`)"
     return (f"You are sub-agent {name}, working for {a['parent']} in a multi-agent research org coordinated "
             f"by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
             f"command as `{arpp} ...` (your environment may still carry your parent's ARPP_AGENT). Your "
@@ -49,7 +45,7 @@ def subagent_prompt(cfg, s, name, a):
             f"Stop when your task is done.")
 
 
-def launch_command(cfg, s, name, runtime, loop=False):
+def launch_command(cfg, s, name, runtime, loop=False, token=None):
     """The shell command that starts `name`. With `loop`, each session does one experiment and
     a new one starts when it ends: a long session re-reads its whole history on every turn."""
     tpl = cfg["runtimes"].get(runtime)
@@ -60,7 +56,8 @@ def launch_command(cfg, s, name, runtime, loop=False):
     if loop:
         inner = (f"while :; do {inner}; echo 'arpp: session ended (Ctrl-C stops the loop)'; "
                  f"python3 arpp.py --as {shlex.quote(name)} wait; sleep 2; done")
-    return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)} && {inner}"
+    secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
+    return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)}{secret} && {inner}"
 
 
 def tmux_open(session, window, command):

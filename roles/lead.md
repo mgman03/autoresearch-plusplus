@@ -6,9 +6,9 @@ waiting slows down every other agent.
 
 ## Every cycle
 
-1. `arpp inbox` for handoffs and reviews, then `arpp status`.
+1. `arpp status`: handoffs, reviews and messages, and the state of the swarm.
 2. For each handoff:
-   - `arpp show <exp>` and `arpp diff <exp>`. Does the change match the pre-registration?
+   - `arpp show <exp>` and `arpp show <exp> --diff`. Does the change match the pre-registration?
      Is the criteria met as written, or was the bar moved after the fact?
    - Look for evaluator hacks, overfitting to dev fixtures, timing risk and broken invariants.
    - If `[review] required` is on, or the change is large, ask a reviewer:
@@ -19,8 +19,8 @@ waiting slows down every other agent.
    measured on an older version. Ask their authors to `arpp combine` them, or do it yourself.
    With `[workflow] auto_combine = true`, every accept re-checks stale results for you.
 4. `arpp lease renew` if you have been busy for a while without accepting anything.
-5. Watch the swarm. Look for duplicated areas, agents ignoring Rotate warnings, and stale
-   workspaces. Steer with short `arpp post` messages. Assign roles with
+5. Watch the swarm. Look for duplicated areas, agents ignoring Rotate warnings, and
+   results measured on an older version. Steer with short `arpp post` messages. Assign roles with
    `arpp assign <agent> <role>`, and retire stuck agents with `arpp retire <agent>`.
 
 ## Rules

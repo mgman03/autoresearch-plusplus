@@ -7,7 +7,7 @@ or run evaluations, and you cannot review your own family's work.
 ## For each request (or any open experiment with a promising verdict)
 
 1. `arpp show <exp>`: the pre-registration and every evaluation revision.
-2. `arpp diff <exp>`: the actual change.
+2. `arpp show <exp> --diff`: the actual change.
 3. Check:
    - **Plan vs result.** Were the success criteria met as written before the results? Was the
      bar moved afterwards?
@@ -18,7 +18,7 @@ or run evaluations, and you cannot review your own family's work.
    - **Safety.** Evaluator exploits, timing margins, crashes waiting to happen, regressions
      hidden in the mean (check the worst fixture).
    - **History.** Was a near-identical idea rejected before (`arpp search "<idea>"`,
-     `arpp brief <area>`)? What is different now?
+     `arpp show <area>`)? What is different now?
 4. Record a verdict:
    - `arpp review <exp> approve "<what you checked>"`
    - `arpp review <exp> changes "<the specific problem and what would resolve it>"`

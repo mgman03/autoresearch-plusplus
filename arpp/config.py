@@ -7,19 +7,18 @@ from .util import Fail
 # Capabilities a role can grant. Reading, messaging and managing your own workspace
 # are open to every agent.
 CAPS = {
-    "claim": "claim and release research areas",
-    "prereg": "pre-register and combine experiments (and reject your own)",
+    "prereg": "pre-register (which claims the area) and combine experiments, and reject your own",
     "eval": "evaluate your workspace against the accepted version",
     "handoff": "hand promising experiments to the lead (or your parent)",
     "review": "approve or request changes on experiments you did not write",
     "spawn": "create and retire your own sub-agents",
     "accept": "hold the lease: accept, reject, rollback, assign roles",
 }
-SUB_CAPS = {"claim", "prereg", "eval", "handoff"}  # the most a sub-agent can inherit
+SUB_CAPS = {"prereg", "eval", "handoff"}  # the most a sub-agent can inherit
 
 DEFAULT_ROLES = {
     "lead": {"count": 1, "can": sorted(CAPS), "self_join": False},
-    "researcher": {"count": 0, "can": ["claim", "prereg", "eval", "handoff", "spawn"], "self_join": True},
+    "researcher": {"count": 0, "can": ["prereg", "eval", "handoff", "spawn"], "self_join": True},
     "reviewer": {"count": 0, "can": ["review"], "self_join": True},
     "analyst": {"count": 0, "can": [], "self_join": True},
 }
@@ -39,6 +38,7 @@ DEFAULTS = {
     "fixtures": {"dev": [], "holdout": [], "seeds": [0]},
     "budget": {"evals_per_hour": 60, "reserve": 10, "evals_per_experiment": 3},
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
+                 "claim_ttl_minutes": 120,
                  "default_role": "researcher", "max_subagents": 3,
                  "auto_combine": False, "auto_combine_max": 2, "combine_smoke": True},
     "review": {"required": False, "min_approvals": 1},

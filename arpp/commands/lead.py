@@ -19,7 +19,7 @@ def acceptance_gates(cfg, s, e, override):
                    "(--override \"<reason>\" records an explicit exception)")
     if last["base"] != s["accepted"]:
         raise Fail(f"stale: candidate is based on {last['base']} but {s['accepted']} is accepted. "
-                   f"The author must `arpp rebase` and re-evaluate (or `arpp combine` it onto {s['accepted']}).")
+                   f"Re-check it on top: `arpp combine {e['id']}-on-{s['accepted']} {e['id']}`.")
     parent = s["agents"][e["agent"]]["parent"]
     if parent and not any(h["agent"] == parent for h in e["handoffs"]):
         raise Fail(f"{e['id']} is by a sub-agent; its parent {parent} must review and hand it off first")
@@ -95,7 +95,7 @@ def cmd_rollback(args, cfg):
         target = args.version or next((d["previous"] for d in reversed(s["decisions"])
                                        if d["kind"] == "accept" and d["version"] == s["accepted"]), None)
         if not target or target not in s["versions"]:
-            raise Fail("no rollback target; pass a version id (see `arpp log`)")
+            raise Fail("no rollback target; pass a version id (see `arpp show`)")
         append("rollback", agent, version=target, previous=s["accepted"], reason=args.reason)
     print(f"accepted is now {target}")
 

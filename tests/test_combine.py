@@ -87,9 +87,8 @@ class Combine(unittest.TestCase):
         return p.stdout + p.stderr
 
     def experiment(self, agent, exp, area, file, old="line2\n", new="line2 GOOD\n"):
-        """Start from a clean workspace, pre-register, make the change, evaluate."""
-        self.arpp(agent, "join", "--reset")
-        self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", f"edit {file}", "--criteria", "c")
+        """Pre-register (which starts from a clean copy of the accepted version), change, evaluate."""
+        self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", f"edit {file}", "--criteria", "c", "--tags", "t")
         path = self.dir / "work" / agent.replace("/", "--") / file
         path.write_text(path.read_text().replace(old, new))
         return self.arpp(agent, "eval", exp)
@@ -116,7 +115,7 @@ class Combine(unittest.TestCase):
         out = self.arpp("lead", "accept", "AB")
         self.assertIn("ACCEPTED AB as v1", out)
         self.assertIn("superseded (their changes are now part of v1): A, B", out)
-        self.assertIn("superseded by AB", self.arpp("lead", "log") + self.arpp("lead", "brief", "area-a"))
+        self.assertIn("superseded by AB", self.arpp("lead", "show") + self.arpp("lead", "show", "area-a"))
         show = self.arpp("lead", "show", "AB")
         self.assertIn("**Combines:** A, B", show)
         self.assertIn("Combination vs its parents", show)
@@ -168,9 +167,10 @@ class Combine(unittest.TestCase):
         self.experiment("alice", "A", "area-a", "a.txt")
         # B is great on fb but adds a BAD marker to a.txt, far from A's edit
         self.experiment("bob", "B", "area-b", "b.txt", new="line2 GOOD GOOD GOOD\n")
+        self.assertIn("applied B's change", self.arpp("bob", "prereg", "Bbad", "--area", "area-b", "--from", "B",
+                                                       "--hypothesis", "h", "--criteria", "c", "--tags", "t"))
         path = self.dir / "work/bob/a.txt"
         path.write_text(path.read_text().replace("line10\n", "line10 BAD\n"))
-        self.arpp("bob", "prereg", "Bbad", "--area", "area-b", "--hypothesis", "h", "--criteria", "c")
         self.assertIn("verdict: mixed", self.arpp("bob", "eval", "Bbad"))
         self.arpp("alice", "combine", "ABbad", "A", "Bbad")
         out = self.arpp("alice", "eval", "ABbad")
@@ -204,7 +204,7 @@ class AutoCombine(Combine):
         out = self.arpp("lead", "accept", "A")
         self.assertIn("auto re-check: does B still help on top of v1?", out)
         self.assertIn("verdict: promising", out)
-        self.assertIn("auto re-check B-on-v1", self.arpp("bob", "inbox"))
+        self.assertIn("auto re-check B-on-v1", self.arpp("bob", "status"))
         self.assertTrue((self.dir / "work/.auto/B-on-v1").is_dir())
         self.assertIn("ACCEPTED B-on-v1 as v2", self.arpp("lead", "accept", "B-on-v1"))
         self.assertIn("Superseded by:** B-on-v1", self.arpp("lead", "show", "B"))

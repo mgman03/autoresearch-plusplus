@@ -9,6 +9,6 @@
   \foreach \n in {a,b,c} {\draw[flow] (\n.east) -- (lead.west);}
   \node[lbl] at (2.2,1.25) {\code{handoff}};
   \draw[flow] (lead) -- node[lbl, above] {\code{accept}} (v);
-  \draw[soft, draw=store] (v.south) -- ++(0,-1.45) -| node[lbl, pos=0.25, below] {everyone \code{rebase}s onto the new version} (c.south);
+  \draw[soft, draw=store] (v.south) -- ++(0,-1.45) -| node[lbl, pos=0.25, below] {each next \code{prereg} starts from the new version} (c.south);
 \end{diagram}
 \end{document}

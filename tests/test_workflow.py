@@ -9,6 +9,7 @@ import tempfile
 import time
 import tomllib
 import json
+import re
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -67,48 +68,58 @@ class Workflow(unittest.TestCase):
         self.arpp("alice", "join")
         self.arpp("bob", "join")
 
-        # Results require a plan first; claimed areas are exclusive.
+        # Results require a plan first, with tags; the plan claims its area until it is handed off.
         self.assertIn("pre-registration", self.arpp("alice", "eval", "alice-2opt", ok=False))
-        self.arpp("alice", "claim", "local-search")
-        self.arpp("bob", "prereg", "bob-x", "--area", "local-search", "--hypothesis", "h", "--criteria", "c", ok=False)
-        self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search",
+        self.assertIn("--tags", self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search",
+                                          "--hypothesis", "h", "--criteria", "c", ok=False))
+        self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--tags", "2-opt",
                   "--hypothesis", "2-opt removes crossings", "--criteria", "mean improves")
+        self.assertIn("claimed by alice", self.arpp("bob", "prereg", "bob-x", "--area", "local-search",
+                                                    "--hypothesis", "h", "--criteria", "c", "--tags", "t", ok=False))
+        self.assertIn("rewrote the plan", self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search",
+                                                     "--tags", "2-opt", "--hypothesis", "2-opt removes crossing edges",
+                                                     "--criteria", "mean improves"))   # allowed until it has results
 
         with open(self.dir / "work/alice/solve.py", "a") as f:
             f.write(TWO_OPT)
         self.assertIn("verdict: promising", self.arpp("alice", "eval", "alice-2opt"))
 
         # A broken candidate is invalid, and failures are recorded.
-        self.arpp("bob", "prereg", "bob-broken", "--area", "construction", "--hypothesis", "h", "--criteria", "c")
+        self.prereg("bob", "bob-broken", "construction")
         (self.dir / "work/bob/solve.py").write_text("def solve(points, seed, time_limit):\n    return [0]\n")
         self.assertIn("verdict: invalid", self.arpp("bob", "eval", "bob-broken"))
         self.arpp("bob", "reject", "bob-broken", "returns an incomplete tour", "--lesson", "always return every city")
 
-        # Only the lease holder accepts; acceptance runs the holdout.
+        # Only the lease holder accepts; acceptance runs the holdout. A handoff frees the area.
         self.arpp("alice", "handoff", "alice-2opt", "--to", "lead", "ready")
+        self.prereg("bob", "bob-y", "local-search")
         self.arpp("alice", "accept", "alice-2opt", ok=False)
-        self.assertIn("HANDOFF", self.arpp("lead", "inbox"))
+        self.assertIn("HANDOFF", self.arpp("lead", "status"))
         self.assertIn("ACCEPTED alice-2opt as v1", self.arpp("lead", "accept", "alice-2opt"))
 
         # The next command anyone runs tells them, without having to check
-        note = self.arpp("bob", "log")
+        note = self.arpp("bob", "show")
         self.assertIn("── arpp: 1 unread (1 decision)", note)
-        self.assertIn("workspace on v0, accepted is v1", note)
+        self.assertIn("bob-y is based on v0, accepted is v1", note)
         self.assertNotIn("── arpp", self.arpp("bob", "show", "alice-2opt", "--json"))   # machine-readable output stays clean
 
-        # Everyone learns about it; stale workspaces are flagged and can be reset.
-        self.assertIn("ACCEPTED alice-2opt", self.arpp("bob", "inbox"))
-        self.assertIn("STALE", self.arpp("bob", "status"))
-        self.arpp("bob", "join", "--reset")
+        # status shows unread items and marks them read.
+        self.assertIn("ACCEPTED alice-2opt", self.arpp("bob", "status"))
+        self.assertNotIn("unread", self.arpp("bob", "show"))
+
+        # A new experiment starts from the accepted version; unevaluated work is kept aside.
+        (self.dir / "work/bob/notes.txt").write_text("half-done idea")
+        self.assertIn("never evaluated; they are kept at", self.prereg("bob", "bob-z", "construction"))
         self.assertIn("_nn = solve", (self.dir / "work/bob/solve.py").read_text())
+        self.assertFalse((self.dir / "work/bob/notes.txt").exists())
 
         # Snapshots are immutable, and rollback restores the previous version.
         self.assertFalse(any(p.stat().st_mode & 0o222 for p in (self.dir / ".arpp/versions/v1").rglob("*") if p.is_file()))
         self.arpp("lead", "rollback", "test")
-        self.assertIn("accepted: v0", self.arpp("lead", "log"))
+        self.assertIn("accepted: v0", self.arpp("lead", "show"))
 
     def prereg(self, agent, exp, area):
-        self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", "h", "--criteria", "c")
+        return self.arpp(agent, "prereg", exp, "--area", area, "--hypothesis", "h", "--criteria", "c", "--tags", "t")
 
     def test_roles_are_enforced(self):
         self.arpp("lead", "init")
@@ -120,8 +131,8 @@ class Workflow(unittest.TestCase):
         self.assertIn("cannot be self-selected", self.arpp("eve", "join", "--role", "lead", ok=False))
         self.arpp("eve", "join", "--role", "analyst")
         self.assertIn("may not", self.arpp("eve", "prereg", "eve-x", "--area", "a", "--hypothesis", "h",
-                                           "--criteria", "c", ok=False))
-        self.assertIn("may not", self.arpp("rita", "claim", "x", ok=False))
+                                           "--criteria", "c", "--tags", "t", ok=False))
+        self.assertIn("may not", self.arpp("rita", "eval", "x", ok=False))
         self.assertIn("may not", self.arpp("alice", "review", "nothing", "approve", "ok", ok=False) +
                       self.arpp("eve", "review", "nothing", "approve", "ok", ok=False))
         self.assertIn("lease", self.arpp("alice", "rollback", "no", ok=False))
@@ -134,8 +145,6 @@ class Workflow(unittest.TestCase):
         self.assertIn("- lead (researcher)", status)
         self.assertIn("- researcher (", status.split("## Roles")[1])                 # roles are on the status page
         self.assertIn("lease holder: alice", self.arpp("lead", "lease"))
-        self.arpp("alice", "claim", "local-search")
-        self.assertIn("released 'local-search'", self.arpp("alice", "claim", "local-search", "--release"))
 
     def test_subagents_and_review_gate(self):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("required = false", "required = true"))
@@ -167,34 +176,85 @@ class Workflow(unittest.TestCase):
         self.assertIn("may not", self.arpp("alice", "review", "scout-2opt", "approve", "mine", ok=False))
         self.arpp("rita", "review", "scout-2opt", "changes", "explain the time margin")
         self.assertIn("changes requested", self.arpp("lead", "accept", "scout-2opt", ok=False))
-        self.assertIn("REVIEW", self.arpp("alice/scout1", "inbox"))
+        self.assertIn("REVIEW", self.arpp("alice/scout1", "status"))
         self.arpp("rita", "review", "scout-2opt", "approve", "margin is fine")
         self.assertIn("ACCEPTED scout-2opt as v1", self.arpp("lead", "accept", "scout-2opt"))
 
         # Parent retires the sub-agent; it can no longer act.
         self.arpp("alice", "retire", "alice/scout1")
-        self.assertIn("retired", self.arpp("alice/scout1", "claim", "x", ok=False))
+        self.assertIn("retired", self.arpp("alice/scout1", "eval", "scout-2", ok=False))
 
     def test_launch_is_runtime_agnostic(self):
         self.arpp("lead", "init")
         out = self.arpp("lead", "launch", "--print")
-        self.assertIn("ARPP_AGENT=bob && codex", out)
-        self.assertIn("ARPP_AGENT=rita && claude", out)
-        self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
+        self.assertRegex(out, r"ARPP_AGENT=bob ARPP_TOKEN=\S+ && codex")
+        self.assertRegex(out, r"ARPP_AGENT=rita ARPP_TOKEN=\S+ && claude")
+        self.assertIn("You are agent rita", out)
+        self.assertIn("bob (researcher)", self.arpp("lead", "status"))                # launch joined the roster
         out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
         self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
         self.assertIn("python3 arpp.py --as rita wait", out)          # ...unless the last one was idle
         self.assertIn("Each session takes one experiment", out)
         self.assertIn("otherwise start the next one", out)
-        self.assertIn("Don", out)
-        self.assertIn("use join --reset just", out)                       # later sessions keep the workspace
         self.assertNotIn("Keep going until the human stops you", out)
+
+    def test_identity_tokens_and_gates(self):
+        self.arpp("lead", "init")
+        out = self.arpp("lead", "launch", "--print")
+        token = dict(re.findall(r"ARPP_AGENT=(\w+) ARPP_TOKEN=(\S+) &&", out))
+        self.assertEqual(set(token), {"lead", "alice", "bob", "rita"})
+        self.assertNotIn(token["bob"], (self.dir / ".arpp/tokens.json").read_text())       # only hashes are stored
+
+        def as_agent(tok, name, *args, ok=True):
+            env = {**os.environ, "ARPP_TOKEN": tok} if tok else {k: v for k, v in os.environ.items() if k != "ARPP_TOKEN"}
+            p = subprocess.run([sys.executable, "arpp.py", "--as", name, *args], cwd=self.dir, env=env,
+                               capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+            return p.stdout + p.stderr
+
+        as_agent(token["bob"], "bob", "post", "hi")
+        self.assertIn("you are bob; you can't act as lead", as_agent(token["bob"], "lead", "post", "x", ok=False))
+        self.assertIn("only that session can act as bob", as_agent(None, "bob", "post", "x", ok=False))
+        self.assertIn("not valid", as_agent("forged", "bob", "post", "x", ok=False))
+        self.assertIn("for the human", as_agent(token["bob"], "bob", "launch", "--print", ok=False))
+        self.assertIn("for the human", as_agent(token["lead"], "lead", "hooks", "uninstall", ok=False))
+        # a parent's token covers its sub-agents (runtime-native helpers act through it)
+        as_agent(token["bob"], "bob", "spawn", "s1")
+        as_agent(token["bob"], "bob/s1", "post", "from the helper")
+        # relaunching replaces the tokens; the old ones stop working
+        self.arpp("lead", "launch", "--print", "--only", "bob")
+        self.assertIn("not valid", as_agent(token["bob"], "bob", "post", "x", ok=False))
+
+        # help lists what the caller's role may run
+        reviewer = as_agent(token["rita"], "rita", "help")
+        self.assertIn("review", reviewer)
+        for cmd in ("prereg", "accept", "launch", "init"):
+            self.assertNotRegex(reviewer, rf"\n    {cmd} ")
+        self.assertRegex(as_agent(token["lead"], "lead", "help"), r"\n    accept ")
+        env = {k: v for k, v in os.environ.items() if k not in ("ARPP_AGENT", "ARPP_TOKEN")}
+        human = subprocess.run([sys.executable, "arpp.py", "help"], cwd=self.dir, env=env, capture_output=True, text=True)
+        self.assertRegex(human.stdout, r"\n    launch ")                                    # humans see everything
+
+    def test_claims_follow_experiments(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        self.arpp("bob", "join")
+        self.prereg("alice", "alice-x", "local-search")
+        self.assertIn("claimed by alice", self.arpp("bob", "prereg", "bob-x", "--area", "local-search", "--hypothesis", "h",
+                                "--criteria", "c", "--tags", "t", ok=False))
+        self.assertIn("local-search: alice (alice-x)", self.arpp("lead", "status"))
+        self.arpp("alice", "reject", "alice-x", "dead end", "--lesson", "l")                     # closing frees it
+        self.prereg("bob", "bob-x", "local-search")
+        # a claim lapses after [workflow] claim_ttl_minutes without activity
+        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("claim_ttl_minutes = 120", "claim_ttl_minutes = 0"))
+        time.sleep(1.1)                                                                         # timestamps are to the second
+        self.prereg("alice", "alice-y", "local-search")
 
     def test_wait_between_loop_sessions(self):
         self.arpp("lead", "init")
         self.arpp("alice", "join")
         self.assertIn("changed nothing", self.arpp("alice", "wait", "--max", "1", "--poll", "0.1"))  # joining isn't progress
-        self.arpp("alice", "claim", "local-search")                                # progress: no waiting
+        self.prereg("alice", "alice-x", "local-search")                            # progress: no waiting
         t = time.time()
         self.assertEqual(self.arpp("alice", "wait", "--max", "30", "--poll", "0.1"), "")
         self.assertLess(time.time() - t, 10)
@@ -216,7 +276,7 @@ class Workflow(unittest.TestCase):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
         self.arpp("lead", "init")
         self.arpp("alice", "join")
-        self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--hypothesis", "h", "--criteria", "c")
+        self.prereg("alice", "alice-2opt", "local-search")
         with open(self.dir / "work/alice/solve.py", "a") as f:
             f.write(TWO_OPT)
         fixtures = tomllib.loads(FAST_CONFIG)["fixtures"]["dev"]
@@ -241,41 +301,42 @@ class Workflow(unittest.TestCase):
             f.write(TWO_OPT)
         self.arpp("alice", "eval", "alice-2opt")
         self.arpp("bob", "prereg", "bob-greedy", "--area", "construction", "--hypothesis", "greedy edge matching",
-                  "--criteria", "c")
+                  "--criteria", "c", "--tags", "greedy-edge")
         self.arpp("bob", "reject", "bob-greedy", "never finished", "--lesson", "greedy edge is O(n^2 log n), too slow")
         self.arpp("bob", "post", "clustered fixtures are where nearest neighbour fails worst")
 
         # prereg warns about similar earlier work and near-duplicate area names
         out = self.arpp("bob", "prereg", "bob-2opt", "--area", "localsearch",
-                        "--hypothesis", "use 2-opt to remove crossing edges", "--change", "2-opt pass", "--criteria", "c")
+                        "--hypothesis", "use 2-opt to remove crossing edges", "--change", "2-opt pass", "--criteria", "c",
+                        "--tags", "2-opt")
         self.assertIn("closest earlier work", out)
         self.assertIn("very similar", out)
         self.assertIn("alice-2opt", out)
         self.assertIn("looks like existing local-search", out)
 
         # naming: areas are normalised, ids are checked, run-together words are split before storing
-        out = self.arpp("bob", "prereg", "bob-glued", "--area", "Local Search", "--criteria", "c",
+        out = self.arpp("bob", "prereg", "bob-glued", "--area", "Route Repair", "--criteria", "c", "--tags", "t",
                         "--hypothesis", "fullriskDijkstra led84ownfuel and better routes, see `fooBar()`")
         self.assertIn("tidied run-together words", out)
         show = self.arpp("bob", "show", "bob-glued")
         self.assertIn("full risk Dijkstra led 84 own fuel and better routes, see `fooBar()`", show)  # code left alone
         self.assertIn("fullriskDijkstra", self.arpp("bob", "show", "bob-glued", "--json"))   # original kept as raw
-        self.assertIn("local-search", self.arpp("bob", "brief"))
+        self.assertIn("route-repair", self.arpp("bob", "show"))
         self.assertIn("experiment ids are", self.arpp("bob", "prereg", "bad id", "--area", "x", "--hypothesis", "h",
-                                                       "--criteria", "c", ok=False))
+                                                       "--criteria", "c", "--tags", "t", ok=False))
         # every write command tidies, not only prereg
         self.assertIn("tidied", self.arpp("bob", "post", "routeDijkstrafailsonclusters"))
-        self.arpp("bob", "prereg", "bob-clean2", "--area", "x", "--hypothesis", "h", "--criteria", "c")
+        self.prereg("bob", "bob-clean2", "x")
         self.assertIn("tidied", self.arpp("bob", "reject", "bob-clean2", "worse", "--lesson", "greedyEdge slow above500cities"))
         self.assertIn("greedy Edge slow above 500 cities", self.arpp("bob", "show", "bob-clean2"))
-        # amend keeps history
-        out = self.arpp("bob", "amend", "bob-glued", "--hypothesis", "full risk Dijkstra led to 84 own fuel and better routes")
-        self.assertIn("amended bob-glued: hypothesis", out)
-        show = self.arpp("bob", "show", "bob-glued")
-        self.assertIn("full risk Dijkstra led to 84", show)
-        self.assertIn("**Amended:**", show)
-        self.arpp("alice", "amend", "bob-glued", "--hypothesis", "x", ok=False)               # not alice's
-        self.assertNotIn("tidied", self.arpp("bob", "prereg", "bob-clean", "--area", "x",
+        # a plan can be rewritten by pre-registering it again, until it has results, and only by its author
+        out = self.arpp("bob", "prereg", "bob-glued", "--area", "route-repair", "--criteria", "c", "--tags", "t",
+                        "--hypothesis", "full risk Dijkstra led to 84 own fuel and better routes")
+        self.assertIn("rewrote the plan", out)
+        self.assertIn("full risk Dijkstra led to 84", self.arpp("bob", "show", "bob-glued"))
+        self.assertIn("exists", self.arpp("alice", "prereg", "bob-glued", "--area", "x", "--hypothesis", "h", "--criteria", "c",
+                                "--tags", "t", ok=False))                                # not alice's
+        self.assertNotIn("tidied", self.arpp("bob", "prereg", "bob-clean", "--area", "x", "--tags", "t",
                                               "--hypothesis", "try 2-opt on 800 cities with v3", "--criteria", "c"))
 
         # search ranks experiments, lessons and messages, with filters
@@ -287,17 +348,17 @@ class Workflow(unittest.TestCase):
         self.assertIn("alice-2opt", self.arpp("alice", "search", "--tag", "tour-improvement"))
         self.assertIn("alice-2opt", self.arpp("alice", "search", "--fixture", "uniform-120-1"))
 
-        # criteria are fixed once results exist
-        self.assertIn("fixed once results exist", self.arpp("alice", "amend", "alice-2opt", "--criteria", "any gain", ok=False))
-        self.arpp("alice", "amend", "alice-2opt", "--evidence", "tours cross themselves often")
+        # plans are fixed once results exist
+        self.assertIn("has results", self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--tags", "t",
+                                               "--hypothesis", "h", "--criteria", "any gain", ok=False))
 
-        # brief, fixture, areas, show
-        brief = self.arpp("alice", "brief", "construction")
-        self.assertIn("greedy edge is O(n^2 log n)", brief)
-        self.assertIn("Did you mean", self.arpp("alice", "brief", "constructoin"))
-        self.assertIn("alice-2opt", self.arpp("alice", "fixture", "uniform-120-1"))
-        self.assertIn("construction", self.arpp("alice", "brief"))
+        # show: an area, a fixture, an experiment (and its diff), or everything
+        self.assertIn("greedy edge is O(n^2 log n)", self.arpp("alice", "show", "construction"))
+        self.assertIn("Did you mean", self.arpp("alice", "show", "constructoin", ok=False))
+        self.assertIn("alice-2opt", self.arpp("alice", "show", "uniform-120-1"))
+        self.assertIn("construction", self.arpp("alice", "show"))
         self.assertIn("## Evaluations", self.arpp("alice", "show", "alice-2opt"))
+        self.assertIn("+", self.arpp("alice", "show", "alice-2opt", "--diff"))
 
         # generated views exist and stay current
         views = self.dir / ".arpp/views"
@@ -316,11 +377,12 @@ class Workflow(unittest.TestCase):
                                   capture_output=True, text=True).returncode
 
         with ThreadPoolExecutor(8) as ex:
-            claims = list(ex.map(lambda a: run(a, "claim", "hot"), agents))
+            claims = list(ex.map(lambda a: run(a, "prereg", f"{a}-hot", "--area", "hot", "--hypothesis", "h",
+                                               "--criteria", "c", "--tags", "t"), agents))
             same_id = list(ex.map(lambda a: run(a, "prereg", "dup", "--area", a, "--hypothesis", "h",
-                                                "--criteria", "c"), agents))
+                                                "--criteria", "c", "--tags", "t"), agents))
             posts = list(ex.map(lambda i: run(agents[i % 8], "post", f"m{i}"), range(40)))
-        self.assertEqual(claims.count(0), 1)   # exactly one agent wins a contested claim
+        self.assertEqual(claims.count(0), 1)   # exactly one agent wins a contested area
         self.assertEqual(same_id.count(0), 1)  # experiment ids stay unique
         self.assertEqual(posts.count(0), 40)
         lines = (self.dir / ".arpp/ledger.jsonl").read_text().splitlines()
@@ -333,7 +395,7 @@ class Workflow(unittest.TestCase):
         with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
             f.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "msg", "ag')
         self.assertIn("skipping damaged ledger line", self.arpp("alice", "post", "after the crash"))
-        self.assertIn("after the crash", self.arpp("lead", "inbox"))
+        self.assertIn("after the crash", self.arpp("lead", "status"))
         # An eval killed after it started (snapshot taken, no result) must not block a retry.
         self.prereg("alice", "x", "a")
         self.arpp("alice", "eval", "x")
@@ -356,23 +418,20 @@ class Workflow(unittest.TestCase):
         self.arpp("lead", "init")
         self.arpp("alice", "join")
         self.arpp("bob", "join")
-        out = self.arpp("alice", "prereg", "alice-sa", "--area", "metaheuristic",
-                        "--hypothesis", "simulated annealing with geometric cooling", "--criteria", "c")
-        self.assertIn("tip: tag the techniques", out)
-        self.arpp("alice", "amend", "alice-sa", "--tags", "Simulated Annealing, 2-opt")
-        self.assertIn("simulated-annealing (1)", self.arpp("alice", "brief"))
+        self.arpp("alice", "prereg", "alice-sa", "--area", "metaheuristic", "--tags", "Simulated Annealing, 2-opt",
+                  "--hypothesis", "simulated annealing with geometric cooling", "--criteria", "c")
+        self.assertIn("simulated-annealing (1)", self.arpp("alice", "show"))
         self.assertIn("simulated-annealing", (self.dir / ".arpp/views/INDEX.md").read_text())
 
         # a paraphrase with no shared words is found by meaning, and flagged as a duplicate
         out = self.arpp("bob", "search", "metropolis acceptance at high temperature")
         self.assertIn("alice-sa", out)
         self.assertIn("meaning", out)
-        out = self.arpp("bob", "prereg", "bob-metro", "--area", "metaheuristic",
+        out = self.arpp("bob", "prereg", "bob-metro", "--area", "acceptance-rules", "--tags", "simulated-anealing",
                         "--hypothesis", "Metropolis rule: accept worse tours depending on temperature", "--criteria", "c")
         self.assertIn("closest earlier work", out)
         self.assertRegex(out, r"alice-sa .*very similar")
-        self.assertRegex(out, r"tags in use: .*simulated-annealing")   # untagged plan is shown the vocabulary
-        self.assertIn("looks like existing simulated-annealing", self.arpp("bob", "amend", "bob-metro", "--tags", "simulated-anealing"))
+        self.assertIn("looks like existing simulated-annealing", out)
         self.assertIn("alice-sa", self.arpp("bob", "search", "--tag", "2-opt"))
 
         # several phrasings are merged into one ranking

@@ -1,5 +1,5 @@
-"""The research loop: claim, prereg, eval, combine, suggest, tag, handoff, review, reject,
-post and inbox."""
+"""The research loop: prereg (which also claims the area), eval, combine, handoff, review,
+reject and post."""
 import re
 from collections import Counter
 
@@ -8,11 +8,10 @@ from ..evaluation import run_evaluator
 from ..experiments import create_combination, evaluate_experiment, register as register_experiment
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
-from ..reports import inbox_lines
 from ..search import closest_experiments, match_label, new_tag_warnings, norm_area, parse_tags, similar_areas
 from ..text import learn, run_together, tidy
-from ..state import CLOSED, family, known_areas, known_tags, lease_holder, outcome, replay
-from ..util import Fail, iso
+from ..state import CLOSED, family, known_areas, lease_holder, outcome, replay
+from ..util import Fail
 from ..workspace import rel_path, version_dir, workspace
 
 
@@ -57,44 +56,22 @@ def tidy_fields(cfg, fields, fix=None):
     return out, raw
 
 
-def cmd_claim(args, cfg):
-    agent = require_agent(args)
-    require_init()
-    area = norm_area(args.area)
-    if args.release:
-        return release_claim(cfg, agent, area)
-    with locked():
-        s = replay()
-        require(s, cfg, agent, "claim")
-        c = s["claims"].get(area)
-        if c and c["agent"] != agent:
-            raise Fail(f"'{area}' is claimed by {c['agent']} since {c['since']}: {c['note']}")
-        append("claim", agent, area=area, note=args.note)
-    print(f"{agent} claimed '{area}'")
-
-
-def release_claim(cfg, agent, area):
-    with locked():
-        s = replay()
-        c = s["claims"].get(area)
-        if not c:
-            raise Fail(f"'{area}' is not claimed")
-        if c["agent"] not in family(s, agent) and lease_holder(s, cfg) != agent:
-            raise Fail(f"only {c['agent']} (or its parent, or the lease holder) can release '{area}'")
-        append("unclaim", agent, area=area)
-    print(f"released '{area}'")
-
-
 def cmd_prereg(args, cfg):
     agent = require_agent(args)
     require_init()
     text, raw = tidy_fields(cfg, {"hypothesis": args.hypothesis, "evidence": args.evidence, "change": args.change,
                                   "criteria": args.criteria, "risks": args.risks},
-                            fix=f"fix it with `arpp amend {args.exp} --hypothesis \"...\"`")
+                            fix=f"fix it by pre-registering {args.exp} again (allowed until it has results)")
     plan = {"area": norm_area(args.area), **text, "tags": parse_tags(args.tags), **({"raw": raw} if raw else {})}
-    s = register_experiment(cfg, agent, args.exp, plan)
-    print(f"pre-registered {args.exp} on {s['accepted']}. Now edit {rel_path(workspace(agent))}/ "
-          f"and run `arpp eval {args.exp}`.")
+    if not plan["tags"]:
+        raise Fail("name the techniques with --tags, e.g. --tags simulated-annealing,2-opt (see `arpp show`)")
+    rewrite = args.exp in replay()["experiments"]
+    s = register_experiment(cfg, agent, args.exp, plan, start_fresh=workspace(agent), start_from=args.start_from)
+    if rewrite:
+        print(f"rewrote the plan of {args.exp} (the previous text stays in the ledger)")
+    else:
+        print(f"pre-registered {args.exp}; {rel_path(workspace(agent))}/ is a clean copy of {s['accepted']} and "
+              f"'{plan['area']}' is yours until you hand off or reject. Edit, then `arpp eval {args.exp}`.")
     warn_about_prior_work(cfg, s, args.exp, plan)
 
 
@@ -104,7 +81,7 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
         near = similar_areas(s, plan["area"])
         if near:
             print(f"⚠ new area '{plan['area']}' looks like existing {', '.join(near)}; reuse the existing name so "
-                  "history stays together (pre-register again under it if so)")
+                  f"history stays together (pre-register {exp_id} again with --area <name>)")
     text = ". ".join(x for x in (plan["area"], plan["hypothesis"], plan["evidence"], plan["change"],
                                  " ".join(plan["tags"])) if x)
     hits = closest_experiments(cfg, s, text)
@@ -119,15 +96,7 @@ def warn_about_prior_work(cfg, s, exp_id, plan):
     if any(h["very_similar"] for h in shown):
         print("  ⚠ Make sure your mechanism is materially different, or combine with it (`arpp combine`).")
     for w in new_tag_warnings(s, plan["tags"]):
-        print(w)
-    tags = known_tags(s)
-    if not plan["tags"] and tags:
-        related = Counter(t for h in hits[:8] for t in (h["doc"]["exp"].get("tags") or []))
-        order = sorted(tags, key=lambda t: (-related[t], -tags[t]))[:12]
-        print(f"⚠ no tags. Name the techniques so others can find this, reusing existing tags where they fit:\n"
-              f"    arpp amend {exp_id} --tags <tag,tag>      tags in use: {', '.join(order)}")
-    elif not plan["tags"]:
-        print(f"  tip: tag the techniques by name (`arpp amend {exp_id} --tags simulated-annealing,2-opt`) so others find it")
+        print(w + f" (pre-register {exp_id} again to change it)")
 
 
 def cmd_eval(args, cfg):
@@ -175,49 +144,6 @@ def smoke_check(cfg, ws):
               "fix the workspace before evaluating")
     else:
         print(f"✓ smoke check: runs cleanly on {fixture} ({out['scores'][fixture]:.6g})")
-
-
-AMENDABLE = ("area", "hypothesis", "evidence", "change", "criteria", "risks", "lesson")
-
-
-def cmd_amend(args, cfg):
-    """Rewrite text fields of an experiment, e.g. to make them readable and searchable. The old
-    text stays in the ledger. Success criteria can only change before the first evaluation."""
-    agent = require_agent(args)
-    require_init()
-    fields = {k: getattr(args, k) for k in AMENDABLE if getattr(args, k) is not None}
-    tags = parse_tags(args.tags or "")
-    if not fields and not tags:
-        raise Fail("nothing to amend: pass e.g. --hypothesis \"...\" or --tags a,b (fields: "
-                   + ", ".join(AMENDABLE) + ")")
-    if "area" in fields:
-        fields["area"] = norm_area(fields["area"])
-    fields, raw = tidy_fields(cfg, fields) if fields else ({}, None)
-    with locked():
-        s = replay()
-        e = s["experiments"].get(args.exp)
-        if not e:
-            raise Fail(f"no experiment {args.exp}")
-        if not owns(s, agent, e) and lease_holder(s, cfg) != agent:
-            raise Fail("only the author, its parent or the lease holder can amend an experiment")
-        if "criteria" in fields and e["evals"]:
-            raise Fail("success criteria are fixed once results exist (plan before results); "
-                       "pre-register a new experiment instead")
-        if "lesson" in fields and e["status"] != "rejected":
-            raise Fail("only rejected experiments have a lesson to amend")
-        c = s["claims"].get(fields.get("area", e["area"]))
-        if "area" in fields and c and c["agent"] not in family(s, e["agent"]):
-            raise Fail(f"area '{fields['area']}' is claimed by {c['agent']}")
-        if fields:
-            append("amend", agent, exp=args.exp, fields=fields, **({"raw": raw} if raw else {}))
-        if tags:
-            append("tag", agent, exp=args.exp, tags=tags)
-    if fields:
-        print(f"amended {args.exp}: {', '.join(fields)} (the previous text stays in the ledger)")
-    if tags:
-        print(f"{args.exp}: tags {', '.join(sorted(set(e.get('tags') or []) | set(tags)))}")
-        for w in new_tag_warnings(s, tags):
-            print(w)
 
 
 def cmd_handoff(args, cfg):
@@ -274,8 +200,7 @@ def cmd_reject(args, cfg):
             raise Fail("only the author, its parent or the lease holder can reject")
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
-        text, raw = tidy_fields(cfg, {"reason": args.reason, "lesson": args.lesson},
-                                fix=f"the lesson is what others will find; `arpp amend {args.exp} --lesson \"...\"`")
+        text, raw = tidy_fields(cfg, {"reason": args.reason, "lesson": args.lesson})
         append("reject", agent, exp=args.exp, **text, **({"raw": raw} if raw else {}))
     print(f"rejected {args.exp}: recorded so nobody repeats it blindly")
 
@@ -289,21 +214,7 @@ def cmd_post(args, cfg):
     print("posted" + (f" to {args.to}" if args.to else " to everyone"))
 
 
-def cmd_inbox(args, cfg):
-    agent = require_agent(args)
-    require_init()
-    with locked():
-        s = replay()
-        lines = inbox_lines(s, agent, args.all)
-        append("read", agent, upto=iso())
-    print("\n".join(lines) if lines else "(nothing new)")
-
-
 def register(add):
-    p = add("claim", cmd_claim, "claim a research area so nobody duplicates it (--release to free it)")
-    p.add_argument("area")
-    p.add_argument("note", nargs="?", default="")
-    p.add_argument("--release", action="store_true", help="release the claim instead")
     p = add("prereg", cmd_prereg, "write the plan BEFORE seeing results")
     p.add_argument("exp", help="short unique id, e.g. alice-2opt")
     p.add_argument("--area", required=True, help="what part of the problem this targets")
@@ -312,7 +223,9 @@ def register(add):
     p.add_argument("--change", default="", help="what you will change")
     p.add_argument("--criteria", required=True, help="what result counts as success / failure")
     p.add_argument("--risks", default="")
-    p.add_argument("--tags", default="", help="comma-separated, e.g. 'construction,speed'")
+    p.add_argument("--tags", required=True, help="the techniques, comma-separated, e.g. 'simulated-annealing,2-opt'")
+    p.add_argument("--from", dest="start_from", metavar="EXP",
+                   help="build on an evaluated experiment: start from the accepted version plus its change")
     p = add("eval", cmd_eval, "snapshot your workspace and score it against the accepted version")
     p.add_argument("exp")
     p.add_argument("--full", action="store_true", help="print every fixture, not just the biggest changes")
@@ -323,11 +236,6 @@ def register(add):
     p.add_argument("--hypothesis", help="default: why the parents should stack")
     p.add_argument("--criteria", help="default: beat the accepted version and every parent")
     p.add_argument("--tags", default="", help="added to the parents' tags")
-    p = add("amend", cmd_amend, "rewrite an experiment's text fields or add tags (history is kept)")
-    p.add_argument("exp")
-    for field in AMENDABLE:
-        p.add_argument(f"--{field}")
-    p.add_argument("--tags", help="comma-separated tags to add")
     p = add("handoff", cmd_handoff, "pass an evaluated experiment to the lead (sub-agents: to their parent)")
     p.add_argument("exp")
     p.add_argument("--to", required=True)
@@ -343,6 +251,3 @@ def register(add):
     p = add("post", cmd_post, "message everyone (or --to one agent)")
     p.add_argument("text")
     p.add_argument("--to")
-    p = add("inbox", cmd_inbox, "unread messages, handoffs, reviews and decisions")
-    p.add_argument("--all", action="store_true")
-

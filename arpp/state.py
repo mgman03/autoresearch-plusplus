@@ -11,7 +11,7 @@ import datetime as dt
 from collections import Counter
 
 from .ledger import events
-from .util import fmt, now, parse_iso
+from .util import fmt, iso, now, parse_iso
 
 CLOSED = {"accepted", "rejected", "superseded"}
 FAILED = {"rejected", "worse", "no-effect", "invalid", "mixed", "no-synergy"}
@@ -23,7 +23,32 @@ def replay(evs=None):
          "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": []}
     for ev in events() if evs is None else evs:
         APPLY.get(ev["kind"], lambda s, ev: None)(s, ev)
+        e = s["experiments"].get(ev.get("exp"))
+        if e:
+            e["active"] = ev["ts"]                            # last time anything happened to it
+    s["claims"] = derived_claims(s)
     return s
+
+
+def derived_claims(s):
+    """An area is claimed while its author has an experiment there that is still being worked on:
+    registered or evaluated, not yet handed off or closed. Combinations claim nothing (they build
+    on others' results). Claims are never stored, so they can't be forgotten; see live_claims()
+    for the inactivity limit."""
+    out = {}
+    for e in sorted(s["experiments"].values(), key=lambda e: e.get("active", e["ts"])):
+        author = s["agents"].get(e["agent"], {})
+        if e["status"] in CLOSED or e["status"] == "handed-off" or e.get("parents") or author.get("retired"):
+            continue
+        out[e["area"]] = {"agent": e["agent"], "exp": e["id"], "since": e["ts"],
+                          "active": e.get("active", e["ts"]), "note": e.get("hypothesis", "")}
+    return out
+
+
+def live_claims(s, cfg):
+    """Claims whose experiment had activity within [workflow] claim_ttl_minutes."""
+    cutoff = iso(now() - dt.timedelta(minutes=cfg["workflow"]["claim_ttl_minutes"]))
+    return {a: c for a, c in s["claims"].items() if c["active"] >= cutoff}
 
 
 def _init(s, ev):
@@ -47,7 +72,6 @@ def _spawn(s, ev):
 
 def _retire(s, ev):
     s["agents"][ev["target"]]["retired"] = True
-    s["claims"] = {c: v for c, v in s["claims"].items() if v["agent"] != ev["target"]}
 
 
 def _prereg(s, ev):
@@ -122,9 +146,6 @@ APPLY = {
     "spawn": _spawn,
     "retire": _retire,
     "assign": lambda s, ev: s["agents"][ev["target"]].update(role=ev["role"]),
-    "claim": lambda s, ev: s["claims"].update({ev["area"]: {"agent": ev["agent"], "note": ev.get("note", ""),
-                                                            "since": ev["ts"]}}),
-    "unclaim": lambda s, ev: s["claims"].pop(ev["area"], None),
     "prereg": _prereg,
     "eval_start": lambda s, ev: s["evals"].append({"ts": ev["ts"], "agent": ev["agent"], "exp": ev.get("exp"),
                                                    "holdout": ev.get("holdout", False)}),
@@ -168,10 +189,7 @@ def last_eval(e):
 
 
 def known_areas(s):
-    areas = Counter(e["area"] for e in s["experiments"].values())
-    for a in s["claims"]:
-        areas.setdefault(a, 0)
-    return areas
+    return Counter(e["area"] for e in s["experiments"].values())
 
 
 def known_tags(s):

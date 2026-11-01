@@ -1,4 +1,4 @@
-"""Starting a project and managing agents: init, join, rebase, spawn, retire, roles, prompt, launch, wait."""
+"""Starting a project and managing agents: init, join, launch, spawn, retire, and wait (for launch --loop)."""
 import argparse
 import time
 
@@ -7,12 +7,11 @@ from ..evaluation import evaluate, score_table
 from ..ledger import BOOKKEEPING, append, events_since, locked, require_init, size
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import LEDGER, ROOT, STATE, VERSIONS, WORK
-from ..permissions import caps_of, check_name, require, require_agent
+from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token
 from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
 from ..util import Fail, slug
-from ..workspace import (apply_patch, backup, fresh_workspace, rel_path, scratch, snapshot, tree_diff,
-                         version_dir, workspace, writable_copy)
+from ..workspace import fresh_workspace, rel_path, scratch, snapshot, version_dir, workspace, writable_copy
 
 
 def cmd_init(args, cfg):
@@ -68,45 +67,27 @@ def join_role(cfg, s, agent, args):
 
 
 def cmd_join(args, cfg):
+    """Add an agent by hand (`launch` joins the roster itself)."""
     agent = require_agent(args)
     require_init()
     ws = workspace(agent)
     with locked():
         s = replay()
-        role = join_role(cfg, s, agent, args)
         a = s["agents"].get(agent)
         if ws.exists() and not args.reset and a and not a["retired"]:
             raise Fail(f"{rel_path(ws)} exists; use --reset to replace it with the accepted version")
-        fresh_workspace(ws, s["accepted"])
-        scratch(agent).mkdir(parents=True, exist_ok=True)
-        append("join", agent, version=s["accepted"], role=role)
+        role = join_agent(cfg, s, agent, args)
     print(f"{agent} ({role}): workspace {rel_path(ws)}/ = {s['accepted']}. Edit files there only; "
           f"put notes, logs and scripts in {rel_path(scratch(agent))}/.")
 
 
-def cmd_rebase(args, cfg):
-    """Re-apply your workspace changes on top of the current accepted version."""
-    agent = require_agent(args)
-    require_init()
-    ws = workspace(agent)
-    with locked():
-        s = replay()
-        me = s["agents"].get(agent)
-        if not me or not ws.exists():
-            raise Fail("join first")
-        if me["base"] == s["accepted"]:
-            print(f"already based on {s['accepted']}")
-            return
-        patch = tree_diff(version_dir(me["base"]), ws)
-        old = backup(ws)
-        writable_copy(version_dir(s["accepted"]), ws)
-        clean, out = apply_patch(ws, patch)
-        if out:
-            print(out)
-        append("rebase", agent, version=s["accepted"], from_version=me["base"], clean=clean)
-    print(f"rebased {me['base']} -> {s['accepted']}; previous workspace kept at {rel_path(old)}/")
-    if not clean:
-        print("CONFLICTS: resolve the *.rej files in your workspace before evaluating.")
+def join_agent(cfg, s, agent, args):
+    """Register `agent` with a fresh workspace and scratch folder. Call with the lock held."""
+    role = join_role(cfg, s, agent, args)
+    fresh_workspace(workspace(agent), s["accepted"])
+    scratch(agent).mkdir(parents=True, exist_ok=True)
+    append("join", agent, version=s["accepted"], role=role)
+    return role
 
 
 def cmd_spawn(args, cfg):
@@ -134,7 +115,9 @@ def cmd_spawn(args, cfg):
         runtime = args.runtime or next((a.get("runtime") for a in cfg["agents"] if a.get("name") == agent), None)
         if not runtime:
             raise Fail("no runtime: pass --runtime or give the parent a runtime in the roster")
-        tmux_open(args.session, child.replace("/", "--"), launch_command(cfg, s, child, runtime))
+        with locked():
+            token = issue_token(child)
+        tmux_open(args.session, child.replace("/", "--"), launch_command(cfg, s, child, runtime, token=token))
         print(f"launched in tmux session '{args.session}'")
     else:
         print("give this prompt to the sub-agent (a native subagent of your runtime, or a new process):\n")
@@ -154,12 +137,8 @@ def cmd_retire(args, cfg):
         if lease_holder(s, cfg) == args.target:
             raise Fail("hand the lease over first")
         append("retire", agent, target=args.target)
+        revoke_token(args.target)
     print(f"retired {args.target}; its claims are released, its experiments stay in the ledger")
-
-
-def cmd_prompt(args, cfg):
-    require_init()
-    print(onboarding(cfg, replay(), args.name))
 
 
 def cmd_launch(args, cfg):
@@ -167,8 +146,15 @@ def cmd_launch(args, cfg):
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
         raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to research.toml")
-    s = replay()
-    cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"), args.loop)) for a in roster]
+    with locked():                       # join whoever isn't yet, and give everyone a fresh token
+        s = replay()
+        for a in roster:
+            me = s["agents"].get(a["name"])
+            if not me or me["retired"]:
+                join_agent(cfg, s, a["name"], argparse.Namespace(role=None, reset=False))
+        s = replay()
+        cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"), args.loop,
+                                           token=issue_token(a["name"]))) for a in roster]
     if args.print:
         for name, c in cmds:
             print(f"# {name}\n{c}\n")
@@ -218,7 +204,6 @@ def register(add):
     p = add("join", cmd_join, "register and create your workspace from the accepted version")
     p.add_argument("--role", help="role to take (roster entries in research.toml win)")
     p.add_argument("--reset", action="store_true", help="replace your workspace with the accepted version")
-    add("rebase", cmd_rebase, "re-apply your workspace changes onto the current accepted version")
     p = add("spawn", cmd_spawn, "create a sub-agent <you>/<name> with its own workspace and budget")
     p.add_argument("name")
     p.add_argument("--task", default="", help="what the sub-agent should do")
@@ -228,8 +213,6 @@ def register(add):
     p.add_argument("--session", default="arpp")
     p = add("retire", cmd_retire, "stop a sub-agent (parent) or any agent (lease holder)")
     p.add_argument("target")
-    p = add("prompt", cmd_prompt, "print the onboarding prompt for an agent (paste into any runtime)")
-    p.add_argument("name")
     p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")
     p.add_argument("--only", nargs="*", help="launch only these names")
     p.add_argument("--print", action="store_true", help="print the commands instead of running them")

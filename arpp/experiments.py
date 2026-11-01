@@ -1,15 +1,16 @@
 """Workflows on experiments shared by several commands: registering, combining, evaluating,
 and the lead's automatic re-checks after an accept."""
 import re
+import shutil
 
 from . import combine
 from .evaluation import budget_check, compare, evaluate, notable_fixtures, score_table
 from .ledger import append, locked
 from .paths import AUTO_WORK, CANDIDATES, ROOT
 from .permissions import require
-from .state import COMBINABLE, family, last_eval, lease_holder, replay
+from .state import CLOSED, COMBINABLE, family, last_eval, lease_holder, live_claims, replay
 from .util import Fail, fmt, slug
-from .workspace import rel_path, snapshot, version_dir, workspace
+from .workspace import apply_patch, fresh_workspace, rel_path, snapshot, tree_hash, version_dir, workspace
 
 
 EXP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,79}")
@@ -21,23 +22,53 @@ def check_exp_id(exp_id):
                    f"alice-2opt+bob-start; got {exp_id!r}")
 
 
-def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=()):
-    """Validate and append a pre-registration. Returns the state just before it."""
+def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=(), start_fresh=None, start_from=None):
+    """Validate and append a pre-registration. Returns the state just before it.
+
+    Registering an id again rewrites its plan, as long as it has no results yet. With
+    `start_fresh` (the author's workspace), a new experiment starts from a clean copy of the
+    accepted version, so leftovers from earlier experiments never leak into its measurement;
+    `start_from` (an experiment id) applies that experiment's change on top, to build on it."""
     check_exp_id(exp_id)
     with locked():
         s = replay()
         require(s, cfg, agent, "prereg")
-        if exp_id in s["experiments"]:
-            raise Fail(f"experiment {exp_id} exists; pick a new id")
-        c = s["claims"].get(plan["area"])
-        if check_claim and c and c["agent"] not in family(s, agent):
-            raise Fail(f"area '{plan['area']}' is claimed by {c['agent']}; coordinate first "
-                       f"(arpp post --to {c['agent']})")
+        old = s["experiments"].get(exp_id)
+        if old and (old["agent"] != agent or old["evals"] or old.get("parents") or old["status"] in CLOSED):
+            raise Fail(f"experiment {exp_id} exists" + (" and has results" if old["evals"] else "")
+                       + "; pick a new id")
+        c = live_claims(s, cfg).get(plan["area"])
+        if check_claim and not plan.get("parents") and c and c["agent"] not in family(s, agent):
+            raise Fail(f"area '{plan['area']}' is claimed by {c['agent']} (working on {c['exp']}); pick "
+                       f"another area or coordinate first (arpp post --to {c['agent']})")
         plan = {**plan, "base": s["accepted"]}
+        source = combine.check_parents(s, [start_from])[0][0] if start_from else None
+        if source:
+            plan["builds_on"] = source["id"]
+        if start_fresh is not None and not old:
+            reset_workspace(s, agent, start_fresh, source)
         for kind, data in extra_events:
             append(kind, agent, **data)
         append("prereg", agent, exp=exp_id, plan=plan)
     return s
+
+
+def reset_workspace(s, agent, ws, source=None):
+    """Replace the workspace with the accepted version (plus `source`'s change). Work that was
+    never evaluated is kept aside."""
+    me = s["agents"][agent]
+    saved = {s["versions"][me["base"]]["hash"]} | {ev["hash"] for e in s["experiments"].values()
+                                                  if e["agent"] == agent for ev in e["evals"]}
+    unsaved = ws.exists() and tree_hash(ws) not in saved
+    old = fresh_workspace(ws, s["accepted"])
+    if old and not unsaved:
+        shutil.rmtree(old)
+    elif old:
+        print(f"note: your workspace had changes that were never evaluated; they are kept at {rel_path(old)}/")
+    if source:
+        clean, out = apply_patch(ws, combine.parent_patch(source))
+        print(f"applied {source['id']}'s change" + ("" if clean else f" WITH CONFLICTS (resolve the *.rej files):\n{out}"))
+    append("rebase", agent, version=s["accepted"], from_version=me["base"], reset=True)
 
 
 def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **plan_overrides):
@@ -84,7 +115,7 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
                        "pre-register a NEW hypothesis; repeated tweaking under one plan is a parameter sweep.")
         ws = ROOT / e["workspace"] if e.get("workspace") else workspace(agent)
         if not ws.exists():
-            raise Fail("no workspace: `arpp join`")
+            raise Fail(f"no workspace for {agent}: the human adds agents with `arpp launch` or `arpp join`")
         budget_check(s, cfg, agent)
         me = s["agents"][agent]
         base_v = e["base"] if e.get("workspace") else me["base"]
@@ -154,7 +185,8 @@ def print_next_step(cfg, agent, exp_id, verdict, base_v, extra):
         print(f"lesson recorded: {extra['lesson']}\n"
               f"next: reject it (`arpp reject {exp_id} \"no synergy\" --lesson \"...\"`) and hand off the best parent")
     if base_v != s["accepted"]:
-        print(f"note: your workspace is based on {base_v} but {s['accepted']} is accepted; `arpp rebase` before handoff.")
+        print(f"note: this was measured against {base_v} but {s['accepted']} is accepted now; before handing it "
+              f"off, re-check it on top: `arpp combine {exp_id}-on-{s['accepted']} {exp_id}`")
 
 
 def auto_recheck(cfg, lead, accepted_exp, new_version, previous):
@@ -175,7 +207,8 @@ def auto_recheck(cfg, lead, accepted_exp, new_version, previous):
                 cfg, lead, new_id, [e["id"]], ws=AUTO_WORK / slug(new_id), auto=True,
                 hypothesis=f"{e['id']} still helps on top of {new_version}, which now includes {accepted_exp}")
             if not all(clean for _, clean, _ in results):
-                note = f"{e['id']} conflicts with {new_version}; rebase it by hand (`arpp rebase`)"
+                note = (f"{e['id']} conflicts with {new_version}; to keep it, re-implement it in a new experiment "
+                        f"(a new prereg starts from {new_version})")
                 print(note)
             else:
                 done = evaluate_experiment(cfg, lead, new_id)

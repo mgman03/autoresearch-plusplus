@@ -12,5 +12,6 @@ VERSIONS = STATE / "versions"
 CANDIDATES = STATE / "candidates"
 RESULTS = STATE / "results"
 VIEWS = STATE / "views"
+TOKENS = STATE / "tokens.json"  # sha256 of each launched agent's ARPP_TOKEN
 WORK = ROOT / "work"
 AUTO_WORK = WORK / ".auto"      # workspaces of automatic re-checks (see combine.py)

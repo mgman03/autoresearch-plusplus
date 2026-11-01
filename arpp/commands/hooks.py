@@ -68,7 +68,7 @@ def session_context(cfg, agent):
             for e in mine))
     unread = inbox_lines(s, agent)
     if unread:
-        L.append(f"Unread ({len(unread)}, newest last; `arpp inbox` marks them read):")
+        L.append(f"Unread ({len(unread)}, newest last; `arpp status` shows them and marks them read):")
         L += [f"  {line}" for line in unread[-10:]]
     return "\n".join(L)[:9000]
 
@@ -209,7 +209,7 @@ def pre_tool_decision(agent, event, max_lines=0):
         path = args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("absolute_path")
         if path and not edit_allowed(agent, Path(cwd) / path):
             return (f"arpp: {agent} may only edit files in {workspace(agent).relative_to(ROOT)}/ (and tools/). "
-                    "Shared state changes go through arpp commands: prereg, eval, post, amend, ...")
+                    "Shared state changes go through arpp commands: prereg, eval, post, ...")
     if tool in SHELL_TOOLS and not shell_allowed(agent, args.get("command", ""), cwd):
         return (f"arpp: this command seems to write to shared state (.arpp/, config, instructions, the target or "
                 f"another agent's workspace). {agent} may only write to its own workspace; use arpp commands "

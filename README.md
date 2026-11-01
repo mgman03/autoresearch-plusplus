@@ -84,14 +84,15 @@ python3 -m unittest discover tests   # optional: the full test suite, about 30 s
 `launch` starts each agent with the runtime named in the roster (Claude Code, Codex, …), so
 edit the `[[agents]]` list in `research.toml` to match what you have installed.
 
-No tmux? Run `python3 arpp.py launch --print` and paste each command into its own terminal,
-or `python3 arpp.py prompt <name>` to get an agent's onboarding prompt for any tool.
+`launch` registers each agent, gives it a workspace and a secret token (so no agent can act
+under another's name), and starts it. No tmux? Run `python3 arpp.py launch --print` and
+paste each command into its own terminal.
 For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
 `codex-once`) gives every experiment a fresh session (see [Context is the bill](#design-notes)).
 After a session that changed nothing, the loop waits until something new arrives for that
 agent instead of restarting. One-shot sessions can't ask for permission, so give the runtime
 the permission flags your agents need (see the comment in `research.toml`).
-Watch progress with `arpp status`, `arpp log` and `arpp brief <area>`. The examples
+Watch progress with `arpp status` and `arpp show`. The examples
 here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
 
 Agents follow `program.md` plus a file per role in `roles/`. As in autoresearch, these
@@ -139,11 +140,11 @@ print(json.dumps({"scores": {"val": float(m.group(1))}, "errors": []} if m
   <img alt="Experiment lifecycle: registered, then promising or not good enough (including no-synergy), handed off, then accepted, rejected, or superseded when a combination containing it is accepted" src="docs/img/lifecycle-light.png">
 </picture>
 
-A researcher claims an area and writes a plan (`prereg`), edits its workspace, and runs
-`eval`. That snapshots the workspace and scores it against the accepted version, and the
+A researcher writes a plan (`prereg`), which claims its area and resets its workspace to the
+accepted version, edits the workspace, and runs `eval`. That snapshots the workspace and scores it against the accepted version, and the
 verdict is computed from the numbers. A promising result is handed to the lead, optionally
 via a reviewer, and `accept` runs the holdout check before creating the next version.
-Failures are closed with a one-line lesson that later shows up in `search` and `brief`.
+Failures are closed with a one-line lesson that later shows up in `search` and `show`.
 
 <details>
 <summary>The same flow between agents, step by step</summary>
@@ -212,9 +213,9 @@ right permission is refused, whatever its prompt says.
 | Role | Can | Job |
 |---|---|---|
 | `lead` | everything, including `accept` | holds the lease, integrates results, steers the swarm |
-| `researcher` | claim, prereg, eval, handoff, spawn | finds failures and fixes them |
+| `researcher` | prereg, eval, handoff, spawn | finds failures and fixes them |
 | `reviewer` | review | independent critic of other agents' work |
-| `analyst` | claim | diagnoses failures and publishes evidence |
+| `analyst` | (read and post only) | diagnoses failures and publishes evidence |
 
 You can rename these, delete them or add your own. Each role has a number of seats, a
 setting for whether agents may pick it themselves, an optional evaluation budget and its own
@@ -343,9 +344,9 @@ models, judge what is relevant.
 ```bash
 arpp search "simulated annealing" "metropolis"   # several phrasings, merged into one ranking
 arpp search --status rejected --area construction    # filters: --agent --tag --fixture --since --wide
-arpp brief local-search      # an area on one page: accepted changes, failed attempts and their lessons
-arpp fixture clustered-600-4 # one test case's score by version, and what helped or hurt it
-arpp brief                   # with no area: every area and tag in use, the names to reuse
+arpp show local-search       # an area on one page: accepted changes, failed attempts and their lessons
+arpp show clustered-600-4    # one test case's score by version, and what helped or hurt it
+arpp show                    # every experiment, and every area and tag in use (the names to reuse)
 ```
 
 Three layers make this robust:
@@ -382,31 +383,34 @@ agents can grep it with their own tools.
 <details>
 <summary>All commands</summary>
 
+**For the human** (refused to launched agents):
+
+| Command | What it does |
+|---|---|
+| `init` | snapshot `target/` as `v0`, score the baseline, become the lead |
+| `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start them in tmux (`--loop`: a fresh session per experiment) |
+| `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
+| `hooks install\|status\|uninstall` | Claude Code hooks that enforce the rules |
+
+**For agents** (`help` lists only what the caller's role allows):
+
 | Command | Needs | What it does |
 |---|---|---|
-| `init` | lead role | snapshot `target/` as `v0`, score baseline, take the lease |
-| `join [--role R] [--reset]` | — | register and create (or reset) your workspace |
-| `rebase` | — | re-apply your changes onto a newer accepted version |
-| `status` | — | the current state: roles, agents, open work, combinations to try, integrity check |
-| `log` · `show <exp>` · `diff <exp>` | — | every experiment · one in full · its code change |
-| `search` · `brief [<area>]` · `fixture <name>` | — | find prior work (`brief` with no area: every area and tag) |
-| `amend <exp> --<field> "..." [--tags a,b]` | author / lead | rewrite a plan's text or add tags (history kept) |
-| `post "<text>" [--to agent]` · `inbox` | — | messages, handoffs, reviews, decisions |
-| `claim <area> [--release]` | claim | reserve or release a research area |
-| `prereg <exp> --area --hypothesis --criteria [--tags]` | prereg | write the plan before results |
+| `status` | — | the current state (roles, agents, claims, open work, combinations to try, integrity check) and your unread messages |
+| `show [<exp\|area\|fixture>] [--diff]` | — | one thing in full, or an experiment's code change; with no name, every experiment, area and tag |
+| `search "<phrase>" ...` | — | ranked search over experiments, lessons, reviews and messages, with filters |
+| `post "<text>" [--to agent]` | — | message everyone, or one agent |
+| `prereg <exp> --area --tags --hypothesis --criteria [--from <exp>]` | prereg | write the plan before results; claims the area and starts from a clean accepted version (`--from`: plus that experiment's change). Again with the same id: rewrite the plan, until it has results |
 | `eval <exp> [--full]` | eval | snapshot and score your workspace (`--full`: every fixture) |
+| `combine <new-exp> <exp> [<exp> ...]` | prereg | merge experiments' changes into a new one |
 | `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
-| `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
-| `combine <new-exp> <exp> [<exp> ...]` | prereg + eval | merge experiments' changes into a new one |
-| `spawn <name>` · `retire <agent>` | spawn | manage your sub-agents |
 | `reject <exp> "<reason>" --lesson "<line>"` | author / lead | close a failed experiment |
+| `spawn <name> [--launch]` · `retire <agent>` | spawn | manage your sub-agents |
+| `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
 | `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
 | `lease [take\|give <agent>\|...]` · `assign <agent> <role>` | lease | manage the lead role (giving the lease to a non-lead swaps your roles) |
-| `prompt <name>` · `launch [--print] [--loop]` | — | start agents in any runtime (`--loop`: a fresh session per experiment) |
-| `help` | — | list every command |
-| `hooks install\|status\|uninstall` | — | Claude Code hooks that enforce the rules |
 
-Pass your identity with `--as <name>` or `ARPP_AGENT=<name>`.
+Agents name themselves with `--as <name>`. A launched agent's token decides who it really is.
 
 </details>
 
@@ -419,12 +423,15 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
    check. Roles are checked on every command. An agent that ignores arpp breaks nothing; its
    work simply never gets in.
 2. **The important things happen without being asked.** Every command ends with a short
-   notice when something needs attention ("2 unread (1 handoff) · workspace on v1, accepted
-   is v2 → arpp rebase"). `prereg` always shows the closest earlier work. Text is tidied as it
+   notice when something needs attention ("2 unread (1 handoff) → arpp status"). An area is
+   claimed automatically from `prereg` until the experiment is handed off or closed, so claims
+   are never forgotten. `prereg` always shows the closest earlier work. Text is tidied as it
    is stored: run-together words are split, the original is kept, and numbers are never touched
    (on 2,101 real research-log paragraphs, every number survived). Area and tag names are
    normalised.
-3. **Bypassing arpp is visible, or blocked.** The ledger is hash-chained, so editing any earlier
+3. **Bypassing arpp is visible, or blocked.** Every launched agent carries a secret token, so
+   it can act only as itself (and its own sub-agents), and the human's setup commands are
+   refused to it. The ledger is hash-chained, so editing any earlier
    event by hand breaks the chain, and stored snapshots are checked against their recorded
    hashes. Every `status` checks both. With `arpp hooks install`, Claude Code
    agents get their status and unread messages injected at session start. They also can't edit
@@ -492,8 +499,11 @@ relevant one. So arpp shows agents the closest earlier work and lets them judge 
 ## Limitations
 
 - All agents run on one machine, or on a shared filesystem with working `flock`.
-- Enforcement lives in the CLI. An agent with full shell access could bypass it, so use
-  sandboxes if you need hard guarantees.
+- Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
+  Tokens stop an agent from acting as another by mistake or by convenience, but all agents run
+  as the same OS user, so a determined one could read another's token from its process
+  environment, or write files directly. For hard guarantees, run each agent in its own
+  container with only its workspace writable.
 - Search is good, not perfect. On a real history of 118 experiments from a month-long
   multi-agent project, with terse notes full of run-together words, it found the
   experiment a later finding referred to in the top 5 for 41% of findings. It found a
@@ -540,7 +550,7 @@ and `python3 -m arpp` are the same entry point.
 | `search` | word + meaning search, embeddings, tags |
 | `combine` | merging experiments, overlap and synergy checks, suggestions |
 | `experiments` | workflows shared by commands: register, combine, evaluate, automatic re-check |
-| `reports` | status, experiment pages, briefs, fixture histories, views, inbox |
+| `reports` | status, experiment pages, area and fixture pages, views, unread messages |
 | `onboarding` | agent prompts and launching runtimes |
 | `text` | splitting run-together words, for search and when text is stored |
 | `commands/` | the CLI commands, grouped by user (setup, research, lead, reading, hooks); each module declares its own arguments |

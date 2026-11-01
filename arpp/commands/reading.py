@@ -1,14 +1,15 @@
-"""Reading the shared state: status, log, show, diff, search, brief, fixture, areas, tags."""
+"""Reading the shared state: status (with your unread messages), show and search."""
 import json
 import os
 
 from ..evaluation import rel
-from ..ledger import require_init, verify_chain
+from ..ledger import append, locked, require_init, verify_chain
 from ..paths import ROOT
 from ..reports import brief_md, build_status, experiment_md, fixture_md
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay
-from ..util import Fail, fmt, name_key
+from ..permissions import require_agent
+from ..util import Fail, fmt, iso, name_key
 from ..workspace import tree_diff, tree_hash, version_dir
 
 
@@ -29,8 +30,16 @@ def integrity_problems(s):
 
 def cmd_status(args, cfg):
     require_init()
-    s = replay()
-    print(build_status(cfg, s, args.agent or os.environ.get("ARPP_AGENT")), end="")
+    me = args.agent or os.environ.get("ARPP_AGENT")
+    with locked():
+        s = replay()
+        print(build_status(cfg, s, me), end="")
+        if me in s["agents"]:
+            try:
+                require_agent(args)                           # marking messages read is an action
+                append("read", me, upto=iso())
+            except Fail:
+                pass                                          # can't prove who it is: show, don't mark
     problems = integrity_problems(s)
     if not problems:
         print("\nIntegrity: ledger chain intact; every version and candidate snapshot matches its recorded hash")
@@ -39,37 +48,46 @@ def cmd_status(args, cfg):
     raise Fail(f"{len(problems)} integrity problem(s): someone changed shared state outside arpp")
 
 
-def cmd_log(args, cfg):
-    require_init()
-    s = replay()
-    print(f"{'exp':<22}{'agent':<16}{'area':<16}{'status':<12}{'dev':>9}{'worst':>9}  hypothesis")
+def log_table(s):
+    L = [f"{'exp':<22}{'agent':<16}{'area':<16}{'status':<12}{'dev':>9}{'worst':>9}  hypothesis"]
     for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
         last = last_eval(e) or {}
         mark = "⊕ " if e.get("parents") else ""
-        print(f"{e['id'][:21]:<22}{e['agent'][:15]:<16}{e['area'][:15]:<16}{e['status']:<12}"
-              f"{fmt(last.get('improvement'), True):>9}{fmt(last.get('worst_fixture'), True):>9}  "
-              f"{mark}{e['hypothesis'][:60]}")
-    print("\nversions: " + ", ".join(f"{v['id']}<-{v['exp'] or 'baseline'}" for v in s["versions"].values())
-          + f"   accepted: {s['accepted']}   (⊕ = combination)")
+        L.append(f"{e['id'][:21]:<22}{e['agent'][:15]:<16}{e['area'][:15]:<16}{e['status']:<12}"
+                 f"{fmt(last.get('improvement'), True):>9}{fmt(last.get('worst_fixture'), True):>9}  "
+                 f"{mark}{e['hypothesis'][:60]}")
+    L.append("\nversions: " + ", ".join(f"{v['id']}<-{v['exp'] or 'baseline'}" for v in s["versions"].values())
+             + f"   accepted: {s['accepted']}   (⊕ = combination)")
+    return "\n".join(L)
 
 
 def cmd_show(args, cfg):
+    """One thing in full: an experiment, an area or a fixture. With nothing named, every
+    experiment, area and tag."""
     require_init()
     s = replay()
-    e = s["experiments"].get(args.exp)
-    if not e:
-        hits = [d["id"] for _, d in Index(corpus(s, ("exp",))).query(args.exp)[:3]]
-        raise Fail(f"no experiment {args.exp}" + (f"; did you mean {', '.join(hits)}?" if hits else ""))
-    print(json.dumps(e, indent=2) if args.json else experiment_md(cfg, s, e).rstrip())
-
-
-def cmd_diff(args, cfg):
-    require_init()
-    e = replay()["experiments"].get(args.exp)
-    if not e or not e["evals"]:
-        raise Fail(f"{args.exp} has no evaluated candidate")
-    last = last_eval(e)
-    print(tree_diff(version_dir(last["base"]), ROOT / last["candidate"]) or "(no changes)")
+    name = args.name
+    if not name:
+        print(log_table(s) + "\n\n" + vocabulary(s))
+        return
+    e = s["experiments"].get(name)
+    if e and args.diff:
+        if not e["evals"]:
+            raise Fail(f"{name} has no evaluated candidate yet")
+        last = last_eval(e)
+        print(tree_diff(version_dir(last["base"]), ROOT / last["candidate"]) or "(no changes)")
+    elif e:
+        print(json.dumps(e, indent=2) if args.json else experiment_md(cfg, s, e).rstrip())
+    elif args.diff or args.json:
+        raise Fail(f"no experiment {name}; --diff and --json are for experiments")
+    elif name in cfg["fixtures"]["dev"] + cfg["fixtures"]["holdout"]:
+        print(fixture_md(cfg, s, name).rstrip())
+    elif name in known_areas(s) or norm_area(name) in known_areas(s):
+        print(brief_md(cfg, s, name if name in known_areas(s) else norm_area(name)).rstrip())
+    else:
+        hits = [d["id"] for _, d in Index(corpus(s, ("exp",))).query(name)[:3]] + similar_areas(s, norm_area(name))
+        raise Fail(f"nothing called {name!r}: not an experiment, area or fixture"
+                   + (f". Did you mean: {', '.join(hits)}?" if hits else " (`arpp show` lists them all)"))
 
 
 def search_filter(cfg, args):
@@ -127,29 +145,6 @@ def cmd_search(args, cfg):
         print(f"… {len(hits) - limit} more (--limit N)")
 
 
-def cmd_brief(args, cfg):
-    require_init()
-    s = replay()
-    if not args.area:
-        print(vocabulary(s))
-        return
-    area = args.area if args.area in known_areas(s) else norm_area(args.area)
-    if area not in known_areas(s):
-        near = similar_areas(s, area)
-        print(f"no experiments in '{area}' yet." + (f" Did you mean: {', '.join(near)}?" if near else ""))
-        print("known areas: " + (", ".join(sorted(known_areas(s))) or "none"))
-        return
-    print(brief_md(cfg, s, area).rstrip())
-
-
-def cmd_fixture(args, cfg):
-    require_init()
-    all_fx = cfg["fixtures"]["dev"] + cfg["fixtures"]["holdout"]
-    if args.name not in all_fx:
-        raise Fail(f"unknown fixture {args.name!r}; fixtures: {', '.join(all_fx)}")
-    print(fixture_md(cfg, replay(), args.name).rstrip())
-
-
 def vocabulary(s):
     """Every area (with counts and claims) and every tag: the names to reuse."""
     rows = ["areas:"]
@@ -168,14 +163,12 @@ def vocabulary(s):
 
 
 def register(add):
-    add("status", cmd_status, "the current state: accepted version, lease, roles, agents, open work, "
-                              "combinations worth trying, integrity check")
-    add("log", cmd_log, "table of every experiment, including failures")
-    p = add("show", cmd_show, "full record of one experiment")
-    p.add_argument("exp")
+    add("status", cmd_status, "the current state (accepted version, lease, roles, agents, claims, open work, "
+                              "combinations worth trying, integrity check) and your unread messages")
+    p = add("show", cmd_show, "one experiment, area or fixture in full; with no name, every experiment, area and tag")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")
     p.add_argument("--json", action="store_true")
-    p = add("diff", cmd_diff, "diff of an experiment's latest candidate against its base")
-    p.add_argument("exp")
     p = add("search", cmd_search, "ranked search over experiments, lessons, reviews and messages")
     p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")
     p.add_argument("--wide", action="store_true", help="more, looser results (default limit 30)")
@@ -187,9 +180,3 @@ def register(add):
     p.add_argument("--since", help="ISO timestamp, e.g. 2026-10-28")
     p.add_argument("--experiments", action="store_true", help="skip messages")
     p.add_argument("--limit", type=int, default=0)
-    p = add("brief", cmd_brief, "everything known about one area: claims, accepted, failures + lessons, "
-                                "messages; with no area, every area and tag in use")
-    p.add_argument("area", nargs="?")
-    p = add("fixture", cmd_fixture, "one fixture's score by version and the experiments that moved it")
-    p.add_argument("name")
-

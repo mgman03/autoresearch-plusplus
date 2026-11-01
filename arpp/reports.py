@@ -9,8 +9,8 @@ from .evaluation import evaluate, rel
 from .paths import STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
-from .state import (CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, outcome,
-                    role_seats)
+from .state import (CLOSED, FAILED, decision_text, known_areas, known_tags, last_eval, lease_holder, live_claims,
+                    outcome, role_seats)
 from .util import fmt, iso, now, parse_iso, slug
 from .workspace import version_dir
 
@@ -67,8 +67,9 @@ def evaluations_md(cfg, e):
 def brief_md(cfg, s, area):
     exps = sorted((e for e in s["experiments"].values() if e["area"] == area), key=lambda e: e["ts"])
     L = [f"# Area: {area}", ""]
-    c = s["claims"].get(area)
-    L.append(f"- **Claimed by:** {c['agent']} since {c['since']} — {c['note']}" if c else "- **Claimed by:** nobody")
+    c = live_claims(s, cfg).get(area)
+    L.append(f"- **Claimed by:** {c['agent']} (working on {c['exp']} since {c['since']})" if c
+             else "- **Claimed by:** nobody")
     near = similar_areas(s, area)
     if near:
         L.append(f"- **Similar area names:** {', '.join(near)} (check them too)")
@@ -171,7 +172,7 @@ def refresh_views(cfg, s):
 
 def index_md(s, areas, fixtures):
     L = ["# Research index (generated — do not edit)", "",
-         "Grep this directory, or use `arpp search`, `arpp brief <area>`, `arpp fixture <name>`.", "",
+         "Grep this directory, or use `arpp search` and `arpp show <experiment|area|fixture>`.", "",
          f"Accepted version: **{s['accepted']}**", "", "## Areas", ""]
     L += [f"- [{a}](areas/{slug(a)}.md): {n} experiments" for a, n in sorted(areas.items())] or ["- none yet"]
     tag_counts = known_tags(s)
@@ -207,6 +208,9 @@ def rotation_warnings(s, cfg):
     return out
 
 
+UNREAD_SHOWN = 20
+
+
 def build_status(cfg, s, me=None):
     acc = s["versions"][s["accepted"]]
     base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
@@ -225,15 +229,15 @@ def build_status(cfg, s, me=None):
         L.append(f"- {name} ({role_seats(s, name)}/{r['count'] or '∞'} seats, {how}): "
                  f"{', '.join(r['can']) or 'read and post only'}")
     L += ["", "## Agents", ""]
+    claims = live_claims(s, cfg)
     for a, info in sorted(s["agents"].items()):
         if info["retired"]:
             continue
-        stale = "" if info["base"] == s["accepted"] else " — STALE, run `arpp rebase`"
-        mine = [c for c, v in s["claims"].items() if v["agent"] == a]
+        mine = [c for c, v in claims.items() if v["agent"] == a]
         kind = f"sub-agent of {info['parent']}" if info["parent"] else info["role"]
-        L.append(f"- {a} ({kind}): workspace on {info['base']}{stale}; claims: {', '.join(mine) or 'none'}")
-    L += ["", "## Claimed areas", ""]
-    L += [f"- {k}: {v['agent']} — {v['note']}" for k, v in sorted(s["claims"].items())] or ["- none"]
+        L.append(f"- {a} ({kind}): workspace on {info['base']}; working in: {', '.join(mine) or 'nothing'}")
+    L += ["", "## Claimed areas (an area is claimed from prereg until handoff, accept or reject)", ""]
+    L += [f"- {k}: {v['agent']} ({v['exp']})" for k, v in sorted(claims.items())] or ["- none"]
     L += ["", "## Open experiments", ""]
     open_ = sorted((e for e in s["experiments"].values() if e["status"] not in CLOSED), key=lambda e: e["ts"])
     for e in open_:
@@ -255,8 +259,12 @@ def build_status(cfg, s, me=None):
     warn = rotation_warnings(s, cfg)
     if warn:
         L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
-    if me:
-        L += ["", f"## Unread for {me}: {len(inbox_lines(s, me))} (run `arpp inbox`)"]
+    if me in s["agents"]:
+        unread = inbox_lines(s, me)
+        L += ["", f"## Unread for {me} ({len(unread)}; now marked read)", ""]
+        L += [f"- {x}" for x in unread[-UNREAD_SHOWN:]] or ["- nothing new"]
+        if len(unread) > UNREAD_SHOWN:
+            L.append(f"- … {len(unread) - UNREAD_SHOWN} older ones: `arpp search --since <date>`")
     return "\n".join(L) + "\n"
 
 
@@ -273,9 +281,11 @@ def notices(cfg, s, agent):
         kinds = Counter({"handoff": "handoff", "review": "review"}.get(m["kind"], "decision" if m["kind"] in
                         ("accept", "reject", "rollback") else "message") for m in unread)
         out.append(f"{len(unread)} unread (" + ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k, n in kinds.items())
-                   + ") → arpp inbox")
-    if me["base"] != s["accepted"]:
-        out.append(f"workspace on {me['base']}, accepted is {s['accepted']} → arpp rebase")
+                   + ") → arpp status")
+    for e in [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED
+              and e["base"] != s["accepted"]][:2]:
+        out.append(f"{e['id']} is based on {e['base']}, accepted is {s['accepted']} → re-check it on top: "
+                   f"arpp combine {e['id']}-on-{s['accepted']} {e['id']}")
     out += [w.split(": ", 1)[1] for w in rotation_warnings(s, cfg) if w.startswith(agent + ":")]
     holder = s["lease"] and s["lease"]["holder"]
     if holder == agent:
@@ -298,6 +308,6 @@ def inbox_lines(s, agent, show_all=False):
         out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
     for d in s["decisions"]:
         if d["agent"] != agent and (show_all or d["ts"] > cursor):
-            hint = " — run `arpp rebase`" if d["kind"] in ("accept", "rollback") else ""
+            hint = " (your next prereg starts from it)" if d["kind"] in ("accept", "rollback") else ""
             out.append(f"{d['ts']}  {d['agent']} {decision_text(d)}{hint}")
     return sorted(out)
