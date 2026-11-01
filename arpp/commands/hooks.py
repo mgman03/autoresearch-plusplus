@@ -38,6 +38,7 @@ PY_OTHER_WRITE = re.compile(r"\.write_(?:text|bytes)\(|\bshutil\.|\bos\.(?:remov
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
 WRITES_ARGS = {"rm", "rmdir", "touch", "mkdir", "truncate", "tee", "mv", "unlink"}
 WRITES_LAST = {"cp", "ln", "install", "rsync"}
+SHELL_KEYWORDS = {"do", "then", "else", "if", "elif", "while", "until", "!", "{", "done", "fi", "}"}
 GIT_WRITES = {"checkout", "restore", "reset", "clean", "stash", "apply", "merge", "pull", "rebase", "switch"}
 WHOLE_FILE = re.compile(r"^\s*(?:cat|less|more)\s+([^\s|;&<>]+)\s*$")   # `cat x | grep` and the like pass
 SETTINGS = ROOT / ".claude" / "settings.json"
@@ -99,13 +100,23 @@ def write_targets(command, cwd):
         tokens = list(lex)
     except ValueError:
         return None
-    targets, words, code, cwd = [], [], [], Path(cwd)
+    targets, words, code, cwd, shell_vars = [], [], [], Path(cwd), {}
+
+    def expand(word):
+        """`word` with the variables set earlier in this command filled in (a loop variable
+        gives one result per value). Unknown variables are left for the final check."""
+        out = [word]
+        for name in sorted(shell_vars, key=len, reverse=True):
+            pat = re.compile(r"\$\{" + name + r"\}|\$" + name + r"(?!\w)")
+            out = [pat.sub(lambda _: v, w) for w in out for v in shell_vars[name]] if any(pat.search(w) for w in out) else out
+        return out
+
     tokens.append(";")
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in (">", ">>", ">|", "&>", "&>>") and i + 1 < len(tokens):
-            targets.append(cwd / tokens[i + 1])
+            targets += [cwd / t for t in expand(tokens[i + 1])]
             i += 2
             continue
         if tok in ("<", "<<", "<<<", "<<-"):
@@ -118,8 +129,19 @@ def write_targets(command, cwd):
             words.append(tok)
             i += 1
             continue
+        while words and words[0] in SHELL_KEYWORDS:           # do, then, if, while, ...
+            words.pop(0)
+        if words and all(re.match(r"^\w+=", w) for w in words):  # S=work/.scratch/me
+            for w in words:
+                name, value = w.split("=", 1)
+                shell_vars[name] = expand(value)[:1]
+            words = []
+        if words[:1] == ["for"] and len(words) > 2 and words[2] == "in":
+            shell_vars[words[1]] = [v for w in words[3:] for v in expand(w)]
+            words = []
         while words and re.match(r"^\w+=", words[0]):            # FOO=bar cmd
             words.pop(0)
+        words = [v for w in words for v in expand(w)]
         if words:
             prog = os.path.basename(words[0])
             args = [w for w in words[1:] if w and not w.startswith("-")]
@@ -145,7 +167,10 @@ def write_targets(command, cwd):
                 targets += written
         words, code = [], []
         i += 1
-    return [Path(os.path.expandvars(os.path.expanduser(str(t)))) for t in targets]
+    paths = [os.path.expandvars(os.path.expanduser(str(t))) for t in targets]
+    if any("$" in p or "`" in p for p in paths):                  # a variable we can't resolve
+        return None
+    return [Path(p) for p in paths]
 
 
 def python_writes(sources, cwd):
@@ -171,7 +196,7 @@ def shell_allowed(agent, command, cwd=ROOT):
     if ".arpp" in command or any(t in command for t in PROTECTED):
         return False
     own = workspace(agent).name
-    return all(m == own for m in re.findall(r"\bwork/([\w.+-]+)", command))
+    return all(m == own for m in re.findall(r"\bwork/(?:\.scratch/)?([\w.+-]+)", command))
 
 
 def line_count(path):

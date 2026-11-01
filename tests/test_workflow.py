@@ -242,7 +242,7 @@ class Workflow(unittest.TestCase):
         self.prereg("alice", "alice-x", "local-search")
         self.assertIn("claimed by alice", self.arpp("bob", "prereg", "bob-x", "--area", "local-search", "--hypothesis", "h",
                                 "--criteria", "c", "--tags", "t", ok=False))
-        self.assertIn("local-search: alice (alice-x)", self.arpp("lead", "status"))
+        self.assertRegex(self.arpp("lead", "status"), r"\*\*local-search\*\*: 1 tried · alice working on alice-x")
         self.arpp("alice", "reject", "alice-x", "dead end", "--lesson", "l")                     # closing frees it
         self.prereg("bob", "bob-x", "local-search")
         # a claim lapses after [workflow] claim_ttl_minutes without activity
@@ -539,14 +539,21 @@ class Workflow(unittest.TestCase):
                    "cp target/solve.py work/alice/solve.py && cat > work/alice/solve.py <<'EOF'\n"
                    "# rewrites research.toml > program.md\nimport math\nEOF",
                    "cd work/alice && rm -f a.rej b.orig", "python3 tools/plot.py > tools/out.txt",
-                   "grep -rn 'def solve' target/ arpp/ > /tmp/hits.txt"]:
+                   "grep -rn 'def solve' target/ arpp/ > /tmp/hits.txt",
+                   # shell and loop variables (a live lead was blocked on these)
+                   "S=work/.scratch/alice && mkdir -p $S/ablate && cp .arpp/candidates/x-r1/solve.py $S/ablate/solve.py",
+                   "S=work/.scratch/alice && sed -i '' 's/0.85/0.6/' $S/ablate/solve.py",
+                   "S=work/.scratch/alice; for c in $S/full $S/ablate; do python3 evaluate.py --candidate $c > $c/out.txt; done",
+                   "python3 arpp.py --as alice status > work/.scratch/alice/status.txt"]:
             self.assertEqual(self.hook("pre-tool", bash(ok))[0], 0, ok)
         for bad in ["cp work/alice/solve.py target/solve.py", "mv work/bob/solve.py work/alice/",
                     "cat > research.toml <<EOF\nx = 1\nEOF", "cd work && rm -rf bob", "git checkout .",
                     "tee -a .arpp/ledger.jsonl < x", "python3 -c \"open('research.toml', 'w')\"",
                     "touch work/alice/x; rm program.md", "sed -i -e s/a/b/ roles/lead.md",
                     "python3 - <<'EOF'\nopen('.arpp/ledger.jsonl', 'a').write('x')\nEOF",
-                    "cd work/alice && python3 -c \"open('../bob/solve.py', mode='w')\""]:
+                    "cd work/alice && python3 -c \"open('../bob/solve.py', mode='w')\"",
+                    "S=research.toml && echo x > $S", "for c in work/bob work/alice; do touch $c/x; done",
+                    "S=work/.scratch/bob && mkdir -p $S/x"]:
             self.assertEqual(self.hook("pre-tool", bash(bad))[0], 2, bad)
         self.assertEqual(self.hook("pre-tool", bash("cp work/alice/a.py work/alice/b.py"))[0], 0)
         self.assertEqual(self.hook("pre-tool", write("work/bob/solve.py"), agent=None)[0], 0)  # humans aren't policed

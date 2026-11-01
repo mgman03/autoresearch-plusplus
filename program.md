@@ -38,8 +38,12 @@ This file is the shared core. Also read `roles/<your role>.md`.
 ## Start of every session (and after every long wait)
 
 ```bash
-python3 arpp.py --as <you> status     # accepted version, claims, open work, your unread messages
+python3 arpp.py --as <you> status     # accepted version, open work, your unread messages
 ```
+
+`status` starts with **what has been tried, by area**: one line each with what was accepted
+(and by how much), what failed and the lessons, and who works there now. That is usually
+all you need to orient. Open `arpp show <area>` only for the area you are about to work in.
 
 Read `research.toml` once so you know the metric, fixtures and budget.
 

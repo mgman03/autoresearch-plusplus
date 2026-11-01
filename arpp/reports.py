@@ -101,6 +101,52 @@ def brief_md(cfg, s, area):
     return "\n".join(L) + "\n"
 
 
+OPEN_SHOWN = 15        # open experiments listed in status (the newest)
+OVERVIEW_AREAS = 25    # areas listed in the status overview (most recently active first)
+OVERVIEW_LESSONS = 2   # failure lessons quoted per area (the newest)
+
+
+def clip(text, n):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def area_overview(cfg, s):
+    """One line per area: what was tried, what got in (and by how much), what failed and why,
+    and who works there now. Built from the ledger, so the numbers are exact and it is never
+    stale; `arpp show <area>` has the full page."""
+    by_area = {}
+    for e in s["experiments"].values():
+        by_area.setdefault(e["area"], []).append(e)
+    claims = live_claims(s, cfg)
+    order = sorted(by_area, key=lambda a: max(e.get("active", e["ts"]) for e in by_area[a]), reverse=True)
+    L = []
+    for area in order[:OVERVIEW_AREAS]:
+        exps = sorted(by_area[area], key=lambda e: e.get("active", e["ts"]))
+        parts = [f"{len(exps)} tried"]
+        won = [e for e in exps if e["status"] == "accepted"]
+        if won:
+            parts.append("accepted " + ", ".join(
+                f"{e['id']} ({fmt(last_eval(e)['improvement'], True) if last_eval(e) else '?'})"
+                for e in won[-OVERVIEW_LESSONS * 2:]) + (f" (+{len(won) - OVERVIEW_LESSONS * 2} earlier)"
+                                                          if len(won) > OVERVIEW_LESSONS * 2 else ""))
+        failed = [e for e in exps if e["status"] in FAILED]
+        if failed:
+            lessons = [clip(e.get("lesson") or e.get("auto_lesson") or e.get("reason") or e["status"], 90)
+                       for e in failed[-OVERVIEW_LESSONS:]]
+            parts.append(f"{len(failed)} failed: " + "; ".join(lessons))
+        waiting = [e for e in exps if e["status"] in ("promising", "handed-off")]
+        if waiting:
+            parts.append("waiting: " + ", ".join(f"{e['id']} ({e['status']})" for e in waiting))
+        c = claims.get(area)
+        if c:
+            parts.append(f"{c['agent']} working on {c['exp']}")
+        L.append(f"- **{area}**: " + " · ".join(parts))
+    if len(order) > OVERVIEW_AREAS:
+        L.append(f"- … {len(order) - OVERVIEW_AREAS} older areas: `arpp show`")
+    return L
+
+
 def version_scores(s):
     """{version: {fixture: score}} reconstructed from the ledger (dev from evals, holdout from accepts)."""
     vs = {}
@@ -228,6 +274,8 @@ def build_status(cfg, s, me=None):
         how = "self-join" if r["self_join"] else "assigned only"
         L.append(f"- {name} ({role_seats(s, name)}/{r['count'] or '∞'} seats, {how}): "
                  f"{', '.join(r['can']) or 'read and post only'}")
+    L += ["", "## What has been tried, by area (`arpp show <area>` for the full page)", ""]
+    L += area_overview(cfg, s) or ["- nothing yet"]
     L += ["", "## Agents", ""]
     claims = live_claims(s, cfg)
     for a, info in sorted(s["agents"].items()):
@@ -236,11 +284,11 @@ def build_status(cfg, s, me=None):
         mine = [c for c, v in claims.items() if v["agent"] == a]
         kind = f"sub-agent of {info['parent']}" if info["parent"] else info["role"]
         L.append(f"- {a} ({kind}): workspace on {info['base']}; working in: {', '.join(mine) or 'nothing'}")
-    L += ["", "## Claimed areas (an area is claimed from prereg until handoff, accept or reject)", ""]
-    L += [f"- {k}: {v['agent']} ({v['exp']})" for k, v in sorted(claims.items())] or ["- none"]
-    L += ["", "## Open experiments", ""]
     open_ = sorted((e for e in s["experiments"].values() if e["status"] not in CLOSED), key=lambda e: e["ts"])
-    for e in open_:
+    L += ["", f"## Open experiments ({len(open_)})", ""]
+    if len(open_) > OPEN_SHOWN:
+        L.append(f"- … {len(open_) - OPEN_SHOWN} older ones: `arpp search --status <status>`")
+    for e in open_[-OPEN_SHOWN:]:
         last = last_eval(e)
         res = f"{last['verdict']} {fmt(last['improvement'], True)}" if last else "not evaluated"
         rv = ""
@@ -248,7 +296,8 @@ def build_status(cfg, s, me=None):
             ok, no = review_state(cfg, s, e, last["rev"])
             rv = f", reviews +{len(ok)}/-{len(no)}" if ok or no else ""
         lineage = f" [combines {' + '.join(e['parents'])}]" if e.get("parents") else ""
-        L.append(f"- {e['id']} ({e['agent']}, {e['area']}){lineage}: {e['status']} — {res}{rv} — {e['hypothesis']}")
+        L.append(f"- {e['id']} ({e['agent']}, {e['area']}){lineage}: {e['status']} — {res}{rv} — "
+                 f"{clip(e['hypothesis'], 120)}")
     if not open_:
         L.append("- none")
     pairs, rechecks = combine.suggestions(cfg, s, limit=5)

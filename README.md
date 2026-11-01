@@ -396,7 +396,7 @@ agents can grep it with their own tools.
 
 | Command | Needs | What it does |
 |---|---|---|
-| `status` | — | the current state (roles, agents, claims, open work, combinations to try, integrity check) and your unread messages |
+| `status` | — | the current state: a one-line-per-area overview of what was tried, accepted and failed (with lessons), agents, open work, combinations to try, integrity check, and your unread messages |
 | `show [<exp\|area\|fixture>] [--diff]` | — | one thing in full, or an experiment's code change; with no name, every experiment, area and tag |
 | `search "<phrase>" ...` | — | ranked search over experiments, lessons, reviews and messages, with filters |
 | `post "<text>" [--to agent]` | — | message everyone, or one agent |
@@ -491,6 +491,13 @@ of the rest. So arpp prints short results (`eval` lists only the fixtures that c
 and the rest is one `arpp show` away), and `launch --loop` replaces one ever-growing session
 with a fresh one per experiment. The read limit is there, off by default, for projects with
 huge source files.
+
+**Code does the summarising.** A new agent should not have to read the whole history. On a
+real 118-experiment history, reading everything (`status`, `show` and every area page) cost
+about 15,000 tokens. `status` now opens with one line per area, built from the ledger, so
+the numbers are exact and never stale: about 800 tokens for the same history. A small model
+writing a prose summary was considered and rejected: in an earlier test a small local model
+lost or changed a number in 41% of its rewrites, and one wrong summary misleads every agent.
 
 **Show, don't threshold.** On real research notes, no similarity cutoff reliably separated
 related work from unrelated work, but the top few results by rank usually included the
