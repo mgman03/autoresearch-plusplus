@@ -5,7 +5,7 @@ import os
 from ..evaluation import rel
 from ..ledger import require_init, verify_chain
 from ..paths import ROOT
-from ..reports import brief_md, experiment_md, fixture_md, write_checkpoint
+from ..reports import brief_md, build_status, experiment_md, fixture_md
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay
 from ..util import Fail, fmt, name_key
@@ -30,7 +30,7 @@ def integrity_problems(s):
 def cmd_status(args, cfg):
     require_init()
     s = replay()
-    print(write_checkpoint(cfg, s, args.agent or os.environ.get("ARPP_AGENT")), end="")
+    print(build_status(cfg, s, args.agent or os.environ.get("ARPP_AGENT")), end="")
     problems = integrity_problems(s)
     if problems:
         print("\n## ⚠ Integrity\n\n" + "\n".join(f"- {p}" for p in problems[:10]) + "\n\nRun `arpp verify` for details.")
@@ -175,7 +175,7 @@ def cmd_tags(args, cfg):
 
 
 def register(add):
-    add("status", cmd_status, "print and regenerate CHECKPOINT.md")
+    add("status", cmd_status, "the current state: accepted version, lease, agents, open work, suggestions")
     add("log", cmd_log, "table of every experiment, including failures")
     p = add("show", cmd_show, "full record of one experiment")
     p.add_argument("exp")

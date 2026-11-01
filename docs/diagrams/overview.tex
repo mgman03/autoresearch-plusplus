@@ -35,7 +35,7 @@
   \draw[flow] (cli.east |- cands.west) -- (cands.west);
 
   % generated views
-  \card{check}{14.4,-0.55}{muted}{\code{CHECKPOINT.md} + \code{views/}}{state, areas, fixtures as markdown}
+  \card{check}{14.4,-0.55}{muted}{\code{status} · \code{views/}}{current state, areas, fixtures}
   \card{inbox}{14.4,-2.2}{muted}{\code{search} · \code{brief} · \code{inbox}}{how agents find prior work}
   \draw[flow] (ledger.east) -- ++(0.75,0) |- (check.west);
   \draw[flow] (ledger.east) -- ++(0.75,0) |- (inbox.west);

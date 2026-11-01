@@ -14,4 +14,3 @@ RESULTS = STATE / "results"
 VIEWS = STATE / "views"
 WORK = ROOT / "work"
 AUTO_WORK = WORK / ".auto"      # workspaces of automatic re-checks (see combine.py)
-CHECKPOINT = ROOT / "CHECKPOINT.md"

@@ -5,7 +5,6 @@ from ..ledger import append, locked, require_init
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import LEDGER, ROOT, VERSIONS, WORK
 from ..permissions import caps_of, check_name, require, require_agent
-from ..reports import write_checkpoint
 from ..state import lease_holder, replay, role_seats
 from ..util import Fail
 from ..workspace import (apply_patch, backup, fresh_workspace, rel_path, snapshot, tree_diff, version_dir,
@@ -35,7 +34,6 @@ def cmd_init(args, cfg):
         print("BASELINE ERRORS (fix the evaluator before starting agents):\n  " + "\n  ".join(base["errors"]))
     else:
         print(score_table(cfg["fixtures"]["dev"], [("v0", base)]))
-    write_checkpoint(cfg, replay())
 
 
 def join_role(cfg, s, agent, args):

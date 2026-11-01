@@ -361,7 +361,6 @@ Three layers make this robust:
    |---|---|---|
    | `uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5` | 208 MB | default; best in the benchmark below |
    | `uv run --quiet tools/embed.py --model BAAI/bge-small-en-v1.5` | 63 MB | lighter, somewhat less accurate |
-   | `python3 tools/embed.py --backend ollama --model qwen3-embedding:0.6b` | 639 MB | via Ollama, no Python packages; tied with bge-base on real notes despite a much higher public benchmark score |
    | your own command | — | anything that reads a JSON list of strings and prints a JSON list of vectors |
    | `""` | — | word matching only, no dependencies |
 
@@ -399,7 +398,7 @@ agents can grep it with their own tools.
 | `lease` · `assign` · `handover` | lease | manage the lead role |
 | `prompt <name>` · `launch [--print]` | — | start agents in any runtime |
 | `verify` | — | check that nobody edited the ledger or snapshots by hand |
-| `hooks install\|status\|uninstall [--runtime claude\|gemini]` | — | runtime hooks that enforce the rules |
+| `hooks install\|status\|uninstall` | — | Claude Code hooks that enforce the rules |
 
 Pass your identity with `--as <name>` or `ARPP_AGENT=<name>`.
 
@@ -430,7 +429,6 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
 | Runtime | Session-start context | Blocking writes outside the workspace |
 |---|---|---|
 | Claude Code | `arpp hooks install` | `arpp hooks install` |
-| Gemini CLI | `arpp hooks install --runtime gemini` (untested) | same |
 | Codex | not available | no hooks; its sandbox can limit writes, but must leave `.arpp/` writable for arpp itself (untested) |
 
 The shell check is best effort; full isolation needs containers. For most swarms, layers 1
@@ -499,7 +497,7 @@ docs/diagrams/   TikZ sources for the figures (./build.sh)
 
 At runtime arpp creates `.arpp/` (ledger, immutable versions and candidates, cached scores
 and embeddings, generated views), `work/` (one private workspace per agent, `work/.auto/`
-for automatic re-checks) and `CHECKPOINT.md`. All three are git-ignored. Downloaded models
+for automatic re-checks). Both are git-ignored. Downloaded models
 live in `~/.cache/arpp/models`.
 
 <details>

@@ -2,7 +2,7 @@
 
 Everything shared lives in .arpp/. The ledger (.arpp/ledger.jsonl) is append-only and is
 the single source of truth; state is rebuilt by replaying it (see state.py). Versions and
-candidates are immutable snapshots. CHECKPOINT.md and .arpp/views/ are generated.
+candidates are immutable snapshots. .arpp/views/ is generated markdown for reading.
 
 Module map, from the bottom up:
   paths, util, config     where things live, small helpers, research.toml

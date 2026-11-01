@@ -6,7 +6,6 @@ from ..experiments import auto_recheck
 from ..ledger import append, locked, require_init
 from ..paths import ROOT
 from ..permissions import caps_of, require, require_agent, require_lease, review_state
-from ..reports import write_checkpoint
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail, fmt
 from ..workspace import snapshot, version_dir
@@ -84,7 +83,6 @@ def cmd_accept(args, cfg):
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     if superseded:
         print(f"superseded (their changes are now part of {v}): {', '.join(superseded)}")
-    write_checkpoint(cfg, replay())
     auto_recheck(cfg, agent, args.exp, v, base_v)
 
 
@@ -100,7 +98,6 @@ def cmd_rollback(args, cfg):
             raise Fail("no rollback target; pass a version id (see `arpp log`)")
         append("rollback", agent, version=target, previous=s["accepted"], reason=args.reason)
     print(f"accepted is now {target}")
-    write_checkpoint(cfg, replay())
 
 
 def cmd_lease(args, cfg):

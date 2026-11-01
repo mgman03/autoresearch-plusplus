@@ -22,7 +22,7 @@ core. Also read `roles/<your role>.md`. See all roles with `python3 arpp.py role
 ## Start of every session (and after every long wait)
 
 ```bash
-python3 arpp.py status       # regenerates CHECKPOINT.md: accepted version, lease, claims, open work
+python3 arpp.py status       # accepted version, lease, claims, open work, suggestions
 python3 arpp.py inbox        # messages, handoffs and decisions since you last looked
 python3 arpp.py log          # every experiment so far, including the failures
 ```
@@ -215,7 +215,7 @@ find. `prereg` warns when it sees run-together words.
 
 ## Never
 
-- Edit `.arpp/`, `CHECKPOINT.md`, `research.toml`, `program.md` or the evaluator.
+- Edit `.arpp/`, `research.toml`, `program.md` or the evaluator.
 - Act outside your role, act as another agent (always use your own `--as`), or take the
   lease without being handed it.
 - Report a result you did not measure, or present a dev-only gain as final.

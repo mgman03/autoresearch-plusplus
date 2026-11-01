@@ -7,9 +7,8 @@
                     tools/) are blocked, as are shell commands that write to shared state
 
 Hooks know who the agent is from ARPP_AGENT, which `arpp launch` sets. Without it they do
-nothing, so a human working in the same folder is never blocked. Gemini CLI has an
-equivalent hook system (--runtime gemini, untested); Codex has none (its sandbox can limit
-writes, but arpp itself needs .arpp/ writable).
+nothing, so a human working in the same folder is never blocked. Only Claude Code is supported:
+other runtimes' hook systems are not verified (Codex has none).
 """
 import json
 import os
@@ -24,18 +23,15 @@ from ..state import CLOSED, last_eval, replay
 from ..util import fmt
 from ..workspace import workspace
 
-FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "write_file", "replace"}
-SHELL_TOOLS = {"Bash", "run_shell_command"}
+FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
                        r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\(.*['\"][wa])")
-PROTECTED = ("research.toml", "program.md", "roles/", "target/", "CHECKPOINT.md", "arpp.py", "arpp/")
-SETTINGS = {"claude": ROOT / ".claude" / "settings.json", "gemini": ROOT / ".gemini" / "settings.json"}
-HOOK_CMD = {"claude": 'python3 "$CLAUDE_PROJECT_DIR/arpp.py" hook {event}',
-            "gemini": 'python3 "$GEMINI_PROJECT_DIR/arpp.py" hook {event}'}
-EVENTS = {"claude": {"SessionStart": ("startup|resume|clear|compact", "session-start"),
-                     "PreToolUse": ("Write|Edit|MultiEdit|NotebookEdit|Bash", "pre-tool")},
-          "gemini": {"SessionStart": ("startup|resume|clear", "session-start"),
-                     "BeforeTool": ("write_file|replace|run_shell_command", "pre-tool")}}
+PROTECTED = ("research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
+SETTINGS = ROOT / ".claude" / "settings.json"
+HOOK_CMD = 'python3 "$CLAUDE_PROJECT_DIR/arpp.py" hook {event}'
+EVENTS = {"SessionStart": ("startup|resume|clear|compact", "session-start"),
+          "PreToolUse": ("Write|Edit|MultiEdit|NotebookEdit|Bash", "pre-tool")}
 
 
 def current_agent():
@@ -116,7 +112,7 @@ def cmd_hook(args, cfg):
         reason = pre_tool_decision(agent, event)
         if reason:
             print(reason, file=sys.stderr)
-            raise SystemExit(2)                       # exit code 2 = block, for Claude Code and Gemini CLI
+            raise SystemExit(2)                       # exit code 2 = block (Claude Code hooks)
 
 
 # ---------------------------------------------------------------- installing them
@@ -126,7 +122,7 @@ def ours(entry):
 
 
 def cmd_hooks(args, cfg):
-    path = SETTINGS[args.runtime]
+    path = SETTINGS
     settings = json.loads(path.read_text()) if path.exists() else {}
     hooks = settings.setdefault("hooks", {})
     if args.action == "status":
@@ -138,10 +134,8 @@ def cmd_hooks(args, cfg):
         if not hooks[ev]:
             del hooks[ev]
     if args.action == "install":
-        for ev, (matcher, name) in EVENTS[args.runtime].items():
-            hook = {"type": "command", "command": HOOK_CMD[args.runtime].format(event=name)}
-            if args.runtime == "gemini":
-                hook["name"] = f"arpp-{name}"
+        for ev, (matcher, name) in EVENTS.items():
+            hook = {"type": "command", "command": HOOK_CMD.format(event=name)}
             hooks.setdefault(ev, []).append({"matcher": matcher, "hooks": [hook]})
     if not hooks:
         del settings["hooks"]
@@ -149,13 +143,10 @@ def cmd_hooks(args, cfg):
     path.write_text(json.dumps(settings, indent=2) + "\n")
     verb = "installed" if args.action == "install" else "removed"
     print(f"arpp hooks {verb} in {path.relative_to(ROOT)} (other settings and hooks kept)")
-    if args.action == "install" and args.runtime == "gemini":
-        print("note: the Gemini CLI hook format is documented less precisely than Claude Code's; check `/hooks` there")
 
 
 def register(add):
     p = add("hook", cmd_hook, "called by runtime hooks (session-start, pre-tool); not for direct use")
     p.add_argument("event", choices=["session-start", "pre-tool"])
-    p = add("hooks", cmd_hooks, "install | status | uninstall the runtime hooks that enforce arpp's rules")
+    p = add("hooks", cmd_hooks, "install | status | uninstall the Claude Code hooks that enforce arpp's rules")
     p.add_argument("action", choices=["install", "status", "uninstall"])
-    p.add_argument("--runtime", choices=sorted(SETTINGS), default="claude")
