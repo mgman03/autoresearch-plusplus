@@ -16,6 +16,11 @@ def workspace(name):
     return WORK / name.replace("/", "--")
 
 
+def scratch(name):
+    """Notes, logs and analysis scripts: outside the workspace, so never part of a snapshot."""
+    return WORK / ".scratch" / name.replace("/", "--")
+
+
 def version_dir(v):
     return VERSIONS / v
 

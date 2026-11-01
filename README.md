@@ -429,7 +429,7 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
    event by hand breaks the chain, and stored snapshots are checked against their recorded
    hashes. `arpp verify` and every `status` report it. With `arpp hooks install`, Claude Code
    agents get their status and unread messages injected at session start. They also can't edit
-   files outside their own workspace (and `tools/`), and are stopped from running shell
+   files outside their own workspace, scratch folder and `tools/`, and are stopped from running shell
    commands that write to shared state. Optionally (`[context] max_read_lines`), they can't
    read a long file whole either, only the range they need. Hooks only apply to agents
    started with `ARPP_AGENT` set, so a human working in the folder is never blocked.
@@ -520,7 +520,7 @@ docs/diagrams/   TikZ sources for the figures (./build.sh)
 ```
 
 At runtime arpp creates `.arpp/` (ledger, immutable versions and candidates, cached scores
-and embeddings, generated views), `work/` (one private workspace per agent, `work/.auto/`
+and embeddings, generated views), `work/` (one private workspace per agent, a scratch folder each in `work/.scratch/`, `work/.auto/`
 for automatic re-checks). Both are git-ignored. Downloaded models
 live in `~/.cache/arpp/models`.
 

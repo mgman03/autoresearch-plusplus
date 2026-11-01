@@ -448,6 +448,10 @@ class Workflow(unittest.TestCase):
         bash = lambda cmd: {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": cmd}}
         self.assertEqual(self.hook("pre-tool", write("work/alice/solve.py"))[0], 0)       # own workspace
         self.assertEqual(self.hook("pre-tool", write("tools/plot.py"))[0], 0)             # shared tools
+        self.assertTrue((self.dir / "work/.scratch/alice").is_dir())                     # made by join
+        self.assertEqual(self.hook("pre-tool", write("work/.scratch/alice/notes.md"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("python3 arpp.py --as alice log > work/.scratch/alice/log.txt"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", write("work/.scratch/bob/notes.md"))[0], 2)  # not someone else's
         self.assertEqual(self.hook("pre-tool", write("/tmp/scratch.txt"))[0], 0)          # outside the project
         code, out = self.hook("pre-tool", write("work/bob/solve.py"))
         self.assertEqual(code, 2)

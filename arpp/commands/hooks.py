@@ -24,7 +24,7 @@ from ..paths import ROOT
 from ..reports import inbox_lines, notices
 from ..state import CLOSED, last_eval, replay
 from ..util import fmt
-from ..workspace import workspace
+from ..workspace import scratch, workspace
 
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
@@ -74,12 +74,12 @@ def session_context(cfg, agent):
 
 
 def edit_allowed(agent, path):
-    """Inside the project, an agent may only write to its own workspace and tools/."""
+    """Inside the project, an agent may only write to its own workspace, its scratch folder and tools/."""
     p = Path(path).resolve()
     root = ROOT.resolve()
     if root not in p.parents and p != root:
         return True                                   # outside the project: scratch space, not ours to police
-    allowed = [workspace(agent).resolve(), (ROOT / "tools").resolve()]
+    allowed = [workspace(agent).resolve(), scratch(agent).resolve(), (ROOT / "tools").resolve()]
     return any(a == p or a in p.parents for a in allowed)
 
 

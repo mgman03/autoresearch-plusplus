@@ -206,8 +206,11 @@ find. `prereg` warns when it sees run-together words.
   never happens cannot show that it was repaired.
 - **Protect what already works.** Read the worst-fixture number, not only the mean.
 - **When stuck, build better tools, not more variants.** Write an analysis script, a
-  visualiser or a smaller reproduction. Keep tools in your workspace or `tools/`, and
-  tell the others about them with `arpp post`.
+  visualiser or a smaller reproduction. Keep it in `tools/` if others can use it, and
+  tell them with `arpp post`.
+- **Scratch goes in `work/.scratch/<you>/`.** Notes, logs, diffs and one-off scripts
+  belong there, not in `/tmp` (shared with every other process on the machine) and not
+  in your workspace (everything there becomes part of your evaluated candidate).
 - **Respect the budget.** `eval` refuses when the hourly budget is spent. Use the wait
   to analyse instead of retrying.
 - **Communicate briefly and through arpp.** `arpp post "<finding>"` for things the
@@ -216,7 +219,7 @@ find. `prereg` warns when it sees run-together words.
 - **Keep your context small.** Everything you read stays in your context and is paid for
   again on every later turn, which makes long sessions expensive. Read the part of a
   file you need (`grep -n` first, then that range), not the whole file. Send long output
-  (test logs, tracebacks, match logs) to a file in your workspace and `grep` or `tail` it.
+  (test logs, tracebacks, match logs) to a file in your scratch folder and `grep` or `tail` it.
   Prefer arpp's summaries (`brief`, `show`, `search`) to scrolling through raw results. If
   you were started with `arpp launch --loop`, finish one experiment per session and then
   end it: the next session starts with your status, unread messages and open experiments.

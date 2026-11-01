@@ -11,8 +11,8 @@ from ..permissions import caps_of, check_name, require, require_agent
 from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
 from ..util import Fail, slug
-from ..workspace import (apply_patch, backup, fresh_workspace, rel_path, snapshot, tree_diff, version_dir,
-                         workspace, writable_copy)
+from ..workspace import (apply_patch, backup, fresh_workspace, rel_path, scratch, snapshot, tree_diff,
+                         version_dir, workspace, writable_copy)
 
 
 def cmd_init(args, cfg):
@@ -78,8 +78,10 @@ def cmd_join(args, cfg):
         if ws.exists() and not args.reset and a and not a["retired"]:
             raise Fail(f"{rel_path(ws)} exists; use --reset to replace it with the accepted version")
         fresh_workspace(ws, s["accepted"])
+        scratch(agent).mkdir(parents=True, exist_ok=True)
         append("join", agent, version=s["accepted"], role=role)
-    print(f"{agent} ({role}): workspace {rel_path(ws)}/ = {s['accepted']}. Edit files there only.")
+    print(f"{agent} ({role}): workspace {rel_path(ws)}/ = {s['accepted']}. Edit files there only; "
+          f"put notes, logs and scripts in {rel_path(scratch(agent))}/.")
 
 
 def cmd_rebase(args, cfg):
@@ -124,6 +126,7 @@ def cmd_spawn(args, cfg):
             raise Fail(f"{agent} already has {len(live)} sub-agents (max {cfg['workflow']['max_subagents']}); retire one")
         ws = workspace(child)
         fresh_workspace(ws, s["accepted"])
+        scratch(child).mkdir(parents=True, exist_ok=True)
         append("spawn", agent, child=child, version=s["accepted"], evals_per_hour=args.evals, task=args.task)
     s = replay()
     print(f"spawned {child} (workspace {rel_path(ws)}/, caps: {', '.join(sorted(caps_of(s, cfg, child)))})")
