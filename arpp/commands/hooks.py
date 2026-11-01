@@ -15,6 +15,7 @@ other runtimes' hook systems are not verified (Codex has none).
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -30,6 +31,13 @@ SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
                        r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\(.*['\"][wa])")
 PROTECTED = ("research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
+HARMLESS = re.compile(r"\d*>&\d+|&?\d*>>?\s*/dev/null")       # 2>&1, >/dev/null: no file is written
+HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2)([^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
+PY_WRITE = re.compile(r"open\(.*['\"][wa]")                     # python -c "open(..., 'w')": can't tell where
+SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", "\n"}
+WRITES_ARGS = {"rm", "rmdir", "touch", "mkdir", "truncate", "tee", "mv", "unlink"}
+WRITES_LAST = {"cp", "ln", "install", "rsync"}
+GIT_WRITES = {"checkout", "restore", "reset", "clean", "stash", "apply", "merge", "pull", "rebase", "switch"}
 WHOLE_FILE = re.compile(r"^\s*(?:cat|less|more)\s+([^\s|;&<>]+)\s*$")   # `cat x | grep` and the like pass
 SETTINGS = ROOT / ".claude" / "settings.json"
 HOOK_CMD = 'python3 "$CLAUDE_PROJECT_DIR/arpp.py" hook {event}'
@@ -74,9 +82,65 @@ def edit_allowed(agent, path):
     return any(a == p or a in p.parents for a in allowed)
 
 
-def shell_allowed(agent, command):
-    """Best effort: refuse shell commands that look like they write to shared state."""
-    if not WRITE_OPS.search(command):
+def write_targets(command, cwd):
+    """The paths a shell command writes to, or None when that can't be told from the text.
+    Quoted text and heredoc bodies are data, not commands, so they are never mistaken for writes."""
+    if PY_WRITE.search(command):
+        return None
+    text = HEREDOC.sub(r"\1\4", HARMLESS.sub(" ", command))
+    text = re.sub(r"(?<![\w\-])\d+(?=>)", "", text)                   # 2>file: the fd number is not an argument
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        tokens = list(lex)
+    except ValueError:
+        return None
+    targets, words, cwd = [], [], Path(cwd)
+    tokens.append(";")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in (">", ">>", ">|", "&>", "&>>") and i + 1 < len(tokens):
+            targets.append(cwd / tokens[i + 1])
+            i += 2
+            continue
+        if tok in ("<", "<<", "<<<", "<<-"):
+            i += 2
+            continue
+        if tok not in SEPARATORS:
+            words.append(tok)
+            i += 1
+            continue
+        while words and re.match(r"^\w+=", words[0]):            # FOO=bar cmd
+            words.pop(0)
+        if words:
+            prog = os.path.basename(words[0])
+            args = [w for w in words[1:] if w and not w.startswith("-")]
+            if prog == "cd":
+                cwd = cwd / os.path.expanduser(args[0]) if args else Path.home()
+            elif prog in WRITES_ARGS:
+                targets += [cwd / a for a in args]
+            elif prog == "chmod":
+                targets += [cwd / a for a in args[1:]]
+            elif prog in WRITES_LAST:
+                targets += [cwd / a for a in args[-1:]]
+            elif prog == "sed" and any(w.startswith("-i") for w in words):
+                targets += [cwd / a for a in (args if any(w == "-e" for w in words) else args[1:])]
+            elif prog == "dd":
+                targets += [cwd / a[3:] for a in args if a.startswith("of=")]
+            elif prog == "git" and GIT_WRITES & set(args):
+                targets.append(cwd)
+        words = []
+        i += 1
+    return [Path(os.path.expandvars(os.path.expanduser(str(t)))) for t in targets]
+
+
+def shell_allowed(agent, command, cwd=ROOT):
+    """Best effort: a shell command may only write where the agent may edit (its workspace and tools/)."""
+    targets = write_targets(command, cwd)
+    if targets is not None:
+        return all(edit_allowed(agent, t) for t in targets)
+    if not WRITE_OPS.search(command):                             # can't parse it: fall back to keywords
         return True
     if ".arpp" in command or any(t in command for t in PROTECTED):
         return False
@@ -120,7 +184,7 @@ def pre_tool_decision(agent, event, max_lines=0):
         if path and not edit_allowed(agent, Path(cwd) / path):
             return (f"arpp: {agent} may only edit files in {workspace(agent).relative_to(ROOT)}/ (and tools/). "
                     "Shared state changes go through arpp commands: prereg, eval, post, amend, ...")
-    if tool in SHELL_TOOLS and not shell_allowed(agent, args.get("command", "")):
+    if tool in SHELL_TOOLS and not shell_allowed(agent, args.get("command", ""), cwd):
         return (f"arpp: this command seems to write to shared state (.arpp/, config, instructions, the target or "
                 f"another agent's workspace). {agent} may only write to its own workspace; use arpp commands "
                 "for everything shared. If this is a false alarm, write the file from inside your workspace.")

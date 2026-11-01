@@ -10,9 +10,10 @@ from .util import Fail
 from .workspace import rel_path, workspace
 
 
-ONE_EXPERIMENT = ("Work through one experiment (until it is handed off, accepted or rejected), then end your "
-                  "session: a fresh one starts automatically with your status, so nothing is lost and your "
-                  "context stays small.")
+ONE_EXPERIMENT = ("Each session takes one experiment to a handoff, acceptance or rejection: continue your open "
+                  "experiment if it still needs work, otherwise start the next one. Then end the session: a "
+                  "fresh one starts automatically with your status, so nothing is lost and your context stays "
+                  "small.")
 
 
 def onboarding(cfg, s, name, loop=False):
@@ -24,8 +25,8 @@ def onboarding(cfg, s, name, loop=False):
     arpp = f"python3 arpp.py --as {name}"
     join = "" if a else f"First run `{arpp} join`. "
     if loop:  # the prompt is reused for every session, so the first one joins and later ones must not reset
-        join = (f"If `{arpp} status` does not list you yet, run `{arpp} join` first (never with --reset: your "
-                "workspace carries over between sessions). ")
+        join = (f"If `{arpp} status` does not list you yet, run `{arpp} join` first. Don't use join --reset just "
+                "to start a session: your workspace carries over from the last one. ")
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
     return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
             f"Run every coordination command as `{arpp} ...`. {join}Then read program.md{prompt} and "

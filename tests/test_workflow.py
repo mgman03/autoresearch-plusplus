@@ -178,8 +178,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("role 'reviewer'", self.arpp("lead", "prompt", "rita"))
         out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
         self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
-        self.assertIn("Work through one experiment", out)
-        self.assertIn("never with --reset", out)                       # later sessions keep the workspace
+        self.assertIn("Each session takes one experiment", out)
+        self.assertIn("otherwise start the next one", out)
+        self.assertIn("Don", out)
+        self.assertIn("use join --reset just", out)                       # later sessions keep the workspace
         self.assertNotIn("Keep going until the human stops you", out)
 
     def test_eval_prints_only_the_biggest_changes(self):
@@ -432,6 +434,23 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.hook("pre-tool", bash("sed -i '' s/a/b/ work/bob/solve.py"))[0], 2)
         self.assertEqual(self.hook("pre-tool", bash("cat .arpp/views/INDEX.md"))[0], 0)   # reading is fine
         self.assertEqual(self.hook("pre-tool", bash("python3 arpp.py --as alice post hi"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("python3 arpp.py --as alice log 2>&1 | head"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("cat program.md 2>/dev/null"))[0], 0)
+        self.assertEqual(self.hook("pre-tool", bash("echo x 2>&1 > research.toml"))[0], 2)     # still a write
+        # Commands a live agent was wrongly blocked on: quoted text, heredoc bodies and read-only uses
+        # of protected paths are not writes.
+        for ok in ['python3 arpp.py --as alice prereg x --hypothesis "beats target/ by > 2%" --criteria "rm noise"',
+                   "rm -f work/alice/solve.py.rej && python3 arpp.py --as alice eval x 2>&1 | tail -15",
+                   "cp target/solve.py work/alice/solve.py && cat > work/alice/solve.py <<'EOF'\n"
+                   "# rewrites research.toml > program.md\nimport math\nEOF",
+                   "cd work/alice && rm -f a.rej b.orig", "python3 tools/plot.py > tools/out.txt",
+                   "grep -rn 'def solve' target/ arpp/ > /tmp/hits.txt"]:
+            self.assertEqual(self.hook("pre-tool", bash(ok))[0], 0, ok)
+        for bad in ["cp work/alice/solve.py target/solve.py", "mv work/bob/solve.py work/alice/",
+                    "cat > research.toml <<EOF\nx = 1\nEOF", "cd work && rm -rf bob", "git checkout .",
+                    "tee -a .arpp/ledger.jsonl < x", "python3 -c \"open('research.toml', 'w')\"",
+                    "touch work/alice/x; rm program.md", "sed -i -e s/a/b/ roles/lead.md"]:
+            self.assertEqual(self.hook("pre-tool", bash(bad))[0], 2, bad)
         self.assertEqual(self.hook("pre-tool", bash("cp work/alice/a.py work/alice/b.py"))[0], 0)
         self.assertEqual(self.hook("pre-tool", write("work/bob/solve.py"), agent=None)[0], 0)  # humans aren't policed
 
