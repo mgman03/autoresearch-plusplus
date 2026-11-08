@@ -142,6 +142,25 @@ class Combine(unittest.TestCase):
         self.assertNotIn("superseded", self.arpp("lead", "show", "E").split("**Status:**")[-1].split("\n")[0])
         self.assertNotIn("failed", self.arpp("lead", "show", "area-b2").lower().split("accepted")[0])
 
+    def test_accept_closes_rival_implementations_by_score(self):
+        self.experiment("alice", "A", "area-a", "a.txt")                                   # fa 1 -> 2
+        self.experiment("bob", "R", "area-r", "a.txt", new="line2 also GOOD\n")            # rival: same line, fa 2
+        self.experiment("bob", "R2", "area-r2", "a.txt", new="line2 GOOD GOOD\n")          # same line, fa 3: better
+        self.experiment("bob", "S", "area-s", "a.txt", old="line10\n", new="line10 GOOD\n")  # elsewhere: may stack
+        self.experiment("bob", "B", "area-b", "b.txt")                                     # fb: something else
+        out = self.arpp("lead", "accept", "A")
+        self.assertIn("superseded (rivals: v1 scores at least as well on every fixture they improved, and they "
+                      "change the same code; their authors are told): R\n", out)
+        self.assertIn("their changes merge cleanly, so they may stack; their authors are asked to re-check or "
+                      "reject: S", out)
+        self.assertIn("Superseded by:** A (the version accepted with it scores at least as well on fa)",
+                      self.arpp("lead", "show", "R"))
+        for still_open in ("R2", "S", "B"):
+            self.assertNotIn("superseded", self.arpp("lead", "show", still_open).split("**Status:**")[1].split("\n")[0])
+        inbox = self.arpp("bob", "status")
+        self.assertIn("closed R as superseded: v1 scores at least as well on fa", inbox)
+        self.assertIn("v1 is already as good as S on fa, but your change merges cleanly", inbox)
+
     def test_history_is_kept_as_git_commits(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.arpp("lead", "accept", "A")

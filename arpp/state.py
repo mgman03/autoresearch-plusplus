@@ -139,6 +139,19 @@ def _accept(s, ev):
         parent = s["experiments"][p]
         if parent["status"] not in CLOSED:
             parent["status"], parent["superseded_by"] = "superseded", ev["exp"]
+    for p, fixtures in (ev.get("covered") or {}).items():
+        x = s["experiments"][p]
+        x["covered"] = fixtures
+        s["messages"].append({"ts": ev["ts"], "kind": "msg", "agent": ev["agent"], "to": x["agent"], "exp": p,
+                              "text": f"closed {p} as superseded: {ev['version']} scores at least as well on "
+                                      f"{', '.join(fixtures)}. If it does something the fixtures don't measure, "
+                                      f"re-check it on top: arpp combine {p}-on-{ev['version']} {p}"})
+    for p, fixtures in (ev.get("may_stack") or {}).items():
+        x = s["experiments"][p]
+        s["messages"].append({"ts": ev["ts"], "kind": "msg", "agent": ev["agent"], "to": x["agent"], "exp": p,
+                              "text": f"{ev['version']} is already as good as {p} on {', '.join(fixtures)}, but "
+                                      f"your change merges cleanly, so the two may stack. Re-check it on top "
+                                      f"(arpp combine {p}-on-{ev['version']} {p}) or reject it"})
     s["decisions"].append(ev)
 
 

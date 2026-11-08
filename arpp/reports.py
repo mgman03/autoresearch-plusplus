@@ -30,7 +30,9 @@ def experiment_md(cfg, s, e):
         L.append("- **Amended:** " + "; ".join(f"{a['ts']} by {a['agent']} ({', '.join(a['fields'])})"
                                                for a in e["amendments"]))
     if e.get("superseded_by"):
-        L.append(f"- **Superseded by:** {e['superseded_by']} (its change is already part of the version accepted with it)")
+        why = (f"the version accepted with it scores at least as well on {', '.join(e['covered'])}" if e.get("covered")
+               else "its change is already part of the version accepted with it")
+        L.append(f"- **Superseded by:** {e['superseded_by']} ({why})")
     L += ["", "## Plan", ""]
     L += [f"- **{k.title()}:** {e[k]}" for k in ("evidence", "hypothesis", "change", "criteria", "risks") if e.get(k)]
     if e["evals"]:
@@ -75,7 +77,7 @@ def brief_md(cfg, s, area):
         L.append(f"- **Similar area names:** {', '.join(near)} (check them too)")
     groups = [("Accepted changes", [e for e in exps if e["status"] == "accepted"]),
               ("Failed attempts and their lessons", [e for e in exps if e["status"] in FAILED]),
-              ("Superseded by combinations", [e for e in exps if e["status"] == "superseded"]),
+              ("Superseded", [e for e in exps if e["status"] == "superseded"]),
               ("Open", [e for e in exps if e["status"] not in CLOSED | FAILED])]
     for title, items in groups:
         if items or title != "Superseded by combinations":

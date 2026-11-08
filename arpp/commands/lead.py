@@ -3,14 +3,14 @@ import shutil
 from pathlib import Path
 
 from .. import history
-from ..evaluation import budget_check, compare, evaluate, score_table
+from ..evaluation import budget_check, compare, evaluate, rel, score_table
 from ..experiments import auto_recheck
 from ..ledger import append, locked, require_init
 from ..paths import ROOT
 from ..permissions import caps_of, require, require_agent, require_lease, review_state
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail, fmt
-from ..workspace import contains_change, snapshot, tree_hash, version_dir
+from ..workspace import contains_change, merge_change, snapshot, tree_hash, version_dir
 
 
 def acceptance_gates(cfg, s, e, override):
@@ -62,6 +62,29 @@ def already_included(s, version, skip):
     return out
 
 
+def covered(cfg, s, version, new_scores, skip):
+    """Open experiments the new version makes redundant by score: they improved at least one
+    fixture, and the new version is at least as good on every fixture they improved. This
+    catches rival implementations of the same thing, which share no code.
+
+    Two different improvements to the same fixture often stack, so a covered experiment is
+    only closed when its change also conflicts with the new version (it rewrote the same
+    code: a rival). One that merges cleanly may still add to it; its author is told instead.
+    Returns ({id: fixtures} to close, {id: fixtures} to tell)."""
+    rivals, may_stack = {}, {}
+    for e in s["experiments"].values():
+        last = last_eval(e)
+        if e["id"] == skip or e["status"] in CLOSED or not last or last["verdict"] == "invalid":
+            continue
+        base, scores = last.get("base_scores") or {}, last.get("scores") or {}
+        improved = [f for f in scores if f in base and rel(cfg, scores[f], base[f]) > 0]
+        if improved and all(f in new_scores and rel(cfg, new_scores[f], scores[f]) >= 0 for f in improved):
+            _, conflicts = merge_change(version_dir(version), version_dir(last["base"]), ROOT / last["candidate"],
+                                        e["id"], dry_run=True)
+            (rivals if conflicts else may_stack)[e["id"]] = improved
+    return rivals, may_stack
+
+
 def cmd_accept(args, cfg):
     agent = require_agent(args)
     require_init()
@@ -94,14 +117,23 @@ def cmd_accept(args, cfg):
         h = snapshot(ROOT / last["candidate"], version_dir(v))
         parents = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
         superseded = parents + [x for x in already_included(s, v, args.exp) if x not in parents]
+        rivals, may_stack = covered(cfg, s, v, last["scores"], args.exp)
+        cover = {x: f for x, f in rivals.items() if x not in superseded}
+        may_stack = {x: f for x, f in may_stack.items() if x not in superseded}
         commit = history.record_version(v, version_dir(v), f"accept {args.exp} by {e['agent']}: {e.get('hypothesis', '')}",
                                         agent, candidate=f"refs/candidates/{Path(last['candidate']).name}")
         append("accept", agent, exp=args.exp, version=v, hash=h, commit=commit, previous=base_v, author=e["agent"],
                dev_improvement=last["improvement"], holdout=hold, approvals=approvals, override=args.override,
-               superseded=superseded, **hold_scores)
+               superseded=superseded + list(cover), covered=cover, may_stack=may_stack, **hold_scores)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     if superseded:
         print(f"superseded (their changes are now part of {v}): {', '.join(superseded)}")
+    if cover:
+        print(f"superseded (rivals: {v} scores at least as well on every fixture they improved, and they change "
+              f"the same code; their authors are told): " + ", ".join(cover))
+    if may_stack:
+        print(f"{v} is as good on the fixtures these improved, but their changes merge cleanly, so they may "
+              f"stack; their authors are asked to re-check or reject: " + ", ".join(may_stack))
     auto_recheck(cfg, agent, args.exp, v, base_v)
 
 

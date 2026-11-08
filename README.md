@@ -201,7 +201,11 @@ parent on its own**, both on the mean and on each fixture (`parent_fixture_regre
 If the ideas don't stack, the verdict is `no-synergy` and a lesson such as "A + B don't
 stack" is recorded, so nobody tries that pair again. When a version is accepted, every open
 experiment whose change it already contains (the combination's parents, earlier re-checks,
-duplicates) is marked `superseded` and closed. That is not a failure, so no lesson is needed.
+duplicates) is marked `superseded` and closed. So is a rival implementation of the same thing,
+which shares no code: an experiment the new version scores at least as well as on every
+fixture it improved, and whose change conflicts with it. That is not a failure, so no lesson
+is needed. One that merges cleanly may still add to the new version, so its author is asked
+to re-check it instead.
 
 - The status page lists pairs worth combining. Complementary results
   come first: ones that improve different fixtures. Results measured on an older version
