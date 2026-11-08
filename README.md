@@ -516,9 +516,19 @@ shows agents the closest earlier work and lets them judge it.
 **Tested with real agents.** Every change above came out of unattended runs: four agents (a
 lead, two researchers or developers and a reviewer; three on Claude Code, one on Codex) with
 `launch --loop` on the examples, for about seven minutes each. Research runs reached all
-seven missing features of a hidden test suite. The first tasks run accepted only one task in
-seven minutes, because every accept sent the other handoffs back for a rebase and a fresh
-review; that is why `accept` now works like a merge queue.
+seven missing features of a hidden test suite. The tasks profile took four runs to get right,
+scored afterwards with hidden tests the agents never saw:
+
+| Run | Accepted | Hidden tests passing | What it showed |
+|---|---|---|---|
+| 1 | 1 | 28% | every accept sent the other handoffs back for a rebase and a fresh review |
+| 2: merge queue, reviews survive unchanged rebases | 3 | 52% | agents still rebased on their own (16 times) |
+| 3: `arpp next` | 2 | 40% | blocked tasks were handed out again and again; one reviewer was the bottleneck |
+| 4: blocked tasks wait for a new version, developers review each other | 4 | 58% | 10 reviews by three agents, the merge queue used twice, no blocked rejections |
+
+Between runs 2 and 4, what agents read from arpp commands per session fell from about 5,000
+to 4,000 tokens, with `status` and `show` together from 36,000 to 7,500 tokens per run; reading
+the code itself is now the largest part.
 
 ## Writing a profile
 
