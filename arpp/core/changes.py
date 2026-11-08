@@ -123,6 +123,13 @@ def model_summary(cfg, patch):
     cache = STATE / "summaries" / f"{hashlib.sha256((cmd + patch).encode()).hexdigest()[:20]}.txt"
     if cache.exists():
         return cache.read_text()
+    from . import ledger
+    c = ledger.client()
+    if c:                              # the server runs it: an agent's sandbox may block the model
+        try:
+            return c.call("summary", patch=patch)
+        except ledger.Fail:
+            pass
     try:
         cmd = cmd.replace("{arpp}", str(Path(__file__).resolve().parent.parent))   # the arpp package
         p = subprocess.run(shlex.split(cmd), input=patch[: cfg["summary"]["max_chars"]], capture_output=True,
@@ -132,7 +139,9 @@ def model_summary(cfg, patch):
         return None
     text = " ".join(p.stdout.split())
     if p.returncode != 0 or not text:
-        print(f"arpp: [summary] command failed (exit {p.returncode}); showing the exact summary only", file=sys.stderr)
+        why = (p.stderr.strip().splitlines() or [""])[-1][:160]
+        print(f"arpp: [summary] command failed (exit {p.returncode}{': ' + why if why else ''}); showing the exact "
+              "summary only", file=sys.stderr)
         return None
     text = text[:700]
     cache.parent.mkdir(parents=True, exist_ok=True)

@@ -42,6 +42,9 @@ def subagent_prompt(cfg, s, name, a):
             f"Stop when your task is done.")
 
 
+QUICK_EXIT = 20     # seconds: a session shorter than this did no work, the runtime probably failed
+
+
 def launch_command(cfg, s, name, runtime, loop=False, token=None):
     """The shell command that starts `name`. With `loop`, each session does one experiment and
     a new one starts when it ends: a long session re-reads its whole history on every turn."""
@@ -51,10 +54,14 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     prompt = onboarding(cfg, s, name, loop)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop:
-        inner = (f"while :; do {inner}; echo 'arpp: session ended (Ctrl-C stops the loop)'; "
-                 f"{ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
+        inner = (f"fails=0; while :; do start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
+                 f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ]; then fails=$((fails + 1)); "
+                 f"pause=$((fails * fails * 10)); [ $pause -gt 600 ] && pause=600; echo \"arpp: that session lasted "
+                 f"under {QUICK_EXIT} s ($fails in a row): the runtime may be failing (crash, usage limit); waiting "
+                 f"$pause s\"; sleep $pause; else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
-    return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)}{secret} && {inner}"
+    return (f"cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
+            f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
 
 
 def tmux_open(session, window, command):

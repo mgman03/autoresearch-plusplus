@@ -194,7 +194,11 @@ class Workflow(unittest.TestCase):
         self.assertIn("You are agent rita", out)
         self.assertIn("bob (researcher)", self.arpp("lead", "status"))                # launch joined the roster
         out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
-        self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
+        self.assertIn("while :; do start=$(date +%s); claude", out)   # a fresh session after each one ends
+        self.assertIn("export ARPP_ROOT=", out)                        # the agent finds the project from anywhere
+        self.assertIn("the runtime may be failing", out)               # quick failures back off
+        cmd = out.split("\n# rita\n")[1].strip()
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", cmd], capture_output=True).returncode, 0)
         self.assertIn("python3 arpp.py --as rita wait", out)          # ...unless the last one was idle
         self.assertIn("Each session takes one experiment", out)
         self.assertIn("Start with `arpp next`", out)

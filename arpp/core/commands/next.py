@@ -20,7 +20,7 @@ from ..changes import change_summary, model_summary
 from ..ledger import client, require_init, size, wait_change
 from ..paths import ROOT
 from ..permissions import caps_of, require_agent, review_state
-from ..reports import clip
+from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
 from ..util import Fail
 from ..workspace import tree_diff, version_dir
@@ -83,6 +83,11 @@ def pick(cfg, s, agent):
                               f"  review: {note['text']}", *plan_lines(cfg, e), "",
                               f"Do: fix it in your workspace, then `arpp {prof.CHECK} {e['id']}` and hand it off "
                               f"again (`arpp handoff {e['id']} --to <lead> \"<what you changed>\"`)."])
+        if e["evals"] and prof.check_tree and last_eval(e)["base"] != s["accepted"] and stale_conflicts(s, e, agent):
+            return "\n".join([f"NEXT for {agent}: {e['id']} conflicts with {s['accepted']}, which was accepted after "
+                              f"you checked it, so it can't be merged automatically.", *plan_lines(cfg, e), "",
+                              f"Do: `arpp rebase {e['id']}`, resolve the <<<<<<< markers so both changes work, "
+                              f"`arpp {prof.CHECK} {e['id']}`, then hand it off again."])
         if e["evals"] and e.get("class") == "bad" and e["status"] != "handed-off":
             last = last_eval(e)
             tail = last.get("output_tail") or []
@@ -98,6 +103,8 @@ def pick(cfg, s, agent):
             ok, no = review_state(cfg, s, e, last_eval(e)["rev"])
             if no or (cfg["review"]["required"] and len(ok) < cfg["review"]["min_approvals"]):
                 continue
+            if last_eval(e)["base"] != s["accepted"] and stale_conflicts(s, e, e["agent"]):
+                continue                          # its author has to resolve that first (their next says so)
             h = e["handoffs"][-1]
             return "\n".join([f"NEXT for {agent}: accept or reject {e['id']} by {e['agent']}.",
                               *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}",

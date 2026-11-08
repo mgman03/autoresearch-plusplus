@@ -149,6 +149,9 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return ledger.file_verify_chain()
         if op == "wait":
             return st.wait(req.get("offset", 0), min(float(req.get("timeout", 30)), 300))
+        if op == "summary":
+            from .changes import model_summary
+            return model_summary(load_config(), req.get("patch", ""))
         if op == "shutdown":
             threading.Thread(target=self.shutdown, daemon=True).start()
             return True

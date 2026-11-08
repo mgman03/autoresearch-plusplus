@@ -15,7 +15,10 @@ CONFIG_NAMES = ("arpp.toml", "research.toml")
 def find_root():
     if os.environ.get("ARPP_ROOT"):
         return Path(os.environ["ARPP_ROOT"]).resolve()
-    here = Path.cwd().resolve()
+    try:
+        here = Path.cwd().resolve()
+    except FileNotFoundError:          # the shell sits in a folder that was replaced (e.g. a reset workspace)
+        here = Path(os.environ.get("PWD", "/")).parent
     return next((d for d in (here, *here.parents) if any((d / n).is_file() for n in CONFIG_NAMES)), TOOL)
 
 

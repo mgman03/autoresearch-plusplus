@@ -58,6 +58,8 @@ def token_holder():
     token = os.environ.get("ARPP_TOKEN")
     if not token:
         return None
+    if not TOKENS.exists():
+        raise Fail(f"no arpp project here ({ROOT}): run arpp from inside the project, or set ARPP_ROOT to it")
     holder = next((n for n, d in tokens().items() if secrets.compare_digest(d, _digest(token))), None)
     if not holder:
         raise Fail("ARPP_TOKEN is not valid (it was replaced by a newer launch); restart this agent")

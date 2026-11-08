@@ -9,7 +9,7 @@ from ..core.ledger import append, locked, require_init
 from ..core.paths import RESULTS
 from ..core.permissions import require, require_agent
 from ..core.reports import clip
-from ..core.search import closest_experiments, match_label, norm_area
+from ..core.search import closest_experiments, match_label, norm_area, parse_tags
 from ..core.state import CLOSED, outcome, replay
 from ..core.util import Fail
 from ..core.work import register as register_task, start_check, tidy_fields
@@ -60,7 +60,8 @@ def cmd_task(args, cfg):
         if not me or me["retired"]:
             raise Fail(f"{agent} is not an active agent")
         n = len(s["ideas"]) + 1
-        append("idea", agent, n=n, area=area, backlog=True, **text, **({"raw": raw} if raw else {}))
+        append("idea", agent, n=n, area=area, backlog=True, tags=parse_tags(args.tags), **text,
+               **({"raw": raw} if raw else {}))
     print(f"task #{n} filed in '{area}'; take it with `arpp start <id> --task {n}`")
     for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
         if h["very_similar"]:
@@ -84,7 +85,7 @@ def cmd_start(args, cfg):
         raise Fail("say what you will do: --task <n> from the backlog, or --title \"...\" --area <area>")
     text, raw = tidy_fields(cfg, {"title": title, "description": args.details or (item and item["why"]) or "",
                                   "acceptance": args.acceptance or ""})
-    plan = {"area": norm_area(area), **text, "tags": [], **({"raw": raw} if raw else {})}
+    plan = {"area": norm_area(area), **text, "tags": parse_tags(args.tags), **({"raw": raw} if raw else {})}
     if item:
         plan["idea"] = item["n"]
     s = register_task(cfg, agent, args.id, plan, start_fresh=workspace(agent), start_from=args.start_from)
@@ -158,6 +159,7 @@ def register(add):
     p.add_argument("title", help="what needs doing, in one line")
     p.add_argument("--area", required=True, help="which part of the code it concerns")
     p.add_argument("--details", help="context, the failing case, or how to tell it is done")
+    p.add_argument("--tags", default="", help="optional labels, comma-separated")
     p = add("start", cmd_start, "take a task: write what you will do (claims its area, resets your workspace)")
     p.add_argument("id", help="short unique id, e.g. alice-lists")
     p.add_argument("--task", type=int, metavar="N", help="take task #N from the backlog")
@@ -166,6 +168,7 @@ def register(add):
     p.add_argument("--details", help="how you will do it")
     p.add_argument("--acceptance", help="how a reviewer can tell it is done")
     p.add_argument("--from", dest="start_from", metavar="ID", help="build on another checked task's change")
+    p.add_argument("--tags", default="", help="optional labels, comma-separated")
     p = add("check", cmd_check, "snapshot your workspace and run the project's check command on it")
     p.add_argument("id")
     p = add("rebase", cmd_rebase, "move your task's changes onto the newly accepted version")

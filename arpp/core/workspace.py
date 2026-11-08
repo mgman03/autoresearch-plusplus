@@ -104,7 +104,7 @@ def merge_file(ours, base, theirs, label):
         for path, data in zip(paths, (ours, base or b"", theirs)):
             path.write_bytes(data)
         p = subprocess.run(["git", "merge-file", "-p", "-L", "workspace", "-L", "base", "-L", label,
-                            *map(str, paths)], capture_output=True)
+                            *map(str, paths)], capture_output=True, cwd=tmp)
     if p.returncode < 0 or p.returncode > 127:
         raise Fail(f"git merge-file failed: {p.stderr.decode(errors='replace')[-300:]}")
     return p.stdout, p.returncode > 0
