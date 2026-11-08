@@ -15,8 +15,24 @@ from .ledger import events
 from .util import fmt, iso, now, parse_iso
 
 CLOSED = {"accepted", "rejected", "superseded"}
-FAILED = {"rejected", "worse", "no-effect", "invalid", "mixed", "no-synergy"}
-COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combining
+
+
+def failed(e):
+    """Rejected, or still open with a check that came out bad (worse, failing tests, ...)."""
+    return e["status"] == "rejected" or (e["status"] not in CLOSED | {"registered", "handed-off"}
+                                         and e.get("class") == "bad")
+
+
+def summary(e):
+    """One line on what a piece of work tries: the profile's main plan field."""
+    return e.get("hypothesis") or e.get("title") or ""
+
+
+def result_text(ev):
+    """A check's result in a few words, e.g. '+2.10%' or '12/12 tests pass'."""
+    if ev.get("result"):
+        return ev["result"]
+    return fmt(ev["improvement"], True) if ev.get("improvement") is not None else ""
 
 
 def replay(evs=None):
@@ -47,7 +63,7 @@ def derived_claims(s):
         if e["status"] in CLOSED or e["status"] == "handed-off" or e.get("parents") or author.get("retired"):
             continue
         out[e["area"]] = {"agent": e["agent"], "exp": e["id"], "since": e["ts"],
-                          "active": e.get("active", e["ts"]), "note": e.get("hypothesis", "")}
+                          "active": e.get("active", e["ts"]), "note": summary(e)}
     return out
 
 
@@ -101,6 +117,7 @@ def _eval_done(s, ev):
     e = s["experiments"][ev["exp"]]
     e["evals"].append(ev)
     e["status"] = ev["verdict"]
+    e["class"] = ev.get("class") or ("good" if ev["verdict"] in ("promising", "passing") else "bad")
     if ev.get("lesson"):
         e["auto_lesson"] = ev["lesson"]
 
@@ -239,13 +256,14 @@ def outcome(e):
     if e["status"] == "superseded":
         return f"superseded by {e['superseded_by']}"
     last = last_eval(e)
-    text = e["status"] + (f" ({fmt(last['improvement'], True)})" if last else "")
+    text = e["status"] + (f" ({result_text(last)})" if last and result_text(last) else "")
     return text + (f" — {e['auto_lesson']}" if e["status"] == "no-synergy" and e.get("auto_lesson") else "")
 
 
 def decision_text(d):
     if d["kind"] == "accept":
-        return f"ACCEPTED {d['exp']} as {d['version']} (dev {fmt(d.get('dev_improvement'), True)})"
+        dev = f" (dev {fmt(d['dev_improvement'], True)})" if d.get("dev_improvement") is not None else ""
+        return f"ACCEPTED {d['exp']} as {d['version']}{dev}"
     if d["kind"] == "reject":
         return f"rejected {d['exp']}: {d['reason']}"
     return f"rolled back to {d['version']}: {d.get('reason', '')}"

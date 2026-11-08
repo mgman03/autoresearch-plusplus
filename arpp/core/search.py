@@ -50,9 +50,14 @@ def token_set(text):
     return frozenset(tokens(text))
 
 
+# Plan fields of every profile, most informative first: on equal matches, snippets prefer the earlier.
+PLAN_FIELDS = ("lesson", "reason", "hypothesis", "title", "evidence", "description", "change", "criteria",
+               "acceptance", "risks")
+MAIN_FIELDS = ("hypothesis", "title")          # what a piece of work tries, in one line
+
+
 def exp_fields(e):
-    # Order matters: on equal matches, snippets prefer the earlier (more informative) field.
-    f = {k: e.get(k) or "" for k in ("lesson", "reason", "hypothesis", "evidence", "change", "criteria", "risks")}
+    f = {k: e.get(k) or "" for k in PLAN_FIELDS}
     f["lesson"] = f["lesson"] or e.get("auto_lesson", "")
     f["reviews"] = " ".join(r["text"] for r in e["reviews"])
     f["handoffs"] = " ".join(h.get("text", "") for h in e["handoffs"])
@@ -88,8 +93,8 @@ def semantic_text(d):
         return searchable(f["text"])
     if d["kind"] == "idea":
         return searchable(". ".join(x for x in (f["area"], f["text"], f["why"]) if x))
-    return searchable(". ".join(x for x in (f["area"], f["hypothesis"], f["evidence"], f["change"],
-                                            f["lesson"], f["tags"]) if x))
+    return searchable(". ".join(x for x in (f["area"], f["hypothesis"], f["title"], f["evidence"], f["description"],
+                                            f["change"], f["lesson"], f["tags"]) if x))
 
 
 def snippet(doc, text, width=110):
@@ -101,8 +106,9 @@ def snippet(doc, text, width=110):
         hits = sum(1 for t in tokens(val) if t in terms)
         if hits > best_hits:
             best, best_hits = f"{name}: {val}", hits
-    if best_hits == 0 and doc["fields"].get("hypothesis"):  # matched on meaning only: show what was tried
-        best = f"hypothesis: {doc['fields']['hypothesis']}"
+    main = next((k for k in MAIN_FIELDS if doc["fields"].get(k)), None)
+    if best_hits == 0 and main:                              # matched on meaning only: show what was tried
+        best = f"{main}: {doc['fields'][main]}"
     best = " ".join(best.split())
     return best if len(best) <= width else best[: width - 1] + "…"
 

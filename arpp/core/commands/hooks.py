@@ -23,8 +23,7 @@ from ..ledger import exists
 from .reading import mark_seen
 from ..paths import ROOT
 from ..reports import IDEAS_SHOWN, area_overview, idea_lines, inbox_lines, notices
-from ..state import CLOSED, last_eval, open_ideas, replay
-from ..util import fmt
+from ..state import CLOSED, last_eval, open_ideas, replay, result_text
 from ..workspace import scratch, workspace
 
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
@@ -66,7 +65,7 @@ def session_context(cfg, agent):
     mine = [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED]
     if mine:
         L.append("Your open experiments: " + "; ".join(
-            f"{e['id']} ({e['status']}{', ' + fmt(last_eval(e)['improvement'], True) if last_eval(e) else ''})"
+            f"{e['id']} ({e['status']}{', ' + result_text(last_eval(e)) if last_eval(e) else ''})"
             for e in mine))
     unread = inbox_lines(s, agent)
     if unread:

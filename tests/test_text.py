@@ -9,7 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from arpp import text  # noqa: E402
+from arpp.core import text  # noqa: E402
 
 
 class Tidy(unittest.TestCase):

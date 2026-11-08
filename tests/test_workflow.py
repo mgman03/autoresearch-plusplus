@@ -52,7 +52,6 @@ class Workflow(unittest.TestCase):
             shutil.copy(REPO / name, self.dir)
         shutil.copytree(REPO / "target", self.dir / "target")
         shutil.copytree(REPO / "arpp", self.dir / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copytree(REPO / "guide", self.dir / "guide")
         (self.dir / "research.toml").write_text(FAST_CONFIG)
 
     def tearDown(self):
@@ -70,7 +69,7 @@ class Workflow(unittest.TestCase):
         self.arpp("bob", "join")
 
         # Results require a plan first, with tags; the plan claims its area until it is handed off.
-        self.assertIn("pre-registration", self.arpp("alice", "eval", "alice-2opt", ok=False))
+        self.assertIn("run `arpp prereg` first", self.arpp("alice", "eval", "alice-2opt", ok=False))
         self.assertIn("--tags", self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search",
                                           "--hypothesis", "h", "--criteria", "c", ok=False))
         self.arpp("alice", "prereg", "alice-2opt", "--area", "local-search", "--tags", "2-opt",

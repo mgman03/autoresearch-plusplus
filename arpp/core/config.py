@@ -1,6 +1,7 @@
-"""research.toml: defaults, roles, roster and runtimes."""
+"""arpp.toml: defaults, roles, roster and runtimes. The profile adds its own sections."""
 import tomllib
 
+from . import profile
 from .paths import CONFIG
 from .util import Fail
 
@@ -31,16 +32,12 @@ DEFAULT_RUNTIMES = {
     "manual": "echo {prompt_q}",
 }
 DEFAULTS = {
-    "goal": {"statement": "", "target": "target", "evaluate": "python3 evaluate.py", "timeout_s": 900},
-    "metric": {"name": "score", "direction": "maximize", "min_improvement": 0.005,
-               "max_fixture_regression": 0.02, "holdout_tolerance": 0.0,
-               "parent_fixture_regression": 0.02},
-    "fixtures": {"dev": [], "holdout": [], "seeds": [0]},
+    "project": {"kind": "research"},
+    "goal": {"statement": "", "target": "target"},
     "budget": {"evals_per_hour": 60, "reserve": 10, "evals_per_experiment": 3},
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
                  "claim_ttl_minutes": 120, "max_open_ideas": 5, "idea_ttl_hours": 72,
-                 "default_role": "researcher", "max_subagents": 3,
-                 "auto_combine": False, "auto_combine_max": 2, "combine_smoke": True},
+                 "default_role": "researcher", "max_subagents": 3},
     "review": {"required": False, "min_approvals": 1},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
@@ -54,11 +51,13 @@ def load_config():
     if not CONFIG.exists():
         raise Fail(f"missing {CONFIG}")
     raw = tomllib.loads(CONFIG.read_text())
-    cfg = {k: {**v, **raw.get(k, {})} for k, v in DEFAULTS.items()}
-    if cfg["metric"]["direction"] not in ("minimize", "maximize"):
-        raise Fail("metric.direction must be 'minimize' or 'maximize'")
-    if not cfg["fixtures"]["dev"]:
-        raise Fail("fixtures.dev must list at least one fixture")
+    kind = raw.get("project", {}).get("kind", DEFAULTS["project"]["kind"])
+    prof = profile.get({"project": {"kind": kind}})
+    defaults = {k: dict(v) for k, v in DEFAULTS.items()}
+    for k, v in prof.DEFAULTS.items():
+        defaults[k] = {**defaults.get(k, {}), **v}
+    cfg = {k: {**v, **raw.get(k, {})} for k, v in defaults.items()}
+    prof.validate(cfg)
     cfg["roles"] = load_roles(raw)
     cfg["runtimes"] = {**DEFAULT_RUNTIMES, **raw.get("runtimes", {})}
     cfg["agents"] = raw.get("agents", [])

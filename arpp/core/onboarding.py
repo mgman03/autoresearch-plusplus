@@ -4,17 +4,11 @@ import shutil
 import subprocess
 
 from .config import roster_role
-from .paths import ROOT
+from . import profile
+from .paths import ARPP, ROOT
 from .permissions import caps_of
 from .util import Fail
 from .workspace import rel_path, workspace
-
-
-ONE_EXPERIMENT = ("Each session takes one experiment to a handoff, acceptance or rejection: continue your open "
-                  "experiment if it still needs work, otherwise start the next one (or an open idea). Write "
-                  "down ideas you did not get to with `arpp idea`, then end the session: a "
-                  "fresh one starts automatically with your status, so nothing is lost and your context stays "
-                  "small.")
 
 
 def onboarding(cfg, s, name, loop=False):
@@ -23,21 +17,22 @@ def onboarding(cfg, s, name, loop=False):
         return subagent_prompt(cfg, s, name, a)
     role = a["role"] if a else (roster_role(cfg, name) or cfg["workflow"]["default_role"])
     r = cfg["roles"][role]
-    arpp = f"python3 arpp.py --as {name}"
+    arpp = f"{ARPP} --as {name}"
+    prof = profile.get(cfg)
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
-    return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
+    return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. "
             f"Run every coordination command as `{arpp} ...`. Read program.md{prompt} and follow them "
             f"(`{arpp} help <topic>` has the details when you need them). Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}. "
-            + (ONE_EXPERIMENT if loop else "Keep going until the human stops you."))
+            + (prof.SESSION if loop else "Keep going until the human stops you."))
 
 
 def subagent_prompt(cfg, s, name, a):
-    arpp = f"python3 arpp.py --as {name}"
+    arpp = f"{ARPP} --as {name}"
     caps = ", ".join(sorted(caps_of(s, cfg, name))) or "none"
     task = a.get("task") or f"ask {a['parent']} (`arpp post --to {a['parent']}`)"
-    return (f"You are sub-agent {name}, working for {a['parent']} in a multi-agent research org coordinated "
-            f"by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
+    return (f"You are sub-agent {name}, working for {a['parent']} in {profile.get(cfg).ORG} "
+            f"coordinated by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
             f"command as `{arpp} ...` (your environment may still carry your parent's ARPP_AGENT). Your "
             f"workspace is {rel_path(workspace(name))}/ and you may only edit files there. Your permissions: "
             f"{caps}. Read program.md and `{arpp} help subagents`, then work: prereg, "
@@ -56,7 +51,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop:
         inner = (f"while :; do {inner}; echo 'arpp: session ended (Ctrl-C stops the loop)'; "
-                 f"python3 arpp.py --as {shlex.quote(name)} wait; sleep 2; done")
+                 f"{ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     return f"cd {shlex.quote(str(ROOT))} && export ARPP_AGENT={shlex.quote(name)}{secret} && {inner}"
 

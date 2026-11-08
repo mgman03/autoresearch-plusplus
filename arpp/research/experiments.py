@@ -1,81 +1,15 @@
 """Workflows on experiments shared by several commands: registering, combining, evaluating,
 and the lead's automatic re-checks after an accept."""
-import re
-import shutil
-
-from . import combine, history
-from .evaluation import budget_check, compare, evaluate, notable_fixtures, score_table
-from .ledger import append, locked
-from .paths import AUTO_WORK, CANDIDATES, ROOT
-from .permissions import require
-from .state import CLOSED, COMBINABLE, family, last_eval, lease_holder, live_claims, replay
-from .util import Fail, fmt, slug
-from .workspace import fresh_workspace, unresolved_conflicts, rel_path, snapshot, tree_hash, version_dir, workspace
-
-
-EXP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,79}")
-
-
-def check_exp_id(exp_id):
-    if not EXP_ID.fullmatch(exp_id):
-        raise Fail(f"experiment ids are letters, digits and + . _ - (no spaces), e.g. alice-2opt or "
-                   f"alice-2opt+bob-start; got {exp_id!r}")
-
-
-def register(cfg, agent, exp_id, plan, check_claim=True, extra_events=(), start_fresh=None, start_from=None):
-    """Validate and append a pre-registration. Returns the state just before it.
-
-    Registering an id again rewrites its plan, as long as it has no results yet. With
-    `start_fresh` (the author's workspace), a new experiment starts from a clean copy of the
-    accepted version, so leftovers from earlier experiments never leak into its measurement;
-    `start_from` (an experiment id) applies that experiment's change on top, to build on it."""
-    check_exp_id(exp_id)
-    with locked():
-        s = replay()
-        require(s, cfg, agent, "prereg")
-        old = s["experiments"].get(exp_id)
-        if old and (old["agent"] != agent or old["evals"] or old.get("parents") or old["status"] in CLOSED):
-            raise Fail(f"experiment {exp_id} exists" + (" and has results" if old["evals"] else "")
-                       + "; pick a new id")
-        c = live_claims(s, cfg).get(plan["area"])
-        if check_claim and not plan.get("parents") and c and c["agent"] not in family(s, agent):
-            raise Fail(f"area '{plan['area']}' is claimed by {c['agent']} (working on {c['exp']}); pick "
-                       f"another area or coordinate first (arpp post --to {c['agent']})")
-        plan = {**plan, "base": s["accepted"]}
-        idea = s["ideas"].get(str(plan.get("idea"))) if plan.get("idea") else None
-        if plan.get("idea") and (not idea or (idea["status"] != "open" and idea.get("exp") != exp_id)):
-            raise Fail(f"idea #{plan['idea']} is not open" + (f" ({idea['status']}"
-                       + (f" by {idea['exp']})" if idea.get("exp") else ")") if idea else ""))
-        source = combine.check_parents(s, [start_from])[0][0] if start_from else None
-        if source:
-            plan["builds_on"] = source["id"]
-        if start_fresh is not None and not old:
-            reset_workspace(s, agent, start_fresh, source)
-        for kind, data in extra_events:
-            append(kind, agent, **data)
-        append("prereg", agent, exp=exp_id, plan=plan)
-        if idea and idea["status"] == "open" and idea["agent"] != agent:
-            append("msg", agent, to=idea["agent"], text=f"took up your idea #{idea['n']} with {exp_id}")
-    return s
-
-
-def reset_workspace(s, agent, ws, source=None):
-    """Replace the workspace with the accepted version (plus `source`'s change). Work that was
-    never evaluated is kept aside."""
-    me = s["agents"][agent]
-    saved = {s["versions"][me["base"]]["hash"]} | {ev["hash"] for e in s["experiments"].values()
-                                                  if e["agent"] == agent for ev in e["evals"]}
-    unsaved = ws.exists() and tree_hash(ws) not in saved
-    old = fresh_workspace(ws, s["accepted"])
-    if old and not unsaved:
-        shutil.rmtree(old)
-    elif old:
-        print(f"note: your workspace had changes that were never evaluated; they are kept at {rel_path(old)}/")
-    if source:
-        conflicts = combine.merge_parent(ws, source)
-        print(f"merged {source['id']}'s change" + ("" if not conflicts else
-              f" WITH CONFLICTS in {', '.join(conflicts)}: resolve the <<<<<<< markers"))
-    append("rebase", agent, version=s["accepted"], from_version=me["base"], reset=True)
+from ..core.ledger import append, locked
+from ..core.paths import AUTO_WORK, ROOT
+from ..core.permissions import require
+from ..core.state import last_eval, lease_holder, replay
+from ..core.util import Fail, fmt, slug
+from ..core.work import build_workspace, check_exp_id, check_parents, register, start_check
+from ..core.workspace import rel_path, version_dir, workspace
+from . import combine
+from .combine import COMBINABLE
+from .evaluation import compare, evaluate, notable_fixtures, score_table
 
 
 def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **plan_overrides):
@@ -84,7 +18,7 @@ def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **pl
     s = replay()
     require(s, cfg, agent, "prereg")
     require(s, cfg, agent, "eval")
-    parents, warnings = combine.check_parents(s, parent_ids)
+    parents, warnings = check_parents(s, parent_ids)
     check_exp_id(exp_id)
     if exp_id in s["experiments"]:
         raise Fail(f"experiment {exp_id} exists; pick a new id")
@@ -93,7 +27,7 @@ def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **pl
     plan = combine.combination_plan(cfg, s, parents, **plan_overrides)
     if not own:
         plan["workspace"] = str(rel_path(ws))
-    old, results = combine.build_workspace(ws, s["accepted"], parents)
+    old, results = build_workspace(ws, s["accepted"], parents)
     rebase = [("rebase", {"version": s["accepted"], "from_version": s["agents"][agent]["base"],
                           "clean": not any(r[1] for r in results)})] if own else []
     register(cfg, agent, exp_id, plan, check_claim=not auto, extra_events=rebase)
@@ -107,35 +41,8 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
     Only the fixtures that changed most are printed unless `full`: agents pay for every line
     again on each later turn, and `arpp show` has the whole table."""
     fx, seeds = cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"]
-    with locked():
-        s = replay()
-        require(s, cfg, agent, "eval")
-        e = s["experiments"].get(exp_id)
-        if not e:
-            raise Fail(f"no pre-registration for {exp_id}: run `arpp prereg` first (plan before results)")
-        if e["agent"] != agent:
-            raise Fail(f"{exp_id} belongs to {e['agent']}")
-        if e["status"] in ("accepted", "rejected", "superseded"):
-            raise Fail(f"{exp_id} is closed ({e['status']}); pre-register a new experiment")
-        if len(e["evals"]) >= cfg["budget"]["evals_per_experiment"]:
-            raise Fail(f"{exp_id} used its {cfg['budget']['evals_per_experiment']} revisions. Reject it or "
-                       "pre-register a NEW hypothesis; repeated tweaking under one plan is a parameter sweep.")
-        ws = ROOT / e["workspace"] if e.get("workspace") else workspace(agent)
-        if not ws.exists():
-            raise Fail(f"no workspace for {agent}: the human adds agents with `arpp launch` or `arpp join`")
-        conflicts = unresolved_conflicts(ws)
-        if conflicts:
-            raise Fail(f"{', '.join(conflicts)} still hold merge conflict markers (<<<<<<< / >>>>>>>); "
-                       "resolve them first")
-        budget_check(s, cfg, agent)
-        me = s["agents"][agent]
-        base_v = e["base"] if e.get("workspace") else me["base"]
-        rev = 1 + sum(1 for x in s["evals"] if x["exp"] == exp_id and not x["holdout"])
-        snap = CANDIDATES / f"{exp_id}-r{rev}"
-        CANDIDATES.mkdir(parents=True, exist_ok=True)
-        h = snapshot(ws, snap)
-        commit = history.record_candidate(snap.name, snap, base_v, f"{exp_id} r{rev}: {e.get('hypothesis', '')}", agent)
-        append("eval_start", agent, exp=exp_id, rev=rev, commit=commit)
+    s, e, snap, h, rev, base_v = start_check(cfg, agent, exp_id, revise="pre-register a NEW hypothesis; "
+                                             "repeated tweaking under one plan is a parameter sweep")
     parents = [s["experiments"][p] for p in e.get("parents") or []]
     print(f"{exp_id} r{rev}: candidate {h} vs {base_v}" + (f" and parents {', '.join(p['id'] for p in parents)}"
                                                            if parents else "")
@@ -168,6 +75,7 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
     with locked():
         done = append("eval_done", agent, exp=exp_id, rev=rev, candidate=str(rel_path(snap)), hash=h,
                       base=base_v, verdict=verdict, improvement=imp, worst_fixture=worst,
+                      **{"class": "good" if verdict == "promising" else "bad"},
                       scores=cand["scores"], base_scores=base["scores"], errors=cand["errors"], **extra)
     rows = len(fx) if full else cfg["context"]["eval_rows"]
     shown = fx if len(fx) <= rows else notable_fixtures(cfg, fx, cand, base, rows)

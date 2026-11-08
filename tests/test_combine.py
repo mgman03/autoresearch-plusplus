@@ -174,7 +174,7 @@ class Combine(unittest.TestCase):
         self.assertIn("# Since your last status", again)
         self.assertNotIn("What has been tried", again)
         self.assertIn("alice started A in area-a: edit a.txt", again)
-        self.assertIn("A (alice) evaluated: promising", again)
+        self.assertIn("A (alice) checked: promising +50.00%", again)
         self.assertIn("new idea #1 (area-c, alice): try c.txt too", again)
         self.assertIn("A works on fa", again)                                  # unread messages too
         self.assertIn("nothing new from others", self.arpp("bob", "status"))

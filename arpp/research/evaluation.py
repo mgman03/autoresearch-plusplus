@@ -1,15 +1,13 @@
 """Scoring candidates: running the evaluator, verdicts, the evaluation budget."""
-import datetime as dt
 import hashlib
 import json
 import os
 import shlex
 import subprocess
 
-from .paths import RESULTS, ROOT
-from .state import family, lease_holder
-from .util import Fail, fmt, now, parse_iso
-from .workspace import tree_hash
+from ..core.paths import RESULTS, ROOT
+from ..core.util import fmt
+from ..core.workspace import tree_hash
 
 
 def rel(cfg, c, b):
@@ -89,25 +87,6 @@ def compare(cfg, cand, base):
     else:
         verdict = "no-effect"
     return verdict, improvement, worst
-
-
-def budget_check(s, cfg, agent):
-    """Refuse an evaluation that would exceed the hourly, role or sub-agent budget."""
-    b = cfg["budget"]
-    hour_ago = now() - dt.timedelta(hours=1)
-    recent = [e for e in s["evals"] if parse_iso(e["ts"]) > hour_ago]
-    limit = b["evals_per_hour"] - (0 if lease_holder(s, cfg) == agent else b["reserve"])
-    if len(recent) >= limit:
-        raise Fail(f"evaluation budget spent: {len(recent)} evals in the last hour (limit {limit} for you). "
-                   "Spend the wait reading results, analysing failures or improving tools.")
-    me = s["agents"][agent]
-    root = me["parent"] or agent
-    role_cap = cfg["roles"][s["agents"][root]["role"]].get("evals_per_hour", 0)
-    if role_cap and sum(1 for e in recent if e["agent"] in family(s, root)) >= role_cap:
-        raise Fail(f"{root} and its sub-agents used their {role_cap} evals this hour (role budget)")
-    own_cap = me.get("evals_per_hour", 0)
-    if own_cap and sum(1 for e in recent if e["agent"] == agent) >= own_cap:
-        raise Fail(f"{agent} used its {own_cap} evals this hour (cap set by {me['parent']})")
 
 
 def notable_fixtures(cfg, fixtures, cand, base, n):

@@ -9,56 +9,19 @@ import ast
 import re
 from itertools import combinations
 
+from ..core.paths import ROOT
+from ..core.search import norm_area
+from ..core.state import last_eval
+from ..core.util import fmt
+from ..core.workspace import tree_diff, version_dir
 from .evaluation import rel
-from .search import norm_area
-from .paths import ROOT
-from .state import COMBINABLE, last_eval
-from .util import Fail, fmt
-from .workspace import fresh_workspace, merge_change, tree_diff, version_dir
 
-MAX_PARENTS = 4
+COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combining
 
 
 def parent_patch(e):
     last = last_eval(e)
     return tree_diff(version_dir(last["base"]), ROOT / last["candidate"])
-
-
-def check_parents(s, ids):
-    """The parent experiments, validated. Returns (experiments, warnings)."""
-    if not ids or len(ids) > MAX_PARENTS:
-        raise Fail(f"combine 1 to {MAX_PARENTS} experiments")
-    if len(set(ids)) != len(ids):
-        raise Fail("each experiment can only be combined once")
-    parents, warnings = [], []
-    for pid in ids:
-        e = s["experiments"].get(pid)
-        if not e:
-            raise Fail(f"no experiment {pid}")
-        last = last_eval(e)
-        if not last or last["verdict"] == "invalid":
-            raise Fail(f"{pid} has no valid evaluated candidate to combine")
-        if e["status"] == "accepted":
-            raise Fail(f"{pid} is already accepted, so its change is part of the accepted version")
-        if e["status"] == "superseded":
-            raise Fail(f"{pid} was superseded by {e['superseded_by']}; combine that instead")
-        if e["status"] not in COMBINABLE:
-            warnings.append(f"⚠ {pid} is '{e['status']}' on its own; it may still help in combination")
-        parents.append(e)
-    return parents, warnings
-
-
-def merge_parent(ws, e):
-    """Merge experiment e's change into ws. Returns the files left with conflict markers."""
-    last = last_eval(e)
-    return merge_change(ws, version_dir(last["base"]), ROOT / last["candidate"], e["id"])[1]
-
-
-def build_workspace(ws, version, parents):
-    """Fresh copy of `version` at ws with every parent's change merged in, in order.
-    Returns (backup of the old ws or None, [(parent id, files with conflicts)])."""
-    old = fresh_workspace(ws, version)
-    return old, [(e["id"], merge_parent(ws, e)) for e in parents]
 
 
 def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None, tags=()):

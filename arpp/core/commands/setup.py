@@ -3,9 +3,8 @@ import argparse
 import shlex
 import time
 
-from .. import history, server
+from .. import history, profile, server
 from ..config import roster_role
-from ..evaluation import evaluate, score_table
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import ROOT, STATE, VERSIONS, WORK
@@ -34,12 +33,7 @@ def cmd_init(args, cfg):
         WORK.mkdir(exist_ok=True)
         writable_copy(version_dir("v0"), workspace(agent))
     print(f"initialised: v0 = {cfg['goal']['target']}/ ({h}); {agent} is {role} and holds the lease")
-    print("scoring baseline on dev fixtures ...")
-    base = evaluate(cfg, version_dir("v0"), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
-    if base["errors"]:
-        print("BASELINE ERRORS (fix the evaluator before starting agents):\n  " + "\n  ".join(base["errors"]))
-    else:
-        print(score_table(cfg["fixtures"]["dev"], [("v0", base)]))
+    profile.get(cfg).on_init(cfg, "v0")
 
 
 def join_role(cfg, s, agent, args):
@@ -222,7 +216,7 @@ def cmd_wait(args, cfg):
 
 
 def register(add):
-    p = add("init", cmd_init, "snapshot target/ as v0, score the baseline; you become the lead")
+    p = add("init", cmd_init, "snapshot the target as v0 (and check it); you become the lead")
     p.add_argument("--role", default="lead")
     p = add("join", cmd_join, "register and create your workspace from the accepted version")
     p.add_argument("--role", help="role to take (roster entries in research.toml win)")

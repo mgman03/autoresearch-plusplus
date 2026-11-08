@@ -59,7 +59,7 @@ class ServerCombine(test_combine.Combine):
         return [json.loads(l) for l in (self.dir / ".arpp/ledger.jsonl").read_text().splitlines() if l.strip()]
 
     def chain_breaks(self):
-        return subprocess.run([sys.executable, "-c", "from arpp import ledger; print(ledger.file_verify_chain())"],
+        return subprocess.run([sys.executable, "-c", "from arpp.core import ledger; print(ledger.file_verify_chain())"],
                               cwd=self.dir, capture_output=True, text=True, check=True).stdout.strip()
 
     def test_commands_go_through_the_server(self):
@@ -100,7 +100,7 @@ class ServerCombine(test_combine.Combine):
         self.assertLess(time.time() - t, 3)
 
     def test_a_dead_clients_lock_is_released(self):
-        holder = subprocess.Popen([sys.executable, "-c", "from arpp import ledger; import time\n"
+        holder = subprocess.Popen([sys.executable, "-c", "from arpp.core import ledger; import time\n"
                                    "with ledger.locked():\n    print('locked', flush=True); time.sleep(60)"],
                                   cwd=self.dir, stdout=subprocess.PIPE, text=True)
         self.assertEqual(holder.stdout.readline().strip(), "locked")
@@ -114,7 +114,7 @@ class ServerCombine(test_combine.Combine):
     def test_dashboard_shows_the_status(self):
         self.arpp("alice", "post", "visible on the dashboard")
         page = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/", timeout=10).read().decode()
-        self.assertIn("Research status", page)
+        self.assertIn("# Status", page)
         self.assertIn("refresh", page)
         text = urllib.request.urlopen(f"http://127.0.0.1:{self.port}/status.txt", timeout=10).read().decode()
         self.assertIn("Accepted: **v0**", text)

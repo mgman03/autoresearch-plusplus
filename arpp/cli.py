@@ -3,18 +3,33 @@ import argparse
 import os
 import sys
 
-from . import __doc__ as package_doc
-from . import ledger
-from .commands import hooks, lead, reading, research, setup
-from .config import load_config
-from .paths import GUIDE
-from .permissions import caps_of, token_holder
-from .reports import notices, refresh_views
-from .state import replay
-from .util import Fail
+from pathlib import Path
 
-GROUPS = [("setting up and managing agents", setup), ("the research loop", research),
-          ("the lead", lead), ("reading the shared state", reading), ("runtime hooks", hooks)]
+from . import __doc__ as package_doc
+from .core import ledger, profile
+from .core.commands import coord, hooks, lead, reading, setup
+from .core.config import load_config
+from .core.permissions import caps_of, token_holder
+from .core.reports import notices, refresh_views
+from .core.state import replay
+from .core.util import Fail
+
+CORE_GUIDE = Path(__file__).parent / "core" / "guide"
+GROUPS = [setup, coord, lead, reading, hooks]
+
+
+def current_profile():
+    """The project's profile, or None outside a project (help still works there)."""
+    try:
+        return profile.get(load_config())
+    except Fail:
+        return None
+
+
+def guide_topics(prof):
+    """{topic: page}; the profile's pages win over the core's of the same name."""
+    dirs = [CORE_GUIDE] + ([prof.GUIDE] if prof and prof.GUIDE else [])
+    return {p.stem: p for d in dirs for p in sorted(Path(d).glob("*.md"))}
 
 
 def build_parser(visible=None):
@@ -32,16 +47,19 @@ def build_parser(visible=None):
         p.set_defaults(fn=fn)
         return p
 
-    for _, module in GROUPS:
+    prof = current_profile()
+    for module in GROUPS + ([prof] if prof else []):
         module.register(add)
+
     def show_help(args, cfg):
-        topics = sorted(p.stem for p in GUIDE.glob("*.md"))
+        pages = guide_topics(prof)
+        topics = sorted(pages)
         if not args.topic:
             ap.print_help()
             if topics:
                 print(f"\nIn depth: arpp help <topic>, one of: {', '.join(topics)}")
-        elif args.topic in topics:
-            print((GUIDE / f"{args.topic}.md").read_text().rstrip())
+        elif args.topic in pages:
+            print(pages[args.topic].read_text().rstrip())
         elif args.topic in sub.choices:                        # agents also ask about a command
             sub.choices[args.topic].print_help()
         else:
@@ -55,8 +73,7 @@ def build_parser(visible=None):
 INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"init", "join", "launch", "hooks", "serve"}   # set the project up; refused to launched agents
 EVERYONE = {"status", "show", "search", "post", "idea", "help"}
-NEEDS = {"prereg": {"prereg"}, "combine": {"prereg"}, "eval": {"eval"}, "handoff": {"handoff"},
-         "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
+NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
 QUIET = {"status", "launch", "hook", "wait", "help", "serve"}   # commands whose output is the notice, or machine-read
 
@@ -72,7 +89,9 @@ def commands_for(argv):
         caps = caps_of(s, load_config(), name)
     except Fail:
         return None
-    return EVERYONE | {c for c, need in NEEDS.items() if need & caps}
+    prof = current_profile()
+    needs = {**NEEDS, **(prof.NEEDS if prof else {})}
+    return EVERYONE | {c for c, need in needs.items() if need & caps}
 
 
 def show_notices(args, cfg):

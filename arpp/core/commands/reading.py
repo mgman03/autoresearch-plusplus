@@ -2,14 +2,14 @@
 import json
 import os
 
-from ..evaluation import rel
+from .. import profile
 from ..ledger import append, events_since, locked, require_init, size, verify_chain
 from ..paths import ROOT, STATE
-from ..reports import brief_md, build_changes, build_status, experiment_md, fixture_md
+from ..reports import brief_md, build_changes, build_status, experiment_md
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
-from ..state import known_areas, known_tags, last_eval, outcome, replay
+from ..state import known_areas, known_tags, last_eval, outcome, replay, result_text, summary
 from ..permissions import require_agent
-from ..util import Fail, fmt, iso, name_key, slug
+from ..util import Fail, iso, name_key, slug
 from ..workspace import tree_diff, tree_hash, version_dir
 
 
@@ -70,13 +70,12 @@ def cmd_status(args, cfg):
 
 
 def log_table(s):
-    L = [f"{'exp':<22}{'agent':<16}{'area':<16}{'status':<12}{'dev':>9}{'worst':>9}  hypothesis"]
+    L = [f"{'id':<22}{'agent':<16}{'area':<16}{'status':<12}{'result':>16}  plan"]
     for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
         last = last_eval(e) or {}
         mark = "⊕ " if e.get("parents") else ""
         L.append(f"{e['id'][:21]:<22}{e['agent'][:15]:<16}{e['area'][:15]:<16}{e['status']:<12}"
-                 f"{fmt(last.get('improvement'), True):>9}{fmt(last.get('worst_fixture'), True):>9}  "
-                 f"{mark}{e['hypothesis'][:60]}")
+                 f"{result_text(last)[:15]:>16}  {mark}{summary(e)[:60]}")
     L.append("\nversions: " + ", ".join(f"{v['id']}<-{v['exp'] or 'baseline'}" for v in s["versions"].values())
              + f"   accepted: {s['accepted']}   (⊕ = combination)")
     return "\n".join(L)
@@ -101,13 +100,13 @@ def cmd_show(args, cfg):
         print(json.dumps(e, indent=2) if args.json else experiment_md(cfg, s, e).rstrip())
     elif args.diff or args.json:
         raise Fail(f"no experiment {name}; --diff and --json are for experiments")
-    elif name in cfg["fixtures"]["dev"] + cfg["fixtures"]["holdout"]:
-        print(fixture_md(cfg, s, name).rstrip())
+    elif profile.get(cfg).show(cfg, s, name):
+        print(profile.get(cfg).show(cfg, s, name).rstrip())
     elif name in known_areas(s) or norm_area(name) in known_areas(s):
         print(brief_md(cfg, s, name if name in known_areas(s) else norm_area(name)).rstrip())
     else:
         hits = [d["id"] for _, d in Index(corpus(s, ("exp",))).query(name)[:3]] + similar_areas(s, norm_area(name))
-        raise Fail(f"nothing called {name!r}: not an experiment, area or fixture"
+        raise Fail(f"nothing called {name!r}"
                    + (f". Did you mean: {', '.join(hits)}?" if hits else " (`arpp show` lists them all)"))
 
 
@@ -130,12 +129,7 @@ def search_filter(cfg, args):
             return False
         if args.tag and args.tag not in (e.get("tags") or []):
             return False
-        if args.fixture:
-            ev = last_eval(e) or {}
-            c, b = (ev.get("scores") or {}).get(args.fixture), (ev.get("base_scores") or {}).get(args.fixture)
-            if c is None or b is None or abs(rel(cfg, c, b)) < cfg["metric"]["min_improvement"]:
-                return False
-        return True
+        return profile.get(cfg).search_keep(cfg, args, e)
 
     return keep
 
