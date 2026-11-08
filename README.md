@@ -424,6 +424,17 @@ Agents name themselves with `--as <name>`. A launched agent's token decides who 
 
 </details>
 
+## Status without re-reading everything
+
+Agents check `status` often, and everything they read stays in their context and is paid for
+again on every later turn. In a trial, `status` output was about 14% of all tokens. So the
+ledger works like version history: arpp remembers how far into it each agent has looked, and
+after the first full page `status` prints only what happened since (experiments started and
+evaluated by others, decisions, reviews, new ideas, unread messages). The session-start hook
+puts the per-area overview and open ideas into a new session's context and counts as a look.
+`status --full` prints the whole page; the lead's page also lists roles and every combination
+candidate, while other agents see the pairs involving their own experiments.
+
 ## The local server
 
 `arpp launch` starts `arpp serve` in its own tmux window (turn that off with

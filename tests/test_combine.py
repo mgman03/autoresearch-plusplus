@@ -3,6 +3,7 @@ score is 1 + the number of "GOOD" minus "BAD" markers in one file of the candida
 
 Run: python3 -m unittest discover tests
 """
+import os
 import shutil
 import subprocess
 import sys
@@ -99,7 +100,7 @@ class Combine(unittest.TestCase):
 
         # suggest and status point out the complementary pair
         self.assertIn("combine A + B", self.arpp("lead", "status"))
-        self.assertIn("Combination candidates", self.arpp("lead", "status"))
+        self.assertIn("Combination candidates", self.arpp("lead", "status", "--full"))
 
         out = self.arpp("alice", "combine", "AB", "A", "B")
         self.assertIn("A: merged cleanly", out)
@@ -160,6 +161,31 @@ class Combine(unittest.TestCase):
         inbox = self.arpp("bob", "status")
         self.assertIn("closed R as superseded: v1 scores at least as well on fa", inbox)
         self.assertIn("v1 is already as good as S on fa, but your change merges cleanly", inbox)
+
+    def test_status_shows_only_what_changed_since_the_last_look(self):
+        first = self.arpp("bob", "status")
+        self.assertIn("What has been tried, by area", first)
+        self.assertNotIn("## Roles", first)                                    # roles are for the lead
+        self.assertIn("## Roles", self.arpp("lead", "status"))
+        self.experiment("alice", "A", "area-a", "a.txt")
+        self.arpp("alice", "idea", "try c.txt too", "--area", "area-c")
+        self.arpp("alice", "post", "--to", "bob", "A works on fa")
+        again = self.arpp("bob", "status")
+        self.assertIn("# Since your last status", again)
+        self.assertNotIn("What has been tried", again)
+        self.assertIn("alice started A in area-a: edit a.txt", again)
+        self.assertIn("A (alice) evaluated: promising", again)
+        self.assertIn("new idea #1 (area-c, alice): try c.txt too", again)
+        self.assertIn("A works on fa", again)                                  # unread messages too
+        self.assertIn("nothing new from others", self.arpp("bob", "status"))
+        self.assertIn("What has been tried, by area", self.arpp("bob", "status", "--full"))
+        # a session-start hook shows the overview and counts as a look
+        p = subprocess.run([sys.executable, "arpp.py", "hook", "session-start"], cwd=self.dir, input="{}",
+                           capture_output=True, text=True, env={**os.environ, "ARPP_AGENT": "bob"})
+        self.assertIn("What has been tried, by area", p.stdout)
+        self.assertIn("**area-a**: 1 tried", p.stdout)
+        self.assertIn("#1 area-c", p.stdout)
+        self.assertIn("nothing new from others", self.arpp("bob", "status"))
 
     def test_history_is_kept_as_git_commits(self):
         self.experiment("alice", "A", "area-a", "a.txt")

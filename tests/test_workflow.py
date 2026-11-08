@@ -141,7 +141,7 @@ class Workflow(unittest.TestCase):
         self.arpp("lead", "assign", "eve", "researcher")
         self.prereg("eve", "eve-x", "a")
         self.assertIn("alice is now 'lead'", self.arpp("lead", "lease", "give", "alice"))  # swaps roles
-        status = self.arpp("lead", "status")
+        status = self.arpp("alice", "status", "--full")                              # the lead sees the roles
         self.assertIn("- alice (lead)", status)
         self.assertIn("- lead (researcher)", status)
         self.assertIn("- researcher (", status.split("## Roles")[1])                 # roles are on the status page
@@ -507,12 +507,12 @@ class Workflow(unittest.TestCase):
         self.arpp("alice", "post", "first")
         self.arpp("alice", "post", "second")
         self.arpp("alice", "post", "third")
-        self.assertIn("ledger chain intact", self.arpp("lead", "status"))
+        self.assertIn("ledger chain intact", self.arpp("lead", "status", "--full"))
         # a partial line from a killed writer is not tampering
         with open(self.dir / ".arpp/ledger.jsonl", "a") as f:
             f.write('{"ts": "2026-01-01T00:00:00+00:00", "kind": "msg", "ag')
         self.arpp("alice", "post", "after the crash")
-        self.assertIn("ledger chain intact", self.arpp("lead", "status"))
+        self.assertIn("ledger chain intact", self.arpp("lead", "status", "--full"))
         # editing an earlier event by hand breaks the chain
         path = self.dir / ".arpp/ledger.jsonl"
         path.write_text(path.read_text().replace('"text": "second"', '"text": "SECOND"'))

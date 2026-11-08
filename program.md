@@ -11,7 +11,7 @@ Run every command as `python3 arpp.py --as <you> ...`. `help` lists what your ro
 
 | Command | What it does |
 |---|---|
-| `status` | goal, what was tried per area (with lessons), open ideas, open work, your unread messages |
+| `status` | the first time: goal, what was tried per area (with lessons), open ideas, open work; after that only what changed since you last looked, and your unread messages (`--full`: everything) |
 | `show [<exp\|area\|fixture>] [--diff]` | one thing in full, or an experiment's code change |
 | `search "<phrase>" ["<phrase>" ...]` | earlier experiments, lessons, messages and ideas, by words and meaning |
 | `post "<text>" [--to <agent>]` · `idea "<line>" --area <a> [--why "..."]` | tell others; write an idea down |
@@ -20,9 +20,9 @@ Run every command as `python3 arpp.py --as <you> ...`. `help` lists what your ro
 ## Start of a session
 
 If your context already holds an "arpp status for <you>" block (sessions started by arpp
-get one), you don't need `research.toml`, and one `status` is enough. Otherwise run
-`status`. Its overview has one line per area; open `show <area>` only for the area you are
-about to work in. When a command ends with a `── arpp:` line, act on it.
+get one), you are oriented: it has the per-area overview and open ideas, and you don't need
+`research.toml`. Otherwise run `status`. Later `status` calls show only what changed since you
+last looked. Open `show <area>` only for the area you are about to work in. When a command ends with a `── arpp:` line, act on it.
 
 ## The loop
 

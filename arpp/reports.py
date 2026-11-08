@@ -288,7 +288,13 @@ def rotation_warnings(s, cfg):
 UNREAD_SHOWN = 20
 
 
+def is_lead(cfg, s, me):
+    """The human (no agent name) and the lease holder see everything; other agents see what concerns them."""
+    return me not in s["agents"] or lease_holder(s, cfg) == me or "accept" in cfg["roles"][s["agents"][me]["role"]]["can"]
+
+
 def build_status(cfg, s, me=None):
+    lead = is_lead(cfg, s, me)
     acc = s["versions"][s["accepted"]]
     base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
     used = sum(1 for e in s["evals"] if parse_iso(e["ts"]) > now() - dt.timedelta(hours=1))
@@ -300,11 +306,13 @@ def build_status(cfg, s, me=None):
          f"- Lease holder: {lease_holder(s, cfg) or 'nobody (free)'}",
          f"- Review gate: {'required' if cfg['review']['required'] else 'optional'}",
          f"- Evaluations in the last hour: {used}/{cfg['budget']['evals_per_hour']} "
-         f"(reserve {cfg['budget']['reserve']} for the lease holder)", "", "## Roles", ""]
-    for name, r in cfg["roles"].items():
-        how = "self-join" if r["self_join"] else "assigned only"
-        L.append(f"- {name} ({role_seats(s, name)}/{r['count'] or '∞'} seats, {how}): "
-                 f"{', '.join(r['can']) or 'read and post only'}")
+         f"(reserve {cfg['budget']['reserve']} for the lease holder)"]
+    if lead:
+        L += ["", "## Roles", ""]
+        for name, r in cfg["roles"].items():
+            how = "self-join" if r["self_join"] else "assigned only"
+            L.append(f"- {name} ({role_seats(s, name)}/{r['count'] or '∞'} seats, {how}): "
+                     f"{', '.join(r['can']) or 'read and post only'}")
     L += ["", "## What has been tried, by area (`arpp show <area>` for the full page)", ""]
     L += area_overview(cfg, s) or ["- nothing yet"]
     fresh = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)
@@ -337,10 +345,15 @@ def build_status(cfg, s, me=None):
     if not open_:
         L.append("- none")
     pairs, rechecks = combine.suggestions(cfg, s, limit=5)
+    if not lead:                                       # only the pairs this agent can act on
+        mine = {e["id"] for e in s["experiments"].values() if e["agent"] == me}
+        pairs = [p for p in pairs if mine & set(p["ids"])]
+        rechecks = [e for e in rechecks if e["id"] in mine]
     if pairs or rechecks:
         L += ["", "## Combination candidates", ""] + combine.suggestion_lines(s, pairs, rechecks)
     L += ["", "## Recent decisions", ""]
-    L += [f"- {d['ts']} {d['agent']}: {decision_text(d)}" for d in s["decisions"][-10:]] or ["- none yet"]
+    L += [f"- {d['ts']} {d['agent']}: {decision_text(d)}" for d in s["decisions"][-(10 if lead else 5):]] \
+        or ["- none yet"]
     warn = rotation_warnings(s, cfg)
     if warn:
         L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
@@ -353,15 +366,64 @@ def build_status(cfg, s, me=None):
     return "\n".join(L) + "\n"
 
 
+def change_lines(s, evs, me):
+    """One line per event since an agent last looked, leaving out its own and the bookkeeping."""
+    out = []
+    for ev in evs:
+        who, k, x = ev["agent"], ev["kind"], ev.get("exp", "")
+        if who == me and k not in ("accept", "reject", "rollback"):
+            continue
+        e = s["experiments"].get(x) or {}
+        if k == "accept":
+            gone = ", ".join(ev.get("superseded") or [])
+            out.append(f"{who} ACCEPTED {x} as {ev['version']}" + (f"; superseded: {gone}" if gone else ""))
+        elif k == "reject":
+            out.append(f"{x} rejected ({who}): {clip(ev.get('lesson') or ev.get('reason', ''), 110)}")
+        elif k == "rollback":
+            out.append(f"{who} rolled back to {ev['version']}: {clip(ev.get('reason', ''), 90)}")
+        elif k == "prereg":
+            out.append(f"{who} started {x} in {ev['plan'].get('area', '?')}: {clip(ev['plan'].get('hypothesis', ''), 90)}")
+        elif k == "eval_done":
+            out.append(f"{x} ({who}) evaluated: {ev['verdict']} {fmt(ev.get('improvement'), True)}")
+        elif k == "handoff":
+            out.append(f"{x} handed off by {who} to {ev['to']}")
+        elif k == "review":
+            out.append(f"{who} reviewed {x}: {ev['verdict']}" + (f" ({e['agent']}'s)" if e.get("agent") else ""))
+        elif k == "idea":
+            out.append(f"new idea #{ev['n']} ({ev['area']}, {who}): {clip(ev['text'], 90)}")
+        elif k in ("join", "spawn", "retire", "assign"):
+            out.append(f"{who} {k}{' ' + (ev.get('target') or ev.get('child') or '') if k != 'join' else 'ed'}")
+    return out
+
+
+def build_changes(cfg, s, me, evs, since_ts):
+    """`status` for an agent that already saw the full page: only what is new since then."""
+    acc = s["versions"][s["accepted"]]
+    L = [f"# Since your last status ({since_ts}; `arpp status --full` for everything)", "",
+         f"Accepted: **{acc['id']}**" + (f" (from {acc['exp']})" if acc["exp"] else "")
+         + f" · lease holder: {lease_holder(s, cfg) or 'nobody'}", ""]
+    changes = change_lines(s, evs, me)
+    L += [f"- {x}" for x in changes[-30:]] or ["- nothing new from others"]
+    if len(changes) > 30:
+        L.insert(4, f"- … {len(changes) - 30} earlier changes: `arpp status --full`")
+    mine = [e for e in s["experiments"].values() if e["agent"] == me and e["status"] not in CLOSED]
+    if mine:
+        L += ["", "Your open experiments: " + "; ".join(f"{e['id']} ({outcome(e)})" for e in mine)]
+    unread = [m for m in inbox_lines(s, me) if " -> " in m.split("  ", 1)[-1][:60]]   # messages; decisions are above
+    if unread:
+        L += ["", f"## Unread for {me} ({len(unread)}; now marked read)", ""] + [f"- {x}" for x in unread[-UNREAD_SHOWN:]]
+    return "\n".join(L) + "\n"
+
+
 def notices(cfg, s, agent):
     """What needs this agent's attention right now, in a few words (shown after every command)."""
     me = s["agents"].get(agent)
     if not me or me["retired"]:
         return []
     out = []
-    cursor = s["cursors"].get(agent, "")
-    unread = [m for m in s["messages"] if m["agent"] != agent and m["ts"] > cursor and (not m.get("to") or m["to"] == agent)]
-    unread += [d for d in s["decisions"] if d["agent"] != agent and d["ts"] > cursor]
+    cursor = s["cursors"].get(agent, -1)
+    unread = [m for m in s["messages"] if m["agent"] != agent and m["seq"] > cursor and (not m.get("to") or m["to"] == agent)]
+    unread += [d for d in s["decisions"] if d["agent"] != agent and d["seq"] > cursor]
     if unread:
         kinds = Counter({"handoff": "handoff", "review": "review"}.get(m["kind"], "decision" if m["kind"] in
                         ("accept", "reject", "rollback") else "message") for m in unread)
@@ -381,18 +443,18 @@ def notices(cfg, s, agent):
 
 
 def inbox_lines(s, agent, show_all=False):
-    cursor = s["cursors"].get(agent, "")
+    cursor = s["cursors"].get(agent, -1)
     out = []
     for m in s["messages"]:
         if m["agent"] == agent or (m.get("to") and m["to"] != agent):
             continue
-        if not show_all and m["ts"] <= cursor:
+        if not show_all and m["seq"] <= cursor:
             continue
         ref = f" [{m['exp']}]" if m.get("exp") else ""
         tag = {"handoff": "HANDOFF", "review": "REVIEW"}.get(m["kind"], "to you" if m.get("to") else "all")
         out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
     for d in s["decisions"]:
-        if d["agent"] != agent and (show_all or d["ts"] > cursor):
+        if d["agent"] != agent and (show_all or d["seq"] > cursor):
             hint = " (your next prereg starts from it)" if d["kind"] in ("accept", "rollback") else ""
             out.append(f"{d['ts']}  {d['agent']} {decision_text(d)}{hint}")
     return sorted(out)

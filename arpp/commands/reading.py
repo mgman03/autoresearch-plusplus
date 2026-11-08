@@ -3,13 +3,13 @@ import json
 import os
 
 from ..evaluation import rel
-from ..ledger import append, locked, require_init, verify_chain
-from ..paths import ROOT
-from ..reports import brief_md, build_status, experiment_md, fixture_md
+from ..ledger import append, events_since, locked, require_init, size, verify_chain
+from ..paths import ROOT, STATE
+from ..reports import brief_md, build_changes, build_status, experiment_md, fixture_md
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay
 from ..permissions import require_agent
-from ..util import Fail, fmt, iso, name_key
+from ..util import Fail, fmt, iso, name_key, slug
 from ..workspace import tree_diff, tree_hash, version_dir
 
 
@@ -28,21 +28,42 @@ def integrity_problems(s):
     return problems
 
 
+def seen_marker(agent):
+    """Where `status` remembers how far into the ledger an agent has looked (a byte offset)."""
+    return STATE / f"seen-{slug(agent)}"
+
+
+def mark_seen(agent):
+    seen_marker(agent).write_text(f"{size()} {iso()}")
+
+
 def cmd_status(args, cfg):
+    """The full page the first time; after that, only what changed since the agent last looked
+    (it already has the rest in its context, and every line it reads is paid for again on each
+    later turn). The session-start hook counts as a look."""
     require_init()
     me = args.agent or os.environ.get("ARPP_AGENT")
     with locked():
         s = replay()
-        print(build_status(cfg, s, me), end="")
-        if me in s["agents"]:
+        agent = me in s["agents"]
+        full = args.full or not agent or not seen_marker(me).exists()
+        if not full:
+            marker = seen_marker(me)
+            offset, since_ts = marker.read_text().split(" ", 1)
+            print(build_changes(cfg, s, me, events_since(int(offset)), since_ts.strip()), end="")
+        else:
+            print(build_status(cfg, s, me), end="")
+        if agent:
             try:
                 require_agent(args)                           # marking messages read is an action
                 append("read", me, upto=iso())
+                mark_seen(me)
             except Fail:
                 pass                                          # can't prove who it is: show, don't mark
     problems = integrity_problems(s)
     if not problems:
-        print("\nIntegrity: ledger chain intact; every version and candidate snapshot matches its recorded hash")
+        if full:
+            print("\nIntegrity: ledger chain intact; every version and candidate snapshot matches its recorded hash")
         return
     print("\n## ⚠ Integrity\n\n" + "\n".join(f"- {p}" for p in problems))
     raise Fail(f"{len(problems)} integrity problem(s): someone changed shared state outside arpp")
@@ -163,9 +184,9 @@ def vocabulary(s):
 
 
 def register(add):
-    add("status", cmd_status, "the current state (per-area overview, open ideas, accepted version, lease, roles, "
-                              "agents, claims, open work, combinations worth trying, integrity check) and your "
-                              "unread messages")
+    p = add("status", cmd_status, "the current state (per-area overview, open ideas, open work, your unread "
+                                  "messages); after the first time, only what changed since you last looked")
+    p.add_argument("--full", action="store_true", help="the whole page even if you have seen it")
     p = add("show", cmd_show, "one experiment, area or fixture in full; with no name, every experiment, area and tag")
     p.add_argument("name", nargs="?")
     p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")

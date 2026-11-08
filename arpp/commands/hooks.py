@@ -20,9 +20,10 @@ import sys
 from pathlib import Path
 
 from ..ledger import exists
+from .reading import mark_seen
 from ..paths import ROOT
-from ..reports import inbox_lines, notices
-from ..state import CLOSED, last_eval, replay
+from ..reports import IDEAS_SHOWN, area_overview, idea_lines, inbox_lines, notices
+from ..state import CLOSED, last_eval, open_ideas, replay
 from ..util import fmt
 from ..workspace import scratch, workspace
 
@@ -71,7 +72,15 @@ def session_context(cfg, agent):
     if unread:
         L.append(f"Unread ({len(unread)}, newest last; `arpp status` shows them and marks them read):")
         L += [f"  {line}" for line in unread[-10:]]
-    return "\n".join(L)[:9000]
+    L += ["", "Goal: " + " ".join(cfg["goal"]["statement"].split()), "",
+          "What has been tried, by area (`arpp show <area>` for one area in full):"]
+    L += [f"  {line}" for line in area_overview(cfg, s)] or ["  nothing yet"]
+    ideas = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)
+    if ideas:
+        L.append(f"Open ideas ({len(ideas)}; take one with `prereg <id> ... --idea <n>`):")
+        L += [f"  {line}" for line in idea_lines(ideas[:IDEAS_SHOWN])]
+    L.append("Your next `arpp status` shows only what changes after this (`--full` for the whole page).")
+    return "\n".join(L)[:12000]
 
 
 def edit_allowed(agent, path):
@@ -254,6 +263,7 @@ def cmd_hook(args, cfg):
         return
     if args.event == "session-start":
         print(session_context(cfg, agent))
+        mark_seen(agent)                              # its next `status` shows only what changed
     elif args.event == "pre-tool":
         reason = pre_tool_decision(agent, event, cfg["context"]["max_read_lines"])
         if reason:
