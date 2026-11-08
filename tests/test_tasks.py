@@ -97,7 +97,7 @@ class Tasks(unittest.TestCase):
         # bob's work is now stale; the notice says how to update it, and accept does it itself when the
         # change merges cleanly and still passes (a merge queue)
         self.arpp("bob", "handoff", "bob-mul", "--to", "lead", "mul() added")
-        self.assertIn("arpp rebase bob-mul", self.arpp("bob", "post", "on it"))
+        self.assertNotIn("rebase", self.arpp("bob", "post", "on it"))           # it merges cleanly: nothing to do
         out = self.arpp("lead", "accept", "bob-mul")
         self.assertIn("merged it onto v1 cleanly as r2", out)
         self.assertIn("ACCEPTED bob-mul as v2", out)
@@ -152,6 +152,7 @@ class Tasks(unittest.TestCase):
         self.edit("bob", "calc.py", "    return a + b\n\n\ndef sub", "    return float(a + b)\n\n\ndef sub")
         self.arpp("bob", "check", "bob-a")
         self.arpp("lead", "accept", "alice-a")
+        self.assertIn("conflicts with v1: `arpp rebase bob-a`", self.arpp("bob", "post", "hm"))   # only now a notice
         self.assertIn("can't be brought up to date automatically", self.arpp("lead", "accept", "bob-a", ok=False))
         self.assertIn("CONFLICTS in calc.py", self.arpp("bob", "rebase", "bob-a"))
         self.assertIn("conflict markers", self.arpp("bob", "check", "bob-a", ok=False))

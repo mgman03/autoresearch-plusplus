@@ -118,7 +118,8 @@ def cmd_check(args, cfg):
         print(f"next: `arpp handoff {args.id} --to {to} \"<what changed and how it was tested>\"`"
               if to and to != agent else f"next: get a review, then `arpp accept {args.id}`")
     if base_v != s["accepted"]:
-        print(f"note: {s['accepted']} was accepted meanwhile; `arpp rebase {args.id}` and check again")
+        print(f"note: {s['accepted']} was accepted meanwhile; accept merges your change onto it when it merges "
+              f"cleanly, so only `arpp rebase {args.id}` if the notice says it conflicts")
 
 
 def cmd_rebase(args, cfg):

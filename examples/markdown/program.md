@@ -6,8 +6,9 @@ coordination goes through arpp; you edit only your workspace `work/<you>/`. Your
 what you may do, and arpp enforces it. Also read `roles/<your role>.md`.
 
 Run every command as `python3 ../../arpp.py --as <you> ...` (the exact command is in your
-first prompt). `help` lists what your role may run; `help <topic>` explains one thing in
-depth: `tasks`, `rules`, `search`, `ideas`, `naming`, `gate`, `subagents`.
+first prompt). This file and your role file are all you need to start. `help <topic>`
+explains one thing in depth (`tasks`, `rules`, `search`, `ideas`, `naming`, `gate`,
+`subagents`): read a topic only when you hit that question, not at the start of a session.
 
 | Command | What it does |
 |---|---|

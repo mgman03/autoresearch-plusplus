@@ -5,12 +5,13 @@ import shutil
 from collections import Counter
 
 from . import profile
-from .paths import STATE, VIEWS
+from .paths import ROOT, STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
 from .state import (CLOSED, decision_text, open_backlog, failed, result_text, summary, known_areas, known_tags, last_eval, lease_holder, live_claims,
                     open_ideas, outcome, role_seats)
 from .util import iso, now, parse_iso, slug
+from .workspace import merge_change, version_dir, workspace
 
 
 def experiment_md(cfg, s, e):
@@ -354,6 +355,19 @@ def build_changes(cfg, s, me, evs, since_ts):
     return "\n".join(L) + "\n"
 
 
+def stale_conflicts(s, e, agent):
+    """Would e's change (its last checked candidate, or else the author's workspace) conflict
+    with the accepted version?"""
+    last = last_eval(e)
+    if last:
+        base, theirs = version_dir(last["base"]), ROOT / last["candidate"]
+    else:
+        base, theirs = version_dir(s["agents"][agent]["base"]), workspace(agent)
+    if not theirs.exists():
+        return False
+    return bool(merge_change(version_dir(s["accepted"]), base, theirs, e["id"], dry_run=True)[1])
+
+
 def notices(cfg, s, agent):
     """What needs this agent's attention right now, in a few words (shown after every command)."""
     me = s["agents"].get(agent)
@@ -368,10 +382,13 @@ def notices(cfg, s, agent):
                         ("accept", "reject", "rollback") else "message") for m in unread)
         out.append(f"{len(unread)} unread (" + ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k, n in kinds.items())
                    + ") → arpp status")
+    prof = profile.get(cfg)
     for e in [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED
               and (last_eval(e) or e)["base"] != s["accepted"]][:2]:
+        if prof.check_tree and not stale_conflicts(s, e, agent):
+            continue        # accept merges it onto the new version itself: nothing for the author to do
         out.append(f"{e['id']} is based on {(last_eval(e) or e)['base']}, accepted is {s['accepted']} → "
-                   + profile.get(cfg).stale_hint(e["id"], s["accepted"]))
+                   + prof.stale_hint(e["id"], s["accepted"]))
     out += [w.split(": ", 1)[1] for w in rotation_warnings(s, cfg) if w.startswith(agent + ":")]
     holder = s["lease"] and s["lease"]["holder"]
     if holder == agent:

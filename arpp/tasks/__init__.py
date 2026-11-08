@@ -42,8 +42,8 @@ def validate(cfg):
 
 
 def stale_hint(exp_id, accepted):
-    return (f"bring it up to date: `arpp rebase {exp_id}`, then `arpp check {exp_id}` again (accept does this "
-            f"itself when the change merges cleanly).")
+    return (f"it conflicts with {accepted}: `arpp rebase {exp_id}`, resolve the conflict markers, then "
+            f"`arpp check {exp_id}` again.")
 
 
 def on_init(cfg, version):
