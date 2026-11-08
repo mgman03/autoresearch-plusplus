@@ -108,6 +108,27 @@ def cmd_show(args, cfg):
         print(json.dumps(e, indent=2) if args.json else experiment_md(cfg, s, e).rstrip())
     elif args.diff or args.stat or args.json:
         raise Fail(f"no work called {name}; --diff, --stat and --json are for pieces of work")
+    elif name.lstrip("#") in s["ideas"]:                     # a backlog task or idea by number
+        i = s["ideas"][name.lstrip("#")]
+        L = [f"# {'Task' if i.get('backlog') else 'Idea'} #{i['n']}: {i['text']}", "",
+             f"- **Area:** {i['area']}  **Filed by:** {i['agent']} at {i['ts']}  **Status:** {i['status']}"]
+        if i.get("why"):
+            L.append(f"- **Details:** {i['why']}")
+        if i.get("exp"):
+            L.append(f"- **Taken by:** {i['exp']} ({outcome(s['experiments'][i['exp']])})")
+        for x in i.get("tried", []):
+            L.append(f"- **Tried before:** {x} ({outcome(s['experiments'][x])})")
+        print("\n".join(L))
+    elif name in s["versions"]:                              # a version: what it brought, against the previous one
+        v = s["versions"][name]
+        n = int(name[1:])
+        L = [f"# {name}" + (" (accepted now)" if name == s["accepted"] else ""), "",
+             f"- **From:** {v['exp'] or 'the initial target'} at {v['ts']}  **Hash:** {v['hash']}"]
+        if n and f"v{n - 1}" in s["versions"]:
+            L += ["", f"Change against v{n - 1}:"] + [f"  {x}" for x in change_summary(version_dir(f"v{n - 1}"),
+                                                                                   version_dir(name))]
+        L += ["", f"Files: `.arpp/versions/{name}/` · history: `git --git-dir .arpp/history.git show {name}`"]
+        print("\n".join(L))
     elif profile.get(cfg).show(cfg, s, name):
         print(profile.get(cfg).show(cfg, s, name).rstrip())
     elif name in known_areas(s) or norm_area(name) in known_areas(s):

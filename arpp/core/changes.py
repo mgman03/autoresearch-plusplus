@@ -51,6 +51,28 @@ def functions_touched(source, lines):
     return names
 
 
+def edited_lines(patch):
+    """{file: old line numbers a change edits}: removed lines, and for inserted lines the line
+    they follow, so code added just above a function doesn't count as changing it."""
+    out, path, old = {}, None, 0
+    for line in patch.splitlines():
+        if line.startswith("--- "):
+            path = None
+        elif line.startswith("+++ "):
+            path = line[4:].split("\t")[0].split("/", 1)[-1]
+            out.setdefault(path, set())
+        elif line.startswith("@@"):
+            old = int(re.match(r"@@ -(\d+)", line).group(1))
+        elif path is not None and line[:1] == "-":
+            out[path].add(old)
+            old += 1
+        elif path is not None and line[:1] == "+":
+            out[path].add(old - 1)
+        elif path is not None and line[:1] == " ":
+            old += 1
+    return out
+
+
 def defined_names(source):
     """Top-level and nested function/class names defined in Python source (empty if it doesn't parse)."""
     try:
@@ -81,7 +103,7 @@ def change_summary(base, cand, patch=None):
     patch = tree_diff(base, cand) if patch is None else patch
     if not patch.strip():
         return ["no changes"]
-    counts, touched = file_counts(patch), changed_lines(patch)
+    counts, touched = file_counts(patch), edited_lines(patch)
     lines, tests, total = [], [], [0, 0]
     for path, (add, rem) in sorted(counts.items()):
         total[0] += add
@@ -94,8 +116,9 @@ def change_summary(base, cand, patch=None):
             added = sorted(new - old)
             changed = sorted(n.rstrip("()") for n in functions_touched(old_src, touched.get(path, set()))
                              if n != "module level" and n.rstrip("()") in new)
-            tests += [n for n in added if n.startswith("test")]
-            added = [n for n in added if not n.startswith("test")]
+            test_file = "test" in Path(path).name.lower()     # in a test file, new classes are tests too
+            tests += [n for n in added if n.startswith("test") or (test_file and n[:1].isupper())]
+            added = [n for n in added if not (n.startswith("test") or (test_file and n[:1].isupper()))]
             if changed:
                 parts.append("changed " + ", ".join(f"{n}()" for n in changed))
             if added:

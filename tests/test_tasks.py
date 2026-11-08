@@ -101,6 +101,8 @@ class Tasks(unittest.TestCase):
         out = self.arpp("lead", "accept", "bob-mul")
         self.assertIn("merged it onto v1 cleanly as r2", out)
         self.assertIn("ACCEPTED bob-mul as v2", out)
+        self.assertIn("calc.py: +4 -0 · new mul()", self.arpp("bob", "show", "v2"))       # versions and tasks by name
+        self.assertIn("Taken by:** bob-mul", self.arpp("bob", "show", "2"))
         calc = (self.dir / ".arpp/versions/v2/calc.py").read_text()
         self.assertIn("return a - b", calc)                                        # alice's fix
         self.assertIn("def mul", calc)                                             # and bob's change
