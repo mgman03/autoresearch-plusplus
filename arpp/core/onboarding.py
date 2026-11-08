@@ -47,7 +47,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     a new one starts when it ends: a long session re-reads its whole history on every turn."""
     tpl = cfg["runtimes"].get(runtime)
     if not tpl:
-        raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in research.toml")
+        raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
     prompt = onboarding(cfg, s, name, loop)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop:

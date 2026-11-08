@@ -16,13 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-FAST_CONFIG = REPO.joinpath("research.toml").read_text().replace(
+EXAMPLE = REPO / "examples" / "tsp"
+FAST_CONFIG = EXAMPLE.joinpath("arpp.toml").read_text().replace(
     'dev = ["uniform-200-1", "uniform-500-2", "clustered-300-3", "clustered-600-4", "grid-400-5", "ring-300-6"]',
     'dev = ["uniform-120-1", "clustered-150-2"]').replace(
     'holdout = ["uniform-800-7", "clustered-800-8", "grid-625-9", "ring-500-10"]',
     'holdout = ["uniform-160-3"]').replace("seeds = [0, 1]", "seeds = [0]").replace(
-    'embed = "uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5"', 'embed = "python3 fake_embed.py"')
-assert 'embed = "python3 fake_embed.py"' in FAST_CONFIG, "research.toml [search] embed changed: update FAST_CONFIG"
+    'embed = "uv run --quiet {arpp}/core/embed.py --model BAAI/bge-base-en-v1.5"', 'embed = "python3 fake_embed.py"')
+assert 'embed = "python3 fake_embed.py"' in FAST_CONFIG, "the example's [search] embed changed: update FAST_CONFIG"
 
 TWO_OPT = '''
 
@@ -48,11 +49,11 @@ def solve(points, seed, time_limit):
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
-        for name in ("arpp.py", "evaluate.py", "tests/fake_embed.py"):
-            shutil.copy(REPO / name, self.dir)
-        shutil.copytree(REPO / "target", self.dir / "target")
+        for path in (REPO / "arpp.py", EXAMPLE / "evaluate.py", REPO / "tests" / "fake_embed.py"):
+            shutil.copy(path, self.dir)
+        shutil.copytree(EXAMPLE / "target", self.dir / "target")
         shutil.copytree(REPO / "arpp", self.dir / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
-        (self.dir / "research.toml").write_text(FAST_CONFIG)
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG)
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -147,7 +148,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("lease holder: alice", self.arpp("lead", "lease"))
 
     def test_subagents_and_review_gate(self):
-        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("required = false", "required = true"))
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("required = false", "required = true"))
         self.arpp("lead", "init")
         self.arpp("alice", "join")
         self.arpp("rita", "join")
@@ -236,7 +237,7 @@ class Workflow(unittest.TestCase):
         self.assertRegex(human.stdout, r"\n    launch ")                                    # humans see everything
 
     def test_ideas_are_shared_and_taken_up(self):
-        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("max_open_ideas = 5", "max_open_ideas = 2"))
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("max_open_ideas = 5", "max_open_ideas = 2"))
         self.arpp("lead", "init")
         self.arpp("alice", "join")
         self.arpp("bob", "join")
@@ -281,7 +282,7 @@ class Workflow(unittest.TestCase):
         self.arpp("alice", "reject", "alice-x", "dead end", "--lesson", "l")                     # closing frees it
         self.prereg("bob", "bob-x", "local-search")
         # a claim lapses after [workflow] claim_ttl_minutes without activity
-        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("claim_ttl_minutes = 120", "claim_ttl_minutes = 0"))
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("claim_ttl_minutes = 120", "claim_ttl_minutes = 0"))
         time.sleep(1.1)                                                                         # timestamps are to the second
         self.prereg("alice", "alice-y", "local-search")
 
@@ -312,7 +313,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("--hypothesis", self.arpp("alice", "help", "prereg"))
 
     def test_eval_prints_only_the_biggest_changes(self):
-        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
         self.arpp("lead", "init")
         self.arpp("alice", "join")
         self.prereg("alice", "alice-2opt", "local-search")
@@ -604,7 +605,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("look at clustered fixtures", out)
 
         # Optional: whole-file reads of long files are blocked; ranged and piped reads pass.
-        (self.dir / "research.toml").write_text(FAST_CONFIG.replace("max_read_lines = 0", "max_read_lines = 50"))
+        (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("max_read_lines = 0", "max_read_lines = 50"))
         (self.dir / "work/alice/big.py").write_text("x = 1\n" * 100)
         read = lambda path, **kw: {"tool_name": "Read", "cwd": str(self.dir), "tool_input": {"file_path": path, **kw}}
         code, out = self.hook("pre-tool", read("work/alice/big.py"))

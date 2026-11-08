@@ -22,7 +22,7 @@ from pathlib import Path
 from .. import profile
 from ..ledger import exists
 from .reading import mark_seen
-from ..paths import ROOT
+from ..paths import ARPP, ROOT
 from ..reports import IDEAS_SHOWN, area_overview, backlog_lines, idea_lines, inbox_lines, notices
 from ..state import CLOSED, last_eval, open_ideas, replay, result_text
 from ..workspace import scratch, workspace
@@ -31,7 +31,7 @@ FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
                        r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\([^)]*,\s*['\"][^'\"]*[wa])")
-PROTECTED = ("research.toml", "program.md", "guide/", "roles/", "target/", "arpp.py", "arpp/")
+PROTECTED = ("arpp.toml", "research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
 HARMLESS = re.compile(r"\d*>&\d+|&?\d*>>?\s*/dev/null")       # 2>&1, >/dev/null: no file is written
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2)([^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 PY_OPEN = re.compile(r"""open\(\s*(?:(['"])(.*?)\1|[^,)]*)\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]""")
@@ -43,7 +43,8 @@ SHELL_KEYWORDS = {"do", "then", "else", "if", "elif", "while", "until", "!", "{"
 GIT_WRITES = {"checkout", "restore", "reset", "clean", "stash", "apply", "merge", "pull", "rebase", "switch"}
 WHOLE_FILE = re.compile(r"^\s*(?:cat|less|more)\s+([^\s|;&<>]+)\s*$")   # `cat x | grep` and the like pass
 SETTINGS = ROOT / ".claude" / "settings.json"
-HOOK_CMD = 'python3 "$CLAUDE_PROJECT_DIR/arpp.py" hook {event}'
+# Inside the project, relative to it (the project can move); otherwise the full path to arpp.py.
+HOOK_CMD = ('python3 "$CLAUDE_PROJECT_DIR/arpp.py"' if ARPP == "python3 arpp.py" else ARPP) + " hook {event}"
 EVENTS = {"SessionStart": ("startup|resume|clear|compact", "session-start"),
           "PreToolUse": ("Write|Edit|MultiEdit|NotebookEdit|Bash", "pre-tool")}
 
@@ -58,10 +59,10 @@ def session_context(cfg, agent):
     s = replay()
     me = s["agents"].get(agent)
     if not me:
-        return f"arpp: you are {agent}, not joined yet. Run `python3 arpp.py --as {agent} join` first."
+        return f"arpp: you are {agent}, not joined yet. Run `{ARPP} --as {agent} join` first."
     role = f"sub-agent of {me['parent']}" if me["parent"] else f"role '{me['role']}'"
     L = [f"arpp status for {agent} ({role}). Accepted version: {s['accepted']}. "
-         f"Run every arpp command as `python3 arpp.py --as {agent} ...`."]
+         f"Run every arpp command as `{ARPP} --as {agent} ...`."]
     L += [f"Needs attention: {n}" for n in notices(cfg, s, agent)]
     mine = [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED]
     if mine:
@@ -275,7 +276,8 @@ def cmd_hook(args, cfg):
 # ---------------------------------------------------------------- installing them
 
 def ours(entry):
-    return any("arpp.py\" hook" in h.get("command", "") for h in entry.get("hooks", []))
+    return any(h.get("command", "").endswith(("hook session-start", "hook pre-tool")) and "arpp.py" in h["command"]
+               for h in entry.get("hooks", []))
 
 
 def cmd_hooks(args, cfg):

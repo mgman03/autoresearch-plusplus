@@ -1,5 +1,8 @@
-# research.toml — the one file that defines WHAT the swarm researches.
-# The human edits this (and program.md). Agents never edit it.
+# arpp.toml — the one file that defines what the agents work on, and how.
+# The human edits this (and program.md and roles/). Agents never edit it.
+
+[project]
+kind = "research"      # experiments scored on fixtures (the other profile: "tasks")
 
 [goal]
 statement = """
@@ -172,7 +175,7 @@ port = 8765
 # Set embed = "" for word matching only (no dependencies at all).
 #   --model BAAI/bge-base-en-v1.5   208 MB, the default: best on a real research history
 #   --model BAAI/bge-small-en-v1.5   63 MB, somewhat less accurate
-embed = "uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5"
+embed = "uv run --quiet {arpp}/core/embed.py --model BAAI/bge-base-en-v1.5"   # {arpp}: the arpp package
 # Thresholds are calibrated for bge-base on a real 118-experiment research history.
 semantic_min = 0.55        # meaning similarity needed to appear in search results
 prereg_show = 3            # prereg always lists this many closest earlier experiments

@@ -7,7 +7,7 @@ from .. import history, profile, server
 from ..config import roster_role
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
-from ..paths import ROOT, STATE, VERSIONS, WORK
+from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
 from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token
 from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
@@ -52,7 +52,7 @@ def join_role(cfg, s, agent, args):
     pinned = roster_role(cfg, agent)
     role = pinned or args.role or cfg["workflow"]["default_role"]
     if pinned and args.role and args.role != pinned:
-        raise Fail(f"the roster in research.toml makes {agent} a '{pinned}'")
+        raise Fail(f"the roster in arpp.toml makes {agent} a '{pinned}'")
     r = cfg["roles"].get(role)
     if not r:
         raise Fail(f"unknown role {role!r}; roles: {', '.join(cfg['roles'])}")
@@ -142,7 +142,7 @@ def cmd_launch(args, cfg):
     require_init()
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
-        raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to research.toml")
+        raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to arpp.toml")
     with locked():                       # join whoever isn't yet, and give everyone a fresh token
         s = replay()
         for a in roster:
@@ -154,7 +154,7 @@ def cmd_launch(args, cfg):
                                            token=issue_token(a["name"]))) for a in roster]
     serve = None
     if cfg["server"]["autostart"] and not server.running():
-        serve = ("server", f"cd {shlex.quote(str(ROOT))} && python3 arpp.py serve")
+        serve = ("server", f"cd {shlex.quote(str(ROOT))} && {ARPP} serve")
     if args.print:
         for name, c in ([serve] if serve else []) + cmds:
             print(f"# {name}\n{c}\n")
@@ -172,7 +172,7 @@ def cmd_launch(args, cfg):
     print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
     claude_settings = ROOT / ".claude" / "settings.json"
     if any(a.get("runtime") == "claude" for a in roster) and (
-            not claude_settings.exists() or 'arpp.py\" hook' not in claude_settings.read_text()):
+            not claude_settings.exists() or "hook session-start" not in claude_settings.read_text()):
         print("tip: `arpp hooks install` makes Claude Code agents see their status at start and stops them "
               "editing outside their own workspace")
 
@@ -219,7 +219,7 @@ def register(add):
     p = add("init", cmd_init, "snapshot the target as v0 (and check it); you become the lead")
     p.add_argument("--role", default="lead")
     p = add("join", cmd_join, "register and create your workspace from the accepted version")
-    p.add_argument("--role", help="role to take (roster entries in research.toml win)")
+    p.add_argument("--role", help="role to take (roster entries in arpp.toml win)")
     p.add_argument("--reset", action="store_true", help="replace your workspace with the accepted version")
     p = add("spawn", cmd_spawn, "create a sub-agent <you>/<name> with its own workspace and budget")
     p.add_argument("name")

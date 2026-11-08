@@ -12,10 +12,10 @@
   \node[title, anchor=south] at ($(lead.north)+(0,0.25)$) {AGENTS \textmd{(any runtime)}};
 
   % the CLI
-  \node[box=muted, minimum height=6.0cm, minimum width=2.7cm, anchor=north] (cli) at (4.6,0.55)
-       {\textbf{\code{arpp.py}}\\[8pt]
+  \node[box=muted, minimum height=7.6cm, minimum width=2.7cm, anchor=north] (cli) at (4.6,0.55)
+       {\textbf{\code{arpp}}\\[2pt]{\footnotesize\color{muted}(or \code{arpp serve})}\\[8pt]
         {\footnotesize\color{muted}checks role}\\[3pt]{\footnotesize\color{muted}locks ledger}\\[3pt]
-        {\footnotesize\color{muted}copies workspaces}\\[3pt]{\footnotesize\color{muted}snapshots}\\[3pt]{\footnotesize\color{muted}evaluates}\\[3pt]
+        {\footnotesize\color{muted}copies workspaces}\\[3pt]{\footnotesize\color{muted}snapshots}\\[3pt]{\footnotesize\color{muted}runs the check}\\[3pt]
         {\footnotesize\color{muted}gates accept}};
   \foreach \n in {lead,alice,bob,rita} {\draw[flow] (\n.east) -- (\n.east -| cli.west);}
   \node[title, anchor=south] at ($(cli.north)+(0,0.25)$) {ONE CLI};
@@ -25,20 +25,24 @@
         minimum height=1.5cm, anchor=north] (ledger) at (8.9,0.35)
        {\textbf{\code{ledger.jsonl}}\\{\footnotesize\color{muted}append-only, every event}};
   \card{versions}{8.9,-2.75}{store}{\code{versions/}}{v0, v1, v2 … immutable}
-  \card{cands}{8.9,-4.4}{store}{\code{candidates/} \textmd{+} \code{results/}}{every evaluated snapshot}
+  \card{cands}{8.9,-4.4}{store}{\code{candidates/} \textmd{+} \code{results/}}{every checked snapshot}
+  \card{git}{8.9,-6.05}{store}{\code{history.git}}{the same, as commits}
   \begin{scope}[on background layer]
-    \node[group, fit=(ledger)(versions)(cands)] (state) {};
+    \node[group, fit=(ledger)(versions)(cands)(git)] (state) {};
   \end{scope}
   \node[title, anchor=south] at ($(state.north)+(0,0.05)$) {\code{.arpp/}};
   \draw[flow] (cli.east |- ledger.west) -- (ledger.west);
   \draw[flow] (cli.east |- versions.west) -- (versions.west);
   \draw[flow] (cli.east |- cands.west) -- (cands.west);
+  \draw[flow] (cli.east |- git.west) -- (git.west);
 
   % generated views
-  \card{check}{14.4,-0.55}{muted}{\code{status} · \code{views/}}{current state, areas, fixtures}
+  \card{check}{14.4,-0.55}{muted}{\code{status} · \code{views/}}{state, areas; only what changed}
   \card{inbox}{14.4,-2.2}{muted}{\code{search} · \code{show}}{how agents find prior work}
   \draw[flow] (ledger.east) -- ++(0.75,0) |- (check.west);
   \draw[flow] (ledger.east) -- ++(0.75,0) |- (inbox.west);
+  \card{dash}{14.4,-3.85}{muted}{dashboard}{\code{127.0.0.1:8765}, for you}
+  \draw[flow] (ledger.east) -- ++(0.75,0) |- (dash.west);
   \node[title, anchor=south] at ($(check.north)+(0,0.25)$) {GENERATED VIEWS};
 
 \end{diagram}

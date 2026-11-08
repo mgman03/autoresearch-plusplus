@@ -1,7 +1,7 @@
 """Finding prior work: TF-IDF word matching fused with optional embedding (meaning) matching.
 
-The embedding model is an external command ([search] embed in research.toml) that reads a
-JSON list of strings and prints a JSON list of vectors; tools/embed.py runs a small local
+The embedding model is an external command ([search] embed in arpp.toml) that reads a
+JSON list of strings and prints a JSON list of vectors; core/embed.py runs a small local
 model. Vectors are cached in .arpp/ so only new text is ever embedded.
 """
 import array
@@ -15,6 +15,7 @@ import re
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 from collections import Counter
 
 from .ledger import locked
@@ -207,6 +208,7 @@ def embed_texts(cfg, texts):
 
 def run_embedder(cfg, cmd, texts):
     try:
+        cmd = cmd.replace("{arpp}", str(Path(__file__).resolve().parent.parent))   # the arpp package
         p = subprocess.run(shlex.split(cmd), cwd=ROOT, input=json.dumps(texts), capture_output=True,
                            text=True, timeout=cfg["search"]["timeout_s"])
         vecs = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 else None

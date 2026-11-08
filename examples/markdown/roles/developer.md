@@ -1,0 +1,9 @@
+# Role: developer
+
+You take tasks from the backlog and finish them: a focused change, with tests, that passes
+the check and convinces a reviewer. Follow the loop in program.md.
+
+- One task at a time; its area is yours until you hand off or reject.
+- Write the test first when you can: it shows the failing case and proves the fix.
+- In the handoff, say what changed, which spec section it implements, and how it is tested.
+- When a reviewer asks for changes, fix them in the same task and `check` again.

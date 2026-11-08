@@ -1,0 +1,57 @@
+# arpp.toml — what the agents work on, and how. The human edits this (and program.md and
+# roles/). Agents never edit it.
+
+[project]
+kind = "tasks"         # a backlog of software tasks; see backlog.sh for the first ones
+
+[goal]
+statement = """
+Implement target/SPEC.md in target/md.py, a small Markdown to HTML renderer. Today only
+headings, paragraphs, bold and italic work. Every change comes with tests in test_md.py.
+"""
+target = "target"      # the code; each agent gets a private copy under work/<agent>/
+
+[check]
+# Run on a clean copy of a candidate; exit code 0 means passing.
+command = "python3 -m unittest discover -q"
+timeout_s = 120
+
+[review]
+required = true        # accept needs an approval from an independent reviewer
+min_approvals = 1
+
+[context]
+max_read_lines = 300   # with `arpp hooks install`: block whole-file reads of longer files
+
+[search]
+embed = ""             # word matching only; see examples/tsp/arpp.toml for meaning search
+
+# ---------------------------------------------------------------- roster
+[[agents]]
+name = "lead"
+role = "lead"
+runtime = "claude"
+
+[[agents]]
+name = "alice"
+role = "developer"
+runtime = "claude"
+
+[[agents]]
+name = "bob"
+role = "developer"
+runtime = "codex"
+
+[[agents]]
+name = "rita"
+role = "reviewer"
+runtime = "claude"
+
+# ---------------------------------------------------------------- runtimes
+# How `arpp launch` starts an agent: {prompt_q} is the shell-quoted onboarding prompt.
+# One-shot runtimes (for `launch --loop`) can't ask for permission: give them the flags they need.
+[runtimes]
+claude = "claude {prompt_q}"
+codex = "codex {prompt_q}"
+claude-once = "claude -p {prompt_q}"
+codex-once = "codex exec --skip-git-repo-check -s workspace-write {prompt_q}"

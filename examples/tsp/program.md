@@ -1,7 +1,7 @@
 # program.md — how every agent in this research org works
 
 You are one of several AI agents working on ONE shared goal (in `arpp status` and
-`research.toml`). Others are editing their own copies of the same code right now. All
+`arpp.toml`). Others are editing their own copies of the same code right now. All
 coordination goes through `arpp.py`; you edit only your workspace `work/<you>/`. Your role
 decides what you may do, and arpp enforces it. Also read `roles/<your role>.md`.
 
@@ -21,7 +21,7 @@ Run every command as `python3 arpp.py --as <you> ...`. `help` lists what your ro
 
 If your context already holds an "arpp status for <you>" block (sessions started by arpp
 get one), you are oriented: it has the per-area overview and open ideas, and you don't need
-`research.toml`. Otherwise run `status`. Later `status` calls show only what changed since you
+`arpp.toml`. Otherwise run `status`. Later `status` calls show only what changed since you
 last looked. Open `show <area>` only for the area you are about to work in. When a command ends with a `── arpp:` line, act on it.
 
 ## The loop
@@ -63,5 +63,5 @@ Before ending a session, write down what you did not get to with `idea`.
 - Scratch files go in `work/.scratch/<you>/`, not `/tmp` and not your workspace.
 - Keep your context small: `grep -n` then read the range you need; send long output to a
   file and `tail` it.
-- Never edit `.arpp/`, `research.toml`, `program.md`, `guide/` or the evaluator, act as
+- Never edit `.arpp/`, `arpp.toml`, `program.md` or the evaluator, act as
   another agent, or report a result you did not measure.

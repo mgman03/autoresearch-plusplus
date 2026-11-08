@@ -42,7 +42,7 @@ web are all part of that. Anything else is not:
 
 ## Never
 
-- Edit `.arpp/`, `research.toml`, `program.md`, `guide/` or the evaluator.
+- Edit `.arpp/`, `arpp.toml`, `program.md` or the evaluator.
 - Act outside your role, act as another agent, or take the lease without being handed it.
 - Report a result you did not measure, or present a dev-only gain as final.
 - Stop because one idea failed. Record it, rotate and keep going until the human stops you.

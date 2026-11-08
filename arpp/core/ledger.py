@@ -102,7 +102,7 @@ def file_verify_chain():
 
 def require_init():
     if not exists():
-        raise Fail("not initialised: run `python3 arpp.py init --as <lead>` first")
+        raise Fail("not initialised: run `arpp init --as <lead>` first")
 
 
 def file_size():

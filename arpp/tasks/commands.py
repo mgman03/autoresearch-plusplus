@@ -55,7 +55,8 @@ def cmd_task(args, cfg):
     for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
         if h["very_similar"]:
             d = h["doc"]
-            print(f"⚠ looks like {d['id']}" + (f" ({outcome(d['exp'])})" if d["exp"] else f" by {d['agent']}"))
+            what = d["id"].replace("idea", "task") if d.get("idea", {}).get("backlog") else d["id"]
+            print(f"⚠ looks like {what}" + (f" ({outcome(d['exp'])})" if d["exp"] else f" by {d['agent']}"))
 
 
 def cmd_start(args, cfg):

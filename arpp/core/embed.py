@@ -6,7 +6,7 @@
 
 Protocol: a JSON list of strings on stdin -> a JSON list of vectors on stdout.
 Runs a small ONNX model on CPU (no GPU, no PyTorch), downloaded on first use. Invoked by
-arpp as `uv run --quiet tools/embed.py`, which builds an isolated environment automatically.
+arpp as `uv run --quiet {arpp}/core/embed.py`, which builds an isolated environment automatically.
 
 Choose the model with --model (default BAAI/bge-base-en-v1.5, 208 MB; BAAI/bge-small-en-v1.5 is
 63 MB and somewhat less accurate). Models are cached in ~/.cache/arpp/models ($ARPP_MODEL_CACHE).
