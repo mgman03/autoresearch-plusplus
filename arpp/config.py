@@ -44,6 +44,7 @@ DEFAULTS = {
     "review": {"required": False, "min_approvals": 1},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
+    "server": {"autostart": True, "port": 8765},
     "search": {"embed": "", "timeout_s": 300, "semantic_min": 0.55, "semantic_duplicate": 0.82,
                "lexical_duplicate": 0.3, "prereg_show": 3},
 }

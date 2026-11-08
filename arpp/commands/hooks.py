@@ -19,7 +19,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from ..ledger import LEDGER
+from ..ledger import exists
 from ..paths import ROOT
 from ..reports import inbox_lines, notices
 from ..state import CLOSED, last_eval, replay
@@ -250,7 +250,7 @@ def cmd_hook(args, cfg):
         event = json.loads(raw) if raw.strip() else {}
     except (OSError, ValueError):
         event = {}
-    if not agent or not LEDGER.exists():
+    if not agent or not exists():
         return
     if args.event == "session-start":
         print(session_context(cfg, agent))

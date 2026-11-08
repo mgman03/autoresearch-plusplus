@@ -1,13 +1,14 @@
 """Starting a project and managing agents: init, join, launch, spawn, retire, and wait (for launch --loop)."""
 import argparse
+import shlex
 import time
 
-from .. import history
+from .. import history, server
 from ..config import roster_role
 from ..evaluation import evaluate, score_table
-from ..ledger import BOOKKEEPING, append, events_since, locked, require_init, size
+from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
-from ..paths import LEDGER, ROOT, STATE, VERSIONS, WORK
+from ..paths import ROOT, STATE, VERSIONS, WORK
 from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token
 from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
@@ -24,7 +25,7 @@ def cmd_init(args, cfg):
     if not target.is_dir():
         raise Fail(f"target directory {target} not found")
     with locked():
-        if LEDGER.exists():
+        if exists():
             raise Fail("already initialised (delete .arpp/ and work/ to start over)")
         VERSIONS.mkdir(parents=True)
         h = snapshot(target, version_dir("v0"))
@@ -157,10 +158,21 @@ def cmd_launch(args, cfg):
         s = replay()
         cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"), args.loop,
                                            token=issue_token(a["name"]))) for a in roster]
+    serve = None
+    if cfg["server"]["autostart"] and not server.running():
+        serve = ("server", f"cd {shlex.quote(str(ROOT))} && python3 arpp.py serve")
     if args.print:
-        for name, c in cmds:
+        for name, c in ([serve] if serve else []) + cmds:
             print(f"# {name}\n{c}\n")
         return
+    if serve:
+        tmux_open(args.session, *serve)
+        for _ in range(50):                                   # agents should find it from the start
+            if server.running():
+                break
+            time.sleep(0.1)
+        port = cfg["server"]["port"]
+        print("started arpp serve" + (f"; dashboard on http://127.0.0.1:{port}/" if port else ""))
     for name, c in cmds:
         tmux_open(args.session, name, c)
     print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
@@ -169,6 +181,15 @@ def cmd_launch(args, cfg):
             not claude_settings.exists() or 'arpp.py\" hook' not in claude_settings.read_text()):
         print("tip: `arpp hooks install` makes Claude Code agents see their status at start and stops them "
               "editing outside their own workspace")
+
+
+def cmd_serve(args, cfg):
+    if args.stop:
+        server.stop()
+        print("arpp serve: asked to stop")
+        return
+    port = cfg["server"]["port"] if args.port is None else args.port
+    server.serve(port or None)
 
 
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
@@ -196,7 +217,7 @@ def cmd_wait(args, cfg):
             if unread is not None and n > unread:
                 break
             unread = n
-        time.sleep(args.poll)
+        wait_change(seen, max(0.0, min(deadline - time.time(), 60 if client() else args.poll)))
     marker.write_text(str(size()))
 
 
@@ -221,6 +242,9 @@ def register(add):
     p.add_argument("--loop", action="store_true",
                    help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
     p.add_argument("--session", default="arpp")
+    p = add("serve", cmd_serve, "run the local server that owns the ledger, with a dashboard (launch starts it)")
+    p.add_argument("--port", type=int, help="dashboard port (default [server] port; 0: no dashboard)")
+    p.add_argument("--stop", action="store_true", help="stop a running server")
     p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
     p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
     p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

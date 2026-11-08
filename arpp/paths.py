@@ -1,5 +1,6 @@
 """Where everything lives. The project root is the directory containing the arpp package,
 unless $ARPP_ROOT says otherwise."""
+import hashlib
 import os
 from pathlib import Path
 
@@ -17,3 +18,8 @@ TOKENS = STATE / "tokens.json"  # sha256 of each launched agent's ARPP_TOKEN
 GUIDE = ROOT / "guide"         # `arpp help <topic>`
 WORK = ROOT / "work"
 AUTO_WORK = WORK / ".auto"      # workspaces of automatic re-checks (see combine.py)
+# `arpp serve` listens here. Unix socket paths are limited to about 104 bytes, so long project
+# paths fall back to a short name in /tmp.
+SERVER_SOCK = STATE / "server.sock"
+if len(str(SERVER_SOCK)) > 100:
+    SERVER_SOCK = Path("/tmp") / f"arpp-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:16]}.sock"

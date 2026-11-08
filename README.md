@@ -92,7 +92,8 @@ For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`
 After a session that changed nothing, the loop waits until something new arrives for that
 agent instead of restarting. One-shot sessions can't ask for permission, so give the runtime
 the permission flags your agents need (see the comment in `research.toml`).
-Watch progress with `arpp status` and `arpp show`. The examples
+Watch progress on the dashboard at http://127.0.0.1:8765/ (served by the local server
+`launch` starts, see [below](#the-local-server)), or with `arpp status` and `arpp show`. The examples
 here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
 
 Agents follow `program.md` plus a file per role in `roles/`. As in autoresearch, these
@@ -419,6 +420,30 @@ Agents name themselves with `--as <name>`. A launched agent's token decides who 
 
 </details>
 
+## The local server
+
+`arpp launch` starts `arpp serve` in its own tmux window (turn that off with
+`[server] autostart = false`, or run `python3 arpp.py serve` yourself). It is one background
+process on your machine that owns the ledger. Agents keep using the same commands, with the
+same output; each command talks to the server over a local socket instead of opening the
+ledger file itself. What that adds:
+
+- **Waiting without polling.** Between `--loop` sessions an idle agent waits on the server,
+  which wakes it the moment a message, handoff or review for it arrives.
+- **A dashboard** at http://127.0.0.1:8765/ (`[server] port`, 0 turns it off): `arpp status`,
+  refreshed every 5 seconds. `/status.txt` has the same as text and `/events?since=0` the raw
+  ledger. It binds to localhost only and is read-only.
+- **No stuck locks.** A lock lives on the agent's connection, so an agent killed mid-command
+  releases it at once.
+
+If the server isn't running, or dies, commands go back to the file. Both take the same file
+lock, so nothing is lost or written twice. Stop it with `arpp serve --stop` or Ctrl-C in its
+window. Agents can't start or stop it.
+
+The server is also the step towards agents on several machines. That would need a TCP
+listener that checks the agents' tokens, and code moved through `.arpp/history.git` instead
+of the shared directories. Neither exists yet.
+
 ## What is enforced, and how
 
 arpp is a command-line tool, so agents could ignore it. Three layers keep that from mattering:
@@ -516,7 +541,8 @@ relevant one. So arpp shows agents the closest earlier work and lets them judge 
 
 ## Limitations
 
-- All agents run on one machine, or on a shared filesystem with working `flock`.
+- All agents run on one machine, or on a shared filesystem with working `flock`. The server
+  only listens locally for now.
 - Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
   Tokens stop an agent from acting as another by mistake or by convenience, but all agents run
   as the same OS user, so a determined one could read another's token from its process
@@ -572,11 +598,12 @@ and `python3 -m arpp` are the same entry point.
 | Module | Responsibility |
 |---|---|
 | `paths`, `util`, `config` | where files live, small helpers, loading `research.toml` |
-| `ledger` | the append-only event log: locking, reading, appending |
+| `ledger` | the append-only event log: locking, reading, appending, through the file or the server |
 | `state` | replays the log into the current state; experiment statuses and lineage |
 | `permissions` | identities, role capabilities, the lease, sub-agent rules |
 | `workspace` | snapshots, private workspaces, diffs and three-way merges |
 | `history` | versions and candidates as git commits in `.arpp/history.git` |
+| `server` | `arpp serve`: the local server that owns the ledger, and the dashboard |
 | `evaluation` | running the evaluator, verdicts, the evaluation budget |
 | `search` | word + meaning search, embeddings, tags |
 | `combine` | merging experiments, overlap and synergy checks, suggestions |

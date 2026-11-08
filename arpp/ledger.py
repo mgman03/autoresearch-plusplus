@@ -1,12 +1,20 @@
-"""The append-only event log, the single source of truth for everything shared."""
+"""The append-only event log, the single source of truth for everything shared.
+
+Two backends behind the same functions: the file itself (with an flock), or `arpp serve`,
+which owns the file and answers over a local socket. Commands use the server whenever it is
+running and the file otherwise. The server takes the same flock for every client lock, so
+the two can be mixed safely, and a server that dies just sends commands back to the file.
+"""
 import contextlib
 import fcntl
 import hashlib
 import json
 import os
+import socket
 import sys
+import time
 
-from .paths import LEDGER, LOCK, STATE
+from .paths import LEDGER, LOCK, SERVER_SOCK, STATE
 from .util import Fail, iso
 
 # Events that never change what the generated views show (see cli.py).
@@ -14,8 +22,8 @@ BOOKKEEPING = {"read", "eval_start", "lease"}
 
 
 @contextlib.contextmanager
-def locked():
-    """Exclusive lock over the ledger. Validate-then-append must happen inside one lock."""
+def file_locked():
+    """Exclusive flock over the ledger."""
     STATE.mkdir(exist_ok=True)
     with open(LOCK, "a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -25,7 +33,7 @@ def locked():
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def events():
+def file_events():
     """Parse the ledger. A line cut short by a killed process is skipped, not fatal."""
     if not LEDGER.exists():
         return []
@@ -57,7 +65,7 @@ def last_line(f):
     return chunk.rstrip(b"\n").rsplit(b"\n", 1)[-1]
 
 
-def append(kind, agent, **data):
+def file_append(kind, agent, **data):
     """Append one event, chained to the previous line by its hash (see verify()). Callers that
     validate against state must hold locked()."""
     with open(LEDGER, "ab+") as f:
@@ -75,7 +83,7 @@ def append(kind, agent, **data):
     return ev
 
 
-def verify_chain():
+def file_verify_chain():
     """Check that no ledger line was edited, inserted or deleted by hand. Returns the 1-based
     line numbers where the chain breaks. (The newest line is protected once another follows.)"""
     if not LEDGER.exists():
@@ -93,15 +101,15 @@ def verify_chain():
 
 
 def require_init():
-    if not LEDGER.exists():
+    if not exists():
         raise Fail("not initialised: run `python3 arpp.py init --as <lead>` first")
 
 
-def size():
+def file_size():
     return LEDGER.stat().st_size if LEDGER.exists() else 0
 
 
-def events_since(offset):
+def file_events_since(offset):
     """Events appended after byte `offset` (damaged lines are skipped, as in events())."""
     with open(LEDGER, "rb") as f:
         f.seek(offset)
@@ -117,13 +125,116 @@ def events_since(offset):
 
 def changed_views_since(offset):
     """Did the events appended after byte `offset` change anything the views show?"""
-    with open(LEDGER, "rb") as f:
-        f.seek(offset)
-        tail = f.read().decode(errors="replace")
-    for line in tail.splitlines():
+    return any(e.get("kind") not in BOOKKEEPING for e in events_since(offset))
+
+
+# ---------------------------------------------------------------- the server backend
+
+SERVER_SIDE = False   # set in the `arpp serve` process, which uses the file directly
+
+
+class Client:
+    """One connection to `arpp serve`: newline-delimited JSON requests and replies."""
+
+    def __init__(self, timeout=None):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(0.5)
+        self.sock.connect(str(SERVER_SOCK))
+        self.sock.settimeout(timeout)
+        self.f = self.sock.makefile("rwb")
+
+    def call(self, op, **args):
         try:
-            if json.loads(line)["kind"] not in BOOKKEEPING:
-                return True
-        except (json.JSONDecodeError, KeyError):
-            return True
-    return False
+            self.f.write(json.dumps({"op": op, **args}).encode() + b"\n")
+            self.f.flush()
+            line = self.f.readline()
+        except OSError as e:
+            raise Fail(f"lost the connection to arpp serve ({e}); run the command again") from None
+        if not line:
+            raise Fail("arpp serve went away; run the command again")
+        reply = json.loads(line)
+        if not reply.get("ok"):
+            raise Fail(reply.get("error", "arpp serve refused the request"))
+        return reply.get("result")
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.f.close()
+            self.sock.close()
+
+
+_client = []
+
+
+def client():
+    """The connection to a running server, or None to use the file."""
+    if SERVER_SIDE or os.environ.get("ARPP_SERVER") == "off":
+        return None
+    if not _client:
+        c = None
+        if SERVER_SOCK.exists():
+            try:
+                c = Client()
+                c.call("ping")
+            except (OSError, Fail):
+                c = None
+        _client.append(c)
+    return _client[0]
+
+
+def exists():
+    c = client()
+    return c.call("exists") if c else LEDGER.exists()
+
+
+def events():
+    c = client()
+    return c.call("events", since=0) if c else file_events()
+
+
+def events_since(offset):
+    c = client()
+    return c.call("events", since=offset) if c else file_events_since(offset)
+
+
+def size():
+    c = client()
+    return c.call("size") if c else file_size()
+
+
+def append(kind, agent, **data):
+    c = client()
+    return c.call("append", kind=kind, agent=agent, data=data) if c else file_append(kind, agent, **data)
+
+
+def verify_chain():
+    c = client()
+    return c.call("verify") if c else file_verify_chain()
+
+
+@contextlib.contextmanager
+def locked():
+    """Exclusive lock over the ledger. Validate-then-append must happen inside one lock. With a
+    server, the lock lives on its own connection, so it is released if this process dies."""
+    if not client():
+        with file_locked():
+            yield
+        return
+    lock = Client()
+    try:
+        lock.call("lock")
+        yield
+    finally:
+        with contextlib.suppress(Fail):
+            lock.call("unlock")
+        lock.close()
+
+
+def wait_change(offset, timeout):
+    """Return once the ledger has grown past byte `offset`, or after `timeout` seconds. The
+    server wakes the caller as soon as something is appended; without one this just sleeps."""
+    c = client()
+    if c:
+        c.call("wait", offset=offset, timeout=timeout)
+    else:
+        time.sleep(timeout)

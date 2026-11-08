@@ -51,12 +51,12 @@ def build_parser(visible=None):
 
 
 INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks"}   # set the project up; refused to launched agents
+HUMAN = {"init", "join", "launch", "hooks", "serve"}   # set the project up; refused to launched agents
 EVERYONE = {"status", "show", "search", "post", "idea", "help"}
 NEEDS = {"prereg": {"prereg"}, "combine": {"prereg"}, "eval": {"eval"}, "handoff": {"handoff"},
          "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"status", "launch", "hook", "wait", "help"}   # commands whose output is the notice, or machine-read
+QUIET = {"status", "launch", "hook", "wait", "help", "serve"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):
@@ -64,7 +64,7 @@ def commands_for(argv):
     flag = argv[argv.index("--as") + 1] if "--as" in argv[:-1] else None
     name = flag or os.environ.get("ARPP_AGENT")
     try:
-        s = replay() if name and ledger.LEDGER.exists() else None
+        s = replay() if name and ledger.exists() else None
         if not s or name not in s["agents"]:
             return None
         caps = caps_of(s, load_config(), name)
@@ -76,7 +76,7 @@ def commands_for(argv):
 def show_notices(args, cfg):
     """Push what needs attention instead of relying on agents to check (unread, stale, rotate)."""
     agent = getattr(args, "agent", None) or os.environ.get("ARPP_AGENT")
-    if not agent or args.cmd in QUIET or getattr(args, "json", False) or not ledger.LEDGER.exists():
+    if not agent or args.cmd in QUIET or getattr(args, "json", False) or not ledger.exists():
         return
     lines = notices(cfg, replay(), agent)
     if lines:
