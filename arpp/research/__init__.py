@@ -14,7 +14,7 @@ from .experiments import auto_recheck
 from .reports import area_sections, pages, search_keep, show, status_now, status_sections, task_sections
 from .evaluation import evaluate, score_table
 
-__all__ = ["accept_check", "redundant", "register", "next_start", "area_sections", "pages", "search_keep", "show", "status_now",
+__all__ = ["accept_check", "redundant", "register", "next_start", "next_observe", "area_sections", "pages", "search_keep", "show", "status_now",
            "status_sections", "task_sections"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "research"
@@ -83,6 +83,23 @@ def next_start(cfg, s, agent):
     L += ["What has been tried, by area:"] + [f"  {x}" for x in area_overview(cfg, s)[:12]] or []
     return "\n".join(L + ["", "Do: find a real failure on a weak fixture, then `arpp prereg <you>-<mechanism> --area ... "
                                "--tags ... --hypothesis ... --criteria ...` (add `--idea <n>` to take an open idea)."])
+
+
+def next_observe(cfg, s, agent):
+    """`arpp next` for an analyst: where the accepted version is weakest and what failed lately."""
+    from ..core.state import failed
+    base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
+    sign = 1 if cfg["metric"]["direction"] == "maximize" else -1
+    weakest = sorted(base["scores"].items(), key=lambda kv: sign * kv[1])[:3]
+    bad = sorted((e for e in s["experiments"].values() if failed(e)), key=lambda e: e["ts"])[-5:]
+    L = [f"NEXT for {agent}: find out why {s['accepted']} fails where it is weakest.",
+         "  weakest dev fixtures: " + ", ".join(f"{f} ({v:.4g}; `arpp show {f}`)" for f, v in weakest)]
+    if bad:
+        L += ["  recent failures:"] + [f"    {e['id']}: {(e.get('lesson') or e.get('auto_lesson') or e['status'])[:110]}"
+                                       for e in bad]
+    return "\n".join(L + ["", "Do: study the accepted version on those fixtures (tools in tools/, notes in your scratch "
+                               "folder). Publish what you find with `arpp post \"<observation + evidence>\"`, and record "
+                               "fixes worth trying as `arpp idea \"<what to try>\" --why \"<evidence>\"`."])
 
 
 def after_accept(cfg, agent, e, version, previous):

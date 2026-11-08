@@ -8,9 +8,9 @@ to date. There are no scores, holdout or combinations: the tests and the reviewe
 """
 from pathlib import Path
 
-from .commands import check_tree, next_start, register
+from .commands import check_tree, next_plan, next_start, register
 
-__all__ = ["check_tree", "next_start", "register"]   # the profile hooks the core calls (see core/profile.py)
+__all__ = ["check_tree", "next_plan", "next_start", "register"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "tasks"
 ORG = "a multi-agent software team"

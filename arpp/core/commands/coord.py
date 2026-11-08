@@ -23,10 +23,15 @@ def cmd_idea(args, cfg):
             append("idea_drop", agent, n=args.drop)
         print(f"dropped idea #{args.drop}")
         return
-    if not args.text or not args.area:
-        raise Fail('usage: arpp idea "<one line>" --area <area> [--why "<evidence>"]   (or --drop <n>)')
+    if not args.text:
+        raise Fail('usage: arpp idea "<one line>" [--area <area>] [--why "<evidence>"]   (or --drop <n>)')
     text, raw = tidy_fields(cfg, {"text": args.text, "why": args.why or ""})
-    area = norm_area(args.area)
+    if args.area:
+        area = norm_area(args.area)
+    else:                              # the area the author works in, else "general"
+        s = replay()
+        mine = [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED]
+        area = mine[-1]["area"] if mine else "general"
     with locked():
         s = replay()
         me = s["agents"].get(agent)
@@ -64,13 +69,15 @@ def cmd_handoff(args, cfg):
         if not e["evals"]:
             raise Fail("evaluate before handing off")
         parent = s["agents"][agent]["parent"]
-        if parent and args.to != parent:
+        to = parent if parent and args.to in ("lead", "parent") else args.to
+        if parent and to != parent:
             raise Fail(f"sub-agents hand off to their parent ({parent}), who combines or forwards it")
-        if args.to not in s["agents"]:
-            raise Fail(f"no agent {args.to}")
+        to = recipients(cfg, s, to, agent)
+        if len(to) != 1:
+            raise Fail(f"hand off to one agent, not {args.to!r} ({', '.join(to)}); usually the lead")
         text, raw = tidy_fields(cfg, {"text": args.text})
-        append("handoff", agent, exp=args.exp, to=args.to, **text, **({"raw": raw} if raw else {}))
-    print(f"handed {args.exp} to {args.to}")
+        append("handoff", agent, exp=args.exp, to=to[0], **text, **({"raw": raw} if raw else {}))
+    print(f"handed {args.exp} to {to[0]}")
 
 
 def cmd_review(args, cfg):
@@ -117,13 +124,31 @@ def cmd_reject(args, cfg):
           else f"rejected {args.exp}: recorded so nobody repeats it blindly")
 
 
+def recipients(cfg, s, to, sender):
+    """Agents a message for `to` reaches: an agent's name; `lead` (the lease holder, unless an
+    agent is called that); or a role, meaning every active agent in it except the sender."""
+    if to in s["agents"]:
+        return [to]
+    if to == "lead" and lease_holder(s, cfg):
+        return [lease_holder(s, cfg)]
+    if to in cfg["roles"]:
+        names = [n for n, a in sorted(s["agents"].items()) if a["role"] == to and not a["retired"] and n != sender]
+        if names:
+            return names
+        raise Fail(f"nobody has the role '{to}' right now")
+    active = sorted(n for n, a in s["agents"].items() if not a["retired"])
+    raise Fail(f"no agent or role called {to!r}; agents: {', '.join(active)}; roles: {', '.join(cfg['roles'])}")
+
+
 def cmd_post(args, cfg):
     agent = require_agent(args)
     require_init()
     text, raw = tidy_fields(cfg, {"text": args.text})
     with locked():
-        append("msg", agent, to=args.to, **text, **({"raw": raw} if raw else {}))
-    print("posted" + (f" to {args.to}" if args.to else " to everyone"))
+        to = recipients(cfg, replay(), args.to, agent) if args.to else [None]
+        for name in to:
+            append("msg", agent, to=name, **text, **({"raw": raw} if raw else {}))
+    print("posted" + (f" to {', '.join(to)}" if args.to else " to everyone"))
 
 
 def register(add):
@@ -142,9 +167,9 @@ def register(add):
     p.add_argument("--superseded-by", metavar="ID", help="not a failure: this other work already does the job")
     p = add("idea", cmd_idea, "write an idea down for anyone to take up later (or --drop <n> one of yours)")
     p.add_argument("text", nargs="?")
-    p.add_argument("--area")
+    p.add_argument("--area", help="default: the area of your open work, else general")
     p.add_argument("--why", help="the evidence or reasoning behind it")
     p.add_argument("--drop", type=int, metavar="N", help="drop your open idea #N")
-    p = add("post", cmd_post, "message everyone (or --to one agent)")
+    p = add("post", cmd_post, "message everyone, or --to an agent, a role (e.g. reviewer) or lead")
     p.add_argument("text")
     p.add_argument("--to")

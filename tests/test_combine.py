@@ -192,6 +192,13 @@ class Combine(unittest.TestCase):
         self.assertIn("#1 area-c", p.stdout)
         self.assertIn("nothing new from others", self.arpp("bob", "status"))
 
+    def test_next_for_researchers_and_analysts(self):
+        self.assertIn("plan a new experiment on v0", self.arpp("alice", "next"))
+        self.arpp("ana", "join", "--role", "analyst")
+        out = self.arpp("ana", "next")
+        self.assertIn("find out why v0 fails where it is weakest", out)
+        self.assertIn("arpp idea", out)
+
     def test_history_is_kept_as_git_commits(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.arpp("lead", "accept", "A")

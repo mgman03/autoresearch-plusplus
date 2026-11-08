@@ -149,21 +149,41 @@ class Client:
             self.f.flush()
             line = self.f.readline()
         except OSError as e:
-            raise Fail(f"lost the connection to arpp serve ({e}); run the command again") from None
+            self.close()
+            raise ServerGone(f"lost the connection to arpp serve ({e}); run the command again") from None
         if not line:
-            raise Fail("arpp serve went away; run the command again")
+            self.close()
+            raise ServerGone("arpp serve went away; run the command again")
         reply = json.loads(line)
         if not reply.get("ok"):
             raise Fail(reply.get("error", "arpp serve refused the request"))
         return reply.get("result")
 
     def close(self):
+        with contextlib.suppress(OSError, ValueError):
+            self.f.detach()            # no flush of a half-written request on a dead socket
         with contextlib.suppress(OSError):
-            self.f.close()
             self.sock.close()
 
 
+class ServerGone(Fail):
+    """The server stopped answering mid-command."""
+
+
 _client = []
+
+
+def via_server(op, fallback, **args):
+    """Ask the server, or use the file. A read that loses the server mid-way falls back to the
+    file (the server takes the same lock, so the file is always complete) and stays there."""
+    c = client()
+    if not c:
+        return fallback()
+    try:
+        return c.call(op, **args)
+    except ServerGone:
+        _client[:] = [None]
+        return fallback()
 
 
 def client():
@@ -183,33 +203,34 @@ def client():
 
 
 def exists():
-    c = client()
-    return c.call("exists") if c else LEDGER.exists()
+    return via_server("exists", LEDGER.exists)
 
 
 def events():
-    c = client()
-    return c.call("events", since=0) if c else file_events()
+    return via_server("events", file_events, since=0)
 
 
 def events_since(offset):
-    c = client()
-    return c.call("events", since=offset) if c else file_events_since(offset)
+    return via_server("events", lambda: file_events_since(offset), since=offset)
 
 
 def size():
-    c = client()
-    return c.call("size") if c else file_size()
+    return via_server("size", file_size)
 
 
 def append(kind, agent, **data):
     c = client()
-    return c.call("append", kind=kind, agent=agent, data=data) if c else file_append(kind, agent, **data)
+    if not c:
+        return file_append(kind, agent, **data)
+    try:
+        return c.call("append", kind=kind, agent=agent, data=data)
+    except ServerGone:                  # unknown whether it was written: never guess, let the agent re-run
+        _client[:] = [None]
+        raise
 
 
 def verify_chain():
-    c = client()
-    return c.call("verify") if c else file_verify_chain()
+    return via_server("verify", file_verify_chain)
 
 
 @contextlib.contextmanager
@@ -233,8 +254,4 @@ def locked():
 def wait_change(offset, timeout):
     """Return once the ledger has grown past byte `offset`, or after `timeout` seconds. The
     server wakes the caller as soon as something is appended; without one this just sleeps."""
-    c = client()
-    if c:
-        c.call("wait", offset=offset, timeout=timeout)
-    else:
-        time.sleep(timeout)
+    via_server("wait", lambda: time.sleep(min(timeout, 2)), offset=offset, timeout=timeout)

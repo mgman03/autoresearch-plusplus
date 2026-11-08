@@ -38,6 +38,10 @@ class Profile:
     def stale_hint(exp_id, accepted): return f"bring it up to date with {accepted} first"
     @staticmethod
     def next_start(cfg, s, agent): return None   # `arpp next` with nothing else to do: new work, or None
+    @staticmethod
+    def next_observe(cfg, s, agent): return None  # the same for roles that can't start work (analysts)
+    @staticmethod
+    def next_plan(cfg, s, agent): return None     # the same for an idle lead: plan more work
     check_tree = None                         # (cfg, tree, name) -> eval_done data; if set, accept merges
                                               # stale work onto the accepted version and re-checks it
 

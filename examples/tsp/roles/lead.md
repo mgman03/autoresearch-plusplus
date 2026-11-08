@@ -12,7 +12,7 @@ waiting slows down every other agent.
      Is the criteria met as written, or was the bar moved after the fact?
    - Look for evaluator hacks, overfitting to dev fixtures, timing risk and broken invariants.
    - If `[review] required` is on, or the change is large, ask a reviewer:
-     `arpp post --to <reviewer> "please review <exp>"`.
+     `arpp post --to reviewer "please review <exp>"` (a role reaches everyone in it).
    - `arpp accept <exp>`. It enforces the gates, runs the holdout and records the decision.
      If it is not good enough: `arpp reject <exp> "<why>" --lesson "<one line>"`. Either way, tell the author what you saw.
 3. Look for ideas that should stack: `arpp status` lists complementary pairs and results

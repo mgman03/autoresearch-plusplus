@@ -9,6 +9,7 @@ from . import __doc__ as package_doc
 from .core import ledger, profile
 from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup
 from .core.config import load_config
+from .core.paths import ROOT
 from .core.permissions import caps_of, token_holder
 from .core.reports import notices, refresh_views
 from .core.state import replay
@@ -32,10 +33,20 @@ def guide_topics(prof):
     return {p.stem: p for d in dirs for p in sorted(Path(d).glob("*.md"))}
 
 
+class HintingParser(argparse.ArgumentParser):
+    """Usage errors say where the right syntax is: agents often guess flags."""
+
+    def error(self, message):
+        cmd = self.prog.split()[-1] if " " in self.prog else next(
+            (a for a in sys.argv[1:] if a in getattr(self, "commands", ())), "")
+        hint = f"see `arpp help {cmd}` for its options" if cmd else "see `arpp help` for the commands"
+        self.exit(2, f"{self.prog}: error: {message}\n  {hint}\n")
+
+
 def build_parser(visible=None):
     """`visible`: the command names `help` lists (None: all)."""
-    ap = argparse.ArgumentParser(prog="arpp", description=package_doc.split("\n\n")[0],
-                                 epilog="Identify yourself with --as <name> or ARPP_AGENT=<name>.")
+    ap = HintingParser(prog="arpp", description=package_doc.split("\n\n")[0],
+                       epilog="Identify yourself with --as <name> or ARPP_AGENT=<name>.")
     ap.add_argument("--as", dest="agent", help="agent name (default: $ARPP_AGENT)")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
 
@@ -62,11 +73,17 @@ def build_parser(visible=None):
             print(pages[args.topic].read_text().rstrip())
         elif args.topic in sub.choices:                        # agents also ask about a command
             sub.choices[args.topic].print_help()
+        elif args.topic in ("program", "program.md") and (ROOT / "program.md").exists():
+            print((ROOT / "program.md").read_text().rstrip())
+        elif args.topic in cfg["roles"] and (ROOT / cfg["roles"][args.topic]["prompt"]).exists():
+            print((ROOT / cfg["roles"][args.topic]["prompt"]).read_text().rstrip())   # and about a role
         else:
-            raise Fail(f"no help topic {args.topic!r}; topics: {', '.join(topics) or 'none'}")
+            raise Fail(f"no help topic {args.topic!r}; topics: {', '.join(topics) or 'none'}; also a command, a role "
+                       f"({', '.join(cfg['roles'])}) or `program`")
 
     add("help", show_help, "list the commands you may run; `help <topic>` explains one thing in depth") \
         .add_argument("topic", nargs="?")
+    ap.commands = set(sub.choices)
     return ap
 
 

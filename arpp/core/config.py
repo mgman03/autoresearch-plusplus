@@ -51,7 +51,10 @@ DEFAULTS = {
 def load_config():
     if not CONFIG.exists():
         raise Fail(f"missing {CONFIG}")
-    raw = tomllib.loads(CONFIG.read_text())
+    try:
+        raw = tomllib.loads(CONFIG.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise Fail(f"{CONFIG.name} is not valid TOML: {e}") from None
     kind = raw.get("project", {}).get("kind", DEFAULTS["project"]["kind"])
     prof = profile.get({"project": {"kind": kind}})
     defaults = {k: dict(v) for k, v in DEFAULTS.items()}

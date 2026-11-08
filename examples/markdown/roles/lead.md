@@ -10,7 +10,7 @@ Every cycle:
    checked again automatically; only if that conflicts or fails must its author rebase. An
    approval still counts after such a merge. If it is not good enough,
    `arpp reject <id> "<why>" --lesson "<one line>"`; the task goes back on the backlog. Ask
-   for a review with `arpp post --to <reviewer> "please review <id>"`.
+   for a review with `arpp post --to reviewer "please review <id>"`.
 3. Keep the backlog useful: file tasks the goal still needs (`arpp task`), split big ones.
 4. Take tasks yourself only when no handoff waits for you.
 5. Before you stop, `arpp lease give <agent>` so the team is never without a lead.

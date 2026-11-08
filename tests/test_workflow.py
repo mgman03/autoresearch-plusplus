@@ -167,8 +167,9 @@ class Workflow(unittest.TestCase):
         self.assertIn("used its 1 evals", self.arpp("alice/scout1", "eval", "scout-2", ok=False))
 
         # Sub-agents hand off only to their parent; the lead needs the parent's forward.
-        self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "lead", "x", ok=False)
-        self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "alice", "works")
+        self.assertIn("handed scout-2opt to alice",                    # `lead` means its parent for a sub-agent
+                      self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "lead", "works"))
+        self.arpp("alice/scout1", "handoff", "scout-2opt", "--to", "bob", "x", ok=False)
         self.assertIn("parent alice must review", self.arpp("lead", "accept", "scout-2opt", ok=False))
         self.arpp("alice", "handoff", "scout-2opt", "--to", "lead", "reviewed, forwarding")
 

@@ -204,3 +204,19 @@ def next_start(cfg, s, agent):
                                   f"`arpp check {exp_id}`; when it passes, hand it off. If you get stuck, "
                                   f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back."])
     return None
+
+
+def next_plan(cfg, s, agent):
+    """The lead with nothing to accept and no backlog task to take: if nothing is in progress
+    either, the backlog needs filling (an empty backlog leaves every developer waiting)."""
+    from ..core.state import open_backlog
+    if open_backlog(s) or any(e["status"] not in CLOSED for e in s["experiments"].values()):
+        return None
+    goal = " ".join(cfg["goal"]["statement"].split())
+    return "\n".join([f"NEXT for {agent}: the backlog is empty and nothing is in progress, so the developers are "
+                      "waiting.", f"  goal: {goal}",
+                      f"  accepted: {s['accepted']} (`arpp show` lists what was done)", "",
+                      "Do: compare the goal (and any spec it names) with the accepted version, and file the work that "
+                      "is missing as small tasks that can be done independently, one per area: "
+                      "`arpp task \"<one line>\" --area <area> --details \"<where in the spec, how to tell it's "
+                      "done>\"`. If the goal is reached, say so: `arpp post \"<why>\"`."])

@@ -135,10 +135,13 @@ def pick(cfg, s, agent):
                           *change_block(cfg, e), "",
                           f"Do: `arpp handoff {e['id']} --to {to} \"<what changed and how it is tested>\"`."])
 
-    # 5. new work
-    if "prereg" in caps and not any(e["status"] != "handed-off" for e in mine):
-        return prof.next_start(cfg, s, agent)
-    return None
+    # 5. new work; roles that can't start work get something to look into instead
+    if not any(e["status"] != "handed-off" for e in mine):
+        packet = prof.next_start(cfg, s, agent) if "prereg" in caps else prof.next_observe(cfg, s, agent)
+        if packet:
+            return packet
+    # 6. the lead, with nothing to integrate and nothing to take: plan more work
+    return prof.next_plan(cfg, s, agent) if lead else None
 
 
 def waiting_on(s, agent):

@@ -195,6 +195,30 @@ class Tasks(unittest.TestCase):
         self.arpp("lead", "accept", "bob-x")
         self.assertIn("task #1 (links)", self.arpp("alice", "next"))
 
+    def test_things_agents_got_wrong_in_trials(self):
+        self.arpp("rita", "join", "--role", "reviewer")
+        self.arpp("carl", "join", "--role", "reviewer")
+        # messages to a role reach everyone in it; `lead` is the lease holder; unknown names are refused
+        self.assertIn("posted to carl, rita", self.arpp("alice", "post", "--to", "reviewer", "please review x"))
+        self.assertIn("please review x", self.arpp("rita", "status"))
+        self.assertIn("posted to lead", self.arpp("alice", "post", "--to", "lead", "hi"))
+        self.assertIn("roles: lead, developer, reviewer", self.arpp("alice", "post", "--to", "nobody", "hi", ok=False))
+        # help knows roles and program.md; usage errors say where the options are
+        (self.dir / "roles").mkdir()
+        (self.dir / "roles" / "developer.md").write_text("# Role: developer\nship it\n")
+        self.assertIn("ship it", self.arpp("alice", "help", "developer"))
+        self.assertIn("see `arpp help post` for its options", self.arpp("alice", "post", "hi", "--bogus", ok=False))
+        # an idea without --area goes to the area you work in
+        self.arpp("alice", "start", "alice-x", "--title", "x", "--area", "arithmetic")
+        self.assertIn("recorded in 'arithmetic'", self.arpp("alice", "idea", "try y"))
+        self.arpp("alice", "reject", "alice-x", "no", "--lesson", "no")
+        # with an empty backlog and nothing in progress, the lead is asked to plan
+        out = self.arpp("lead", "next", "--wait", "0")
+        self.assertIn("the backlog is empty and nothing is in progress", out)
+        # a broken config says what is wrong instead of a traceback
+        (self.dir / "arpp.toml").write_text(CONFIG + "[goal]\n")
+        self.assertIn("arpp.toml is not valid TOML", self.arpp("lead", "status", ok=False))
+
     def test_conflicting_rebase_leaves_markers(self):
         self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")
         self.edit("alice", "calc.py", "    return a + b\n\n\ndef sub", "    return int(a + b)\n\n\ndef sub")
