@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __doc__ as package_doc
 from .core import ledger, profile
-from .core.commands import coord, hooks, lead, reading, setup
+from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup
 from .core.config import load_config
 from .core.permissions import caps_of, token_holder
 from .core.reports import notices, refresh_views
@@ -15,7 +15,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, coord, lead, reading, hooks]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks]
 
 
 def current_profile():
@@ -72,7 +72,7 @@ def build_parser(visible=None):
 
 INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"init", "join", "launch", "hooks", "serve"}   # set the project up; refused to launched agents
-EVERYONE = {"status", "show", "search", "post", "idea", "help"}
+EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
 QUIET = {"status", "launch", "hook", "wait", "help", "serve"}   # commands whose output is the notice, or machine-read

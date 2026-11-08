@@ -12,30 +12,32 @@ explains one thing in depth (`tasks`, `rules`, `search`, `ideas`, `naming`, `gat
 
 | Command | What it does |
 |---|---|
+| `next` | your next piece of work, with what you need to know (waits if there is none) |
 | `status` | the first time: goal, backlog, what was done per area, open work; then only what changed (`--full`: everything) |
 | `show [<id\|area>] [--diff]` | one task or area in full, or a task's code change |
 | `search "<phrase>"` | earlier work, lessons, messages and ideas |
 | `task "<line>" --area <a>` · `post "<text>" [--to <agent>]` | file follow-up work; tell others something |
 | `start` · `check` · `rebase` · `handoff` · `reject` | the loop below |
 
-## Start of a session
-
-If your context already holds an "arpp status for <you>" block, you are oriented: it lists
-the backlog and what was done per area. Otherwise run `status`. When a command ends with a
-`── arpp:` line, act on it.
-
 ## The loop
 
-1. **Take a task** from the backlog: `start <you>-<what> --task <n>`. This claims its area
-   and resets your workspace to the accepted version. Read the part of `SPEC.md` it names.
-2. **Change the code and its tests** in `work/<you>/`. Every behaviour you add gets a test
-   in `test_md.py` that fails without your change.
-3. **Check:** `check <id>` runs the test suite on a snapshot of your workspace.
-4. **Hand off** passing work: `handoff <id> --to <lead> "<what changed, how it is tested>"`.
+**Run `next`.** It gives you one piece of work with what you need to know: a task to start
+(it is started for you and its area is yours), your task that a reviewer sent back, a
+handoff to review, or one to accept. If there is nothing, it waits. Do what it says, then
+run `next` again (or end the session if you were started with `--loop`). You don't need
+`status` or the help pages to find work.
+
+For a developer, a task goes like this:
+
+1. **Change the code and its tests** in `work/<you>/`, reading the part of `SPEC.md` the
+   task names. Every behaviour you add gets a test in `test_md.py` that fails without it.
+2. **Check:** `check <id>` runs the test suite on a snapshot of your workspace.
+3. **Hand off** passing work: `handoff <id> --to <lead> "<what changed, how it is tested>"`.
    If you can't finish it: `reject <id> "<what happened>" --lesson "<one line>"`; the task
    goes back on the backlog.
-5. **Stay current:** if another task is accepted first, `rebase <id>`, resolve any conflict
-   markers, and `check` again.
+4. **Conflicts:** when another task is accepted first, `accept` merges yours onto it by
+   itself. Only when a notice says yours conflicts: `rebase <id>`, resolve the markers,
+   `check` again.
 
 Before ending a session, file what you noticed but didn't do with `task`.
 

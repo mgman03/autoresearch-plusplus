@@ -14,7 +14,7 @@ from .experiments import auto_recheck
 from .reports import area_sections, pages, search_keep, show, status_now, status_sections, task_sections
 from .evaluation import evaluate, score_table
 
-__all__ = ["accept_check", "redundant", "register", "area_sections", "pages", "search_keep", "show", "status_now",
+__all__ = ["accept_check", "redundant", "register", "next_start", "area_sections", "pages", "search_keep", "show", "status_now",
            "status_sections", "task_sections"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "research"
@@ -24,8 +24,8 @@ TEXT_FIELDS = ("evidence", "hypothesis", "change", "criteria", "risks")
 START, CHECK = "prereg", "eval"
 GUIDE = Path(__file__).with_name("guide")
 NEEDS = {"prereg": {"prereg"}, "combine": {"prereg"}, "eval": {"eval"}}
-SESSION = ("Each session takes one experiment to a handoff, acceptance or rejection: continue your open "
-           "experiment if it still needs work, otherwise start the next one (or an open idea). Write "
+SESSION = ("Start with `arpp next`: it says what needs you (a review, an accept, your experiment) or where to "
+           "look for a new one. Each session takes one experiment to a handoff, acceptance or rejection. Write "
            "down ideas you did not get to with `arpp idea`, then end the session: a "
            "fresh one starts automatically with your status, so nothing is lost and your context stays "
            "small.")
@@ -61,6 +61,28 @@ def on_init(cfg, version):
         print("BASELINE ERRORS (fix the evaluator before starting agents):\n  " + "\n  ".join(base["errors"]))
     else:
         print(score_table(cfg["fixtures"]["dev"], [(version, base)]))
+
+
+def next_start(cfg, s, agent):
+    """`arpp next` for a researcher with nothing in progress. An experiment needs a hypothesis,
+    so it isn't started for you: this says where the accepted version is weakest, which ideas
+    are open and which areas are free."""
+    from ..core.reports import area_overview, idea_lines
+    from ..core.state import live_claims, open_ideas
+    base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
+    sign = 1 if cfg["metric"]["direction"] == "maximize" else -1
+    weakest = sorted(base["scores"].items(), key=lambda kv: sign * kv[1])[:3]
+    claimed = live_claims(s, cfg)
+    ideas = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)[:3]
+    L = [f"NEXT for {agent}: plan a new experiment on {s['accepted']}.",
+         "  weakest dev fixtures: " + ", ".join(f"{f} ({v:.4g})" for f, v in weakest)]
+    if claimed:
+        L.append("  areas in use (pick another): " + ", ".join(f"{a} ({c['agent']})" for a, c in claimed.items()))
+    if ideas:
+        L += ["  open ideas:"] + [f"  {x}" for x in idea_lines(ideas)]
+    L += ["What has been tried, by area:"] + [f"  {x}" for x in area_overview(cfg, s)[:12]] or []
+    return "\n".join(L + ["", "Do: find a real failure on a weak fixture, then `arpp prereg <you>-<mechanism> --area ... "
+                               "--tags ... --hypothesis ... --criteria ...` (add `--idea <n>` to take an open idea)."])
 
 
 def after_accept(cfg, agent, e, version, previous):

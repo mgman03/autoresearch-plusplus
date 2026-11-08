@@ -3,6 +3,7 @@ import json
 import os
 
 from .. import profile
+from ..changes import change_summary, model_summary
 from ..ledger import append, events_since, locked, require_init, size, verify_chain
 from ..paths import ROOT, STATE
 from ..reports import brief_md, build_changes, build_status, experiment_md
@@ -91,15 +92,22 @@ def cmd_show(args, cfg):
         print(log_table(s) + "\n\n" + vocabulary(s))
         return
     e = s["experiments"].get(name)
-    if e and args.diff:
+    if e and (args.diff or args.stat):
         if not e["evals"]:
-            raise Fail(f"{name} has no evaluated candidate yet")
+            raise Fail(f"{name} has no checked candidate yet")
         last = last_eval(e)
-        print(tree_diff(version_dir(last["base"]), ROOT / last["candidate"]) or "(no changes)")
+        base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+        patch = tree_diff(base, cand)
+        print(f"{name} r{last['rev']} against {last['base']}:\n  " + "\n  ".join(change_summary(base, cand, patch)))
+        said = model_summary(cfg, patch)
+        if said:
+            print(f"  in words (written by a model, may be wrong; check the diff): {said}")
+        if args.diff:
+            print("\n" + (patch or "(no changes)"))
     elif e:
         print(json.dumps(e, indent=2) if args.json else experiment_md(cfg, s, e).rstrip())
-    elif args.diff or args.json:
-        raise Fail(f"no experiment {name}; --diff and --json are for experiments")
+    elif args.diff or args.stat or args.json:
+        raise Fail(f"no work called {name}; --diff, --stat and --json are for pieces of work")
     elif profile.get(cfg).show(cfg, s, name):
         print(profile.get(cfg).show(cfg, s, name).rstrip())
     elif name in known_areas(s) or norm_area(name) in known_areas(s):
@@ -183,7 +191,8 @@ def register(add):
     p.add_argument("--full", action="store_true", help="the whole page even if you have seen it")
     p = add("show", cmd_show, "one piece of work, area or page in full; with no name, all work, areas and tags")
     p.add_argument("name", nargs="?")
-    p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")
+    p.add_argument("--diff", action="store_true", help="a piece of work's code change: a summary, then the diff")
+    p.add_argument("--stat", action="store_true", help="only the summary: files, functions and tests changed")
     p.add_argument("--json", action="store_true")
     p = add("search", cmd_search, "ranked search over all work, lessons, reviews, messages and ideas")
     p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")

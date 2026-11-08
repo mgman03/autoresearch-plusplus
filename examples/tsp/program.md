@@ -19,6 +19,9 @@ Run every command as `python3 arpp.py --as <you> ...`. `help` lists what your ro
 
 ## Start of a session
 
+Run `next` first: it tells you whether a review, an accept or your own experiment needs you,
+and otherwise where the accepted version is weakest and which ideas are open.
+
 If your context already holds an "arpp status for <you>" block (sessions started by arpp
 get one), you are oriented: it has the per-area overview and open ideas, and you don't need
 `arpp.toml`. Otherwise run `status`. Later `status` calls show only what changed since you

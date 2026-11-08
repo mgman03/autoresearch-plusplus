@@ -1,0 +1,186 @@
+"""`arpp next`: the server hands out work.
+
+Instead of every agent reading the status, the help pages and several work pages to decide
+what to do, an agent asks for its next piece of work and gets one, with only the context it
+needs. What comes first depends on what the agent may do:
+
+  1. its own work that a reviewer sent back, or whose check fails: fix it
+  2. the lead: approved handoffs to accept
+  3. a reviewer: handoffs waiting for a review
+  4. its own work in progress: what to do next with it
+  5. new work, from the profile (tasks: the oldest unclaimed backlog task, started for you)
+
+With nothing to do it waits (on the server, which wakes it as soon as something changes) and
+says so when the wait is over.
+"""
+import time
+
+from .. import profile
+from ..changes import change_summary, model_summary
+from ..ledger import client, require_init, size, wait_change
+from ..paths import ROOT
+from ..permissions import caps_of, require_agent, review_state
+from ..reports import clip
+from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
+from ..util import Fail
+from ..workspace import tree_diff, version_dir
+
+DIFF_LINES = 150     # a review packet includes the diff itself up to this size
+
+
+def lesson_lines(s, area, skip=()):
+    """What earlier work in an area taught: accepted changes and failures with their lessons."""
+    out = []
+    for e in sorted((e for e in s["experiments"].values() if e["area"] == area and e["id"] not in skip),
+                    key=lambda e: e["ts"]):
+        if e["status"] == "accepted":
+            out.append(f"  accepted {e['id']}: {clip(summary(e), 100)}")
+        elif e["status"] == "rejected":
+            out.append(f"  failed {e['id']}: {clip(e.get('lesson') or e.get('reason', ''), 110)}")
+    return out[-6:]
+
+
+def change_block(cfg, e, with_diff=False):
+    last = last_eval(e)
+    base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+    patch = tree_diff(base, cand)
+    L = [f"Change (r{last['rev']} on {last['base']}; check: {last['verdict']} {result_text(last)}):"]
+    L += [f"  {x}" for x in change_summary(base, cand, patch)]
+    said = model_summary(cfg, patch)
+    if said:
+        L.append(f"  in words (written by a model, may be wrong): {said}")
+    lines = patch.splitlines()
+    if with_diff and len(lines) <= DIFF_LINES:
+        L += ["", "Diff:", patch.rstrip()]
+    elif with_diff:
+        L.append(f"  the diff has {len(lines)} lines: `arpp show {e['id']} --diff`")
+    return L
+
+
+def plan_lines(cfg, e):
+    return [f"  {k}: {e[k]}" for k in profile.get(cfg).TEXT_FIELDS if e.get(k)]
+
+
+def latest_objection(e):
+    rev = last_eval(e)["rev"] if e["evals"] else 0
+    notes = [r for r in e["reviews"] if r["verdict"] == "changes" and r["rev"] == rev]
+    return notes[-1] if notes else None
+
+
+def pick(cfg, s, agent):
+    """The next packet for `agent`, or None. May start work (tasks), which appends to the ledger."""
+    caps = caps_of(s, cfg, agent)
+    prof = profile.get(cfg)
+    mine = sorted((e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED),
+                  key=lambda e: e["ts"])
+    lead = lease_holder(s, cfg) == agent
+
+    # 1. own work sent back by a reviewer, or failing its check
+    for e in mine:
+        note = latest_objection(e) if e["evals"] else None
+        if note:
+            return "\n".join([f"NEXT for {agent}: fix {e['id']}; {note['agent']} requested changes.",
+                              f"  review: {note['text']}", *plan_lines(cfg, e), "",
+                              f"Do: fix it in your workspace, then `arpp {prof.CHECK} {e['id']}` and hand it off "
+                              f"again (`arpp handoff {e['id']} --to <lead> \"<what you changed>\"`)."])
+        if e["evals"] and e.get("class") == "bad" and e["status"] != "handed-off":
+            last = last_eval(e)
+            tail = last.get("output_tail") or []
+            return "\n".join([f"NEXT for {agent}: {e['id']} fails its check ({last['verdict']} {result_text(last)}).",
+                              *plan_lines(cfg, e), *(["  last output:"] + [f"    {x}" for x in tail[-8:]] if tail else []),
+                              "", f"Do: fix it, then `arpp {prof.CHECK} {e['id']}`. If it can't work, "
+                              f"`arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
+
+    # 2. the lead: handoffs ready to accept
+    if lead:
+        for e in sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"
+                         and e["handoffs"] and e["handoffs"][-1]["to"] == agent), key=lambda e: e["active"]):
+            ok, no = review_state(cfg, s, e, last_eval(e)["rev"])
+            if no or (cfg["review"]["required"] and len(ok) < cfg["review"]["min_approvals"]):
+                continue
+            h = e["handoffs"][-1]
+            return "\n".join([f"NEXT for {agent}: accept or reject {e['id']} by {e['agent']}.",
+                              *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}",
+                              f"  approved by: {', '.join(ok) or 'nobody (review is optional)'}", "",
+                              *change_block(cfg, e), "",
+                              f"Do: `arpp accept {e['id']}` (work based on an older version is merged and re-checked "
+                              f"for you), or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
+
+    # 3. reviewers: handoffs waiting for a review (the lead's approval doesn't count, so not the lead)
+    if "review" in caps and not lead:
+        for e in sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"
+                         and agent not in family(s, e["agent"])), key=lambda e: e["active"]):
+            rev = last_eval(e)["rev"]
+            if any(r["agent"] == agent and r["rev"] == rev for r in e["reviews"]):
+                continue
+            ok, no = review_state(cfg, s, e, rev)
+            if len(ok) >= cfg["review"]["min_approvals"] and not no:
+                continue                          # enough approvals already
+            return "\n".join([f"NEXT for {agent}: review {e['id']} by {e['agent']}.", *plan_lines(cfg, e),
+                              f"  handoff: {clip(e['handoffs'][-1].get('text', ''), 300)}", "",
+                              *change_block(cfg, e, with_diff=True), "",
+                              f"Do: check that it does what the plan says, with tests that fail without it, and "
+                              f"breaks nothing else. Then `arpp review {e['id']} approve \"<what you checked>\"` or "
+                              f"`arpp review {e['id']} changes \"<the problem and what would fix it>\"`."])
+
+    # 4. own work in progress
+    for e in mine:
+        if e["status"] == "handed-off":
+            continue
+        if not e["evals"]:
+            return "\n".join([f"NEXT for {agent}: keep working on {e['id']} (not checked yet).", *plan_lines(cfg, e),
+                              "", f"Do: change your workspace (work/{agent}/), then `arpp {prof.CHECK} {e['id']}`."])
+        to = s["agents"][agent]["parent"] or lease_holder(s, cfg) or "<lead>"
+        return "\n".join([f"NEXT for {agent}: {e['id']} passes its check; hand it off.", *plan_lines(cfg, e), "",
+                          *change_block(cfg, e), "",
+                          f"Do: `arpp handoff {e['id']} --to {to} \"<what changed and how it is tested>\"`."])
+
+    # 5. new work
+    if "prereg" in caps and not any(e["status"] != "handed-off" for e in mine):
+        return prof.next_start(cfg, s, agent)
+    return None
+
+
+def waiting_on(s, agent):
+    """One line on why there is nothing, so the agent knows it isn't stuck."""
+    mine = [e["id"] for e in s["experiments"].values() if e["agent"] == agent and e["status"] == "handed-off"]
+    return (f"your handed-off work ({', '.join(mine)}) is waiting for review or the lead" if mine
+            else "no unclaimed work fits your role right now")
+
+
+def cmd_next(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    deadline = time.time() + args.wait
+    announced, races = False, 0
+    while True:
+        seen = size()
+        s = replay()
+        if agent not in s["agents"]:
+            raise Fail(f"{agent} has not joined")
+        try:
+            packet = pick(cfg, s, agent)
+        except Fail as e:                         # e.g. another agent took the same task a moment earlier
+            races += 1
+            if races > 3:
+                raise
+            print(f"arpp: {e}; looking again", flush=True)
+            continue
+        if packet:
+            print(packet)
+            return
+        left = deadline - time.time()
+        if left <= 0:
+            print(f"Nothing for {agent} after waiting {args.wait} s: {waiting_on(s, agent)}. "
+                  "End your session; a new one starts when something arrives.")
+            return
+        if not announced:
+            print(f"Nothing for {agent} yet ({waiting_on(s, agent)}); waiting up to "
+                  f"{args.wait} s ...", flush=True)
+            announced = True
+        wait_change(seen, min(left, 60 if client() else 2))
+
+
+def register(add):
+    p = add("next", cmd_next, "your next piece of work, with what you need to know (waits if there is none)")
+    p.add_argument("--wait", type=int, default=600, metavar="SECONDS", help="how long to wait for work (default 600)")

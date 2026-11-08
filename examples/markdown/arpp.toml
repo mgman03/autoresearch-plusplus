@@ -26,6 +26,13 @@ max_read_lines = 300   # with `arpp hooks install`: block whole-file reads of lo
 [search]
 embed = ""             # word matching only; see examples/tsp/arpp.toml for meaning search
 
+[summary]
+# Optional: a few sentences about each change, shown to reviewers and the lead next to the exact
+# summary (files, functions, tests). It reads the diff on stdin. Off when empty.
+#   local and free (Ollama):  "python3 {arpp}/core/local_summary.py --model qwen2.5-coder:3b"
+#   a sharper second look:    "claude -p --model claude-haiku-5-5 'In at most three sentences: what does this diff change, and what looks risky or untested? No preamble.'"
+command = ""
+
 # ---------------------------------------------------------------- roster
 [[agents]]
 name = "lead"

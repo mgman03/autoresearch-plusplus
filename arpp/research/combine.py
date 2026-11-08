@@ -5,14 +5,13 @@ version with each parent's change (its candidate minus the version it was built 
 merged in, file by file, with a three-way merge. It only counts as promising if it beats the accepted version AND every
 parent on its own; otherwise the verdict is `no-synergy` and the lesson is recorded.
 """
-import ast
-import re
 from itertools import combinations
 
 from ..core.paths import ROOT
 from ..core.search import norm_area
 from ..core.state import last_eval
 from ..core.util import fmt
+from ..core.changes import changed_lines, functions_touched
 from ..core.workspace import tree_diff, version_dir
 from .evaluation import rel
 
@@ -43,42 +42,6 @@ def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None,
         "parents": [e["id"] for e in parents],
     }
 
-
-def changed_lines(patch):
-    """{file: set of line numbers in the old version touched by the patch} (insertions count
-    as touching the line they are inserted before)."""
-    out, path, old = {}, None, 0
-    for line in patch.splitlines():
-        if line.startswith("--- "):
-            path = None
-        elif line.startswith("+++ "):
-            path = line[4:].split("\t")[0].split("/", 1)[-1]
-            out.setdefault(path, set())
-        elif line.startswith("@@"):
-            old = int(re.match(r"@@ -(\d+)", line).group(1))
-        elif path is not None and line[:1] == "-":
-            out[path].add(old)
-            old += 1
-        elif path is not None and line[:1] == "+":
-            out[path].add(old)
-        elif path is not None and line[:1] == " ":
-            old += 1
-    return out
-
-
-def functions_touched(source, lines):
-    """Names of the functions/classes (innermost) whose bodies contain any of `lines`."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return set()
-    spans = [(n.lineno, n.end_lineno, n.name) for n in ast.walk(tree)
-             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
-    names = set()
-    for ln in lines:
-        inside = [s for s in spans if s[0] <= ln <= s[1]]
-        names.add(min(inside, key=lambda s: s[1] - s[0])[2] + "()" if inside else "module level")
-    return names
 
 
 def overlaps(parents):

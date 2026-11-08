@@ -8,9 +8,9 @@ to date. There are no scores, holdout or combinations: the tests and the reviewe
 """
 from pathlib import Path
 
-from .commands import check_tree, register
+from .commands import check_tree, next_start, register
 
-__all__ = ["check_tree", "register"]   # the profile hooks the core calls (see core/profile.py)
+__all__ = ["check_tree", "next_start", "register"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "tasks"
 ORG = "a multi-agent software team"
@@ -25,9 +25,9 @@ ROLES = {
     "developer": {"count": 0, "can": ["prereg", "eval", "handoff", "spawn"], "self_join": True},
     "reviewer": {"count": 0, "can": ["review"], "self_join": True},
 }
-SESSION = ("Each session takes one task to a handoff or a rejection: continue your open task if it still "
-           "needs work, otherwise start the next one from the backlog. File follow-up work you noticed "
-           "with `arpp task`, then end the session: a fresh one starts automatically with your status.")
+SESSION = ("Run `arpp next` and do what it says; it gives you one piece of work with what you need to know. "
+           "Finish that piece (a check, a handoff, a review or an accept), file follow-up work you noticed with "
+           "`arpp task`, then end the session: a fresh one starts automatically.")
 DEFAULTS = {
     "check": {"command": "python3 -m unittest discover -q", "timeout_s": 300},
     "budget": {"evals_per_experiment": 6},

@@ -170,3 +170,35 @@ def register(add):
     p.add_argument("id")
     p = add("rebase", cmd_rebase, "move your task's changes onto the newly accepted version")
     p.add_argument("id")
+
+
+def next_start(cfg, s, agent):
+    """`arpp next` for a developer with nothing in progress: start the oldest backlog task in an
+    area nobody else is working in, and say what is known about it."""
+    from ..core.commands.next import lesson_lines
+    from ..core.state import family, live_claims, open_backlog
+    from ..core.util import slug
+    claims = live_claims(s, cfg)
+    for item in sorted(open_backlog(s).values(), key=lambda i: i["n"]):
+        c = claims.get(item["area"])
+        if c and c["agent"] not in family(s, agent):
+            continue
+        base = f"{agent.replace('/', '-')}-{slug(item['text'].lower())[:28].strip('_-')}".replace("_", "-")
+        exp_id, k = base, 2
+        while exp_id in s["experiments"]:
+            exp_id, k = f"{base}-{k}", k + 1
+        plan = {"area": item["area"], "title": item["text"], "description": item["why"], "acceptance": "",
+                "tags": [], "idea": item["n"]}
+        s = register_task(cfg, agent, exp_id, plan, start_fresh=workspace(agent))
+        L = [f"NEXT for {agent}: task #{item['n']} ({item['area']}). I started it for you as {exp_id}; "
+             f"'{item['area']}' is yours until you hand off or reject.",
+             f"  title: {item['text']}"] + ([f"  details: {item['why']}"] if item["why"] else [])
+        if item.get("tried"):
+            L.append(f"  tried before: {', '.join(item['tried'])} (`arpp show <id>` for what happened)")
+        earlier = lesson_lines(s, item["area"])
+        if earlier:
+            L += ["Earlier work in this area:"] + earlier
+        return "\n".join(L + ["", f"Do: work in {rel_path(workspace(agent))}/ (code and tests), then "
+                                  f"`arpp check {exp_id}`; when it passes, hand it off. If you get stuck, "
+                                  f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back."])
+    return None

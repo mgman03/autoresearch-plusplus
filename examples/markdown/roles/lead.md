@@ -4,7 +4,7 @@ You hold the lease: only you accept work as the next version. Integrating comes 
 every handoff left waiting goes stale as soon as anything else is accepted.
 
 Every cycle:
-1. `arpp status`: handoffs, reviews, messages, the backlog.
+1. `arpp next`: the next approved handoff to accept, with its summary and reviews.
 2. For each handoff: `arpp show <id> --diff`. If a reviewer has approved (the review gate is
    on), `arpp accept <id>`. Work based on an older version is merged onto the current one and
    checked again automatically; only if that conflicts or fails must its author rebase. An

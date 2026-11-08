@@ -144,6 +144,40 @@ class Tasks(unittest.TestCase):
         self.arpp("bob", "check", "bob-div")
         self.assertIn("review required: 0/1", self.arpp("lead", "accept", "bob-div", ok=False))
 
+    def test_next_hands_out_work_by_role(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + '[review]\nrequired = true\n[summary]\n'
+                                            'command = "python3 -c \'import sys; print(len(sys.stdin.read().splitlines()), 123)\'"\n')
+        self.arpp("rita", "join", "--role", "reviewer")
+        self.arpp("lead", "task", "sub() adds instead of subtracting", "--area", "arithmetic")
+        self.arpp("lead", "task", "add mul()", "--area", "features")
+        out = self.arpp("alice", "next")
+        self.assertIn("task #1 (arithmetic). I started it for you as alice-sub-adds-instead-of-subtract;", out)
+        self.assertIn("arpp check alice-sub", out)
+        self.assertIn("task #2 (features)", self.arpp("bob", "next"))          # not the same task
+        self.assertIn("keep working on alice-sub", self.arpp("alice", "next"))
+        exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
+        self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.arpp("alice", "check", exp)
+        self.assertIn("passes its check; hand it off", self.arpp("alice", "next"))
+        self.arpp("alice", "handoff", exp, "--to", "lead", "subtracts")
+        self.assertIn("Nothing for lead after waiting 0 s", self.arpp("lead", "next", "--wait", "0"))   # needs a review
+        review = self.arpp("rita", "next")
+        self.assertIn(f"review {exp} by alice", review)
+        self.assertIn("calc.py: +1 -1 · changed sub()", review)
+        self.assertIn("no test files changed", review)
+        self.assertIn("in words (written by a model, may be wrong):", review)      # the [summary] command ran
+        self.assertIn("-    return a + b", review)                                  # small diffs come inline
+        self.arpp("rita", "review", exp, "changes", "add a test for sub()")
+        self.assertIn(f"fix {exp}; rita requested changes", self.arpp("alice", "next"))
+        self.edit("alice", "test_calc.py", "from calc import add, sub", "from calc import add, sub\n\n\nassert sub(5, 3) == 2")
+        self.arpp("alice", "check", exp)
+        self.arpp("alice", "handoff", exp, "--to", "lead", "with a test")
+        self.arpp("rita", "review", exp, "approve", "tested now")
+        self.assertIn(f"accept or reject {exp}", self.arpp("lead", "next"))
+        self.arpp("lead", "accept", exp)
+        out = self.arpp("rita", "next", "--wait", "1")
+        self.assertIn("Nothing for rita after waiting 1 s", out)
+
     def test_conflicting_rebase_leaves_markers(self):
         self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")
         self.edit("alice", "calc.py", "    return a + b\n\n\ndef sub", "    return int(a + b)\n\n\ndef sub")

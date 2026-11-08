@@ -196,7 +196,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("while :; do claude", out)                       # a fresh session after each one ends
         self.assertIn("python3 arpp.py --as rita wait", out)          # ...unless the last one was idle
         self.assertIn("Each session takes one experiment", out)
-        self.assertIn("otherwise start the next one", out)
+        self.assertIn("Start with `arpp next`", out)
         self.assertNotIn("Keep going until the human stops you", out)
 
     def test_identity_tokens_and_gates(self):
