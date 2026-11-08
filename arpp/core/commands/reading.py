@@ -181,11 +181,11 @@ def register(add):
     p = add("status", cmd_status, "the current state (per-area overview, open ideas, open work, your unread "
                                   "messages); after the first time, only what changed since you last looked")
     p.add_argument("--full", action="store_true", help="the whole page even if you have seen it")
-    p = add("show", cmd_show, "one experiment, area or fixture in full; with no name, every experiment, area and tag")
+    p = add("show", cmd_show, "one piece of work, area or page in full; with no name, all work, areas and tags")
     p.add_argument("name", nargs="?")
     p.add_argument("--diff", action="store_true", help="an experiment's code change against its base")
     p.add_argument("--json", action="store_true")
-    p = add("search", cmd_search, "ranked search over experiments, lessons, reviews, messages and ideas")
+    p = add("search", cmd_search, "ranked search over all work, lessons, reviews, messages and ideas")
     p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")
     p.add_argument("--wide", action="store_true", help="more, looser results (default limit 30)")
     p.add_argument("--area")

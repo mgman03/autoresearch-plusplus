@@ -30,13 +30,14 @@ def onboarding(cfg, s, name, loop=False):
 def subagent_prompt(cfg, s, name, a):
     arpp = f"{ARPP} --as {name}"
     caps = ", ".join(sorted(caps_of(s, cfg, name))) or "none"
+    prof = profile.get(cfg)
     task = a.get("task") or f"ask {a['parent']} (`arpp post --to {a['parent']}`)"
     return (f"You are sub-agent {name}, working for {a['parent']} in {profile.get(cfg).ORG} "
             f"coordinated by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
             f"command as `{arpp} ...` (your environment may still carry your parent's ARPP_AGENT). Your "
             f"workspace is {rel_path(workspace(name))}/ and you may only edit files there. Your permissions: "
-            f"{caps}. Read program.md and `{arpp} help subagents`, then work: prereg, "
-            f"eval, and hand promising results to {a['parent']} with `{arpp} handoff <exp> --to {a['parent']} "
+            f"{caps}. Read program.md and `{arpp} help subagents`, then work: {prof.START}, {prof.CHECK}, "
+            f"and hand promising results to {a['parent']} with `{arpp} handoff <exp> --to {a['parent']} "
             f"\"...\"`. Report findings to {a['parent']} with `{arpp} post --to {a['parent']} \"...\"`. "
             f"Stop when your task is done.")
 

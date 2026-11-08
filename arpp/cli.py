@@ -91,7 +91,7 @@ def commands_for(argv):
         return None
     prof = current_profile()
     needs = {**NEEDS, **(prof.NEEDS if prof else {})}
-    return EVERYONE | {c for c, need in needs.items() if need & caps}
+    return EVERYONE | (prof.OPEN if prof else set()) | {c for c, need in needs.items() if need & caps}
 
 
 def show_notices(args, cfg):

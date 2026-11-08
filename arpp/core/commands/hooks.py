@@ -19,10 +19,11 @@ import shlex
 import sys
 from pathlib import Path
 
+from .. import profile
 from ..ledger import exists
 from .reading import mark_seen
 from ..paths import ROOT
-from ..reports import IDEAS_SHOWN, area_overview, idea_lines, inbox_lines, notices
+from ..reports import IDEAS_SHOWN, area_overview, backlog_lines, idea_lines, inbox_lines, notices
 from ..state import CLOSED, last_eval, open_ideas, replay, result_text
 from ..workspace import scratch, workspace
 
@@ -74,9 +75,10 @@ def session_context(cfg, agent):
     L += ["", "Goal: " + " ".join(cfg["goal"]["statement"].split()), "",
           "What has been tried, by area (`arpp show <area>` for one area in full):"]
     L += [f"  {line}" for line in area_overview(cfg, s)] or ["  nothing yet"]
+    L += [x for x in backlog_lines(cfg, s) if x]
     ideas = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)
     if ideas:
-        L.append(f"Open ideas ({len(ideas)}; take one with `prereg <id> ... --idea <n>`):")
+        L.append(f"Open ideas ({len(ideas)}; take one with {profile.take_hint(cfg)}):")
         L += [f"  {line}" for line in idea_lines(ideas[:IDEAS_SHOWN])]
     L.append("Your next `arpp status` shows only what changes after this (`--full` for the whole page).")
     return "\n".join(L)[:12000]
@@ -242,7 +244,7 @@ def pre_tool_decision(agent, event, max_lines=0):
         path = args.get("file_path") or args.get("notebook_path") or args.get("path") or args.get("absolute_path")
         if path and not edit_allowed(agent, Path(cwd) / path):
             return (f"arpp: {agent} may only edit files in {workspace(agent).relative_to(ROOT)}/ (and tools/). "
-                    "Shared state changes go through arpp commands: prereg, eval, post, ...")
+                    "Shared state changes go through arpp commands (`arpp help` lists yours).")
     if tool in SHELL_TOOLS and not shell_allowed(agent, args.get("command", ""), cwd):
         return (f"arpp: this command seems to write to shared state (.arpp/, config, instructions, the target or "
                 f"another agent's workspace). {agent} may only write to its own workspace; use arpp commands "

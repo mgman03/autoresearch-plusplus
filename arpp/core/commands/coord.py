@@ -1,4 +1,5 @@
 """Working together, whatever the profile: post, idea, handoff, review and reject."""
+from .. import profile
 from ..ledger import append, locked, require_init
 from ..permissions import owns, require, require_agent
 from ..search import closest_experiments, norm_area, similar_areas
@@ -35,10 +36,10 @@ def cmd_idea(args, cfg):
         cap = cfg["workflow"]["max_open_ideas"]
         if len(mine) >= cap:
             raise Fail(f"you already have {cap} open ideas (#{', #'.join(mine)}). Keep the best: drop one with "
-                       "`arpp idea --drop <n>`, or take one up with `arpp prereg <id> ... --idea <n>`")
+                       "`arpp idea --drop <n>`, or take one up with " + profile.take_hint(cfg))
         n = len(s["ideas"]) + 1
         append("idea", agent, n=n, area=area, **text, **({"raw": raw} if raw else {}))
-    print(f"idea #{n} recorded in '{area}'; anyone can take it up with `arpp prereg <id> ... --idea {n}`")
+    print(f"idea #{n} recorded in '{area}'; anyone can take it up with {profile.take_hint(cfg, n)}")
     if area not in known_areas(s) and similar_areas(s, area):
         print(f"⚠ new area '{area}' looks like existing {', '.join(similar_areas(s, area))}")
     for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
@@ -118,15 +119,15 @@ def cmd_post(args, cfg):
 
 
 def register(add):
-    p = add("handoff", cmd_handoff, "pass an evaluated experiment to the lead (sub-agents: to their parent)")
+    p = add("handoff", cmd_handoff, "pass a checked result to the lead (sub-agents: to their parent)")
     p.add_argument("exp")
     p.add_argument("--to", required=True)
     p.add_argument("text")
-    p = add("review", cmd_review, "reviewer: approve or request changes on someone else's experiment")
+    p = add("review", cmd_review, "reviewer: approve or request changes on someone else's work")
     p.add_argument("exp")
     p.add_argument("verdict", choices=["approve", "changes"])
     p.add_argument("text")
-    p = add("reject", cmd_reject, "close an experiment as failed, with the reason and the lesson")
+    p = add("reject", cmd_reject, "close a piece of work as failed, with the reason and the lesson")
     p.add_argument("exp")
     p.add_argument("reason", help="what happened")
     p.add_argument("--lesson", required=True, help="one line others should know before trying something similar")

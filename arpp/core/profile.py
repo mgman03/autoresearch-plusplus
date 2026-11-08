@@ -30,6 +30,12 @@ class Profile:
     GUIDE = None                              # directory of `arpp help <topic>` pages
     SESSION = ""                              # one-session instruction for `launch --loop`
     NEEDS = {}                                # profile command -> capabilities, for `help`
+    OPEN = set()                              # profile commands every agent may run
+    TAKE = "--idea"                           # the START flag that takes up an idea or backlog item
+    ROLES = None                              # default roles {name: {count, can, self_join}}
+
+    @staticmethod
+    def stale_hint(exp_id, accepted): return f"bring it up to date with {accepted} first"
 
     @staticmethod
     def validate(cfg): ...
@@ -68,6 +74,12 @@ class Reject(Fail):
     def __init__(self, reason, lesson, data=None):
         super().__init__(reason)
         self.reason, self.lesson, self.data = reason, lesson, data or {}
+
+
+def take_hint(cfg, n="<n>"):
+    """How to take up idea or backlog item n, in the profile's words."""
+    p = get(cfg)
+    return f"`arpp {p.START} <id> {p.TAKE} {n}`"
 
 
 _loaded = {}

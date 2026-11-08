@@ -1,0 +1,133 @@
+"""The tasks profile, on a toy project whose check is a unittest suite: filing tasks, taking
+them, checking, handing off, accepting, rebasing onto a newer version and rejecting.
+
+Run: python3 -m unittest discover tests
+"""
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+
+CONFIG = '''
+[project]
+kind = "tasks"
+[goal]
+statement = "Make calc.py do what its tests say."
+target = "src"
+[check]
+command = "python3 -m unittest discover -q"
+[search]
+embed = ""
+'''
+
+CALC = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n"
+
+TESTS = '''import unittest
+from calc import add, sub
+
+
+class Calc(unittest.TestCase):
+    def test_add(self):
+        self.assertEqual(add(2, 3), 5)
+'''
+
+
+class Tasks(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        shutil.copy(REPO / "arpp.py", self.dir)
+        shutil.copytree(REPO / "arpp", self.dir / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
+        (self.dir / "arpp.toml").write_text(CONFIG)
+        (self.dir / "src").mkdir()
+        (self.dir / "src" / "calc.py").write_text(CALC)
+        (self.dir / "src" / "test_calc.py").write_text(TESTS)
+        self.assertIn("check on v0: passing", self.arpp("lead", "init"))
+        for agent in ("alice", "bob"):
+            self.assertIn(f"{agent} (developer)", self.arpp(agent, "join"))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def arpp(self, agent, *args, ok=True):
+        p = subprocess.run([sys.executable, "arpp.py", "--as", agent, *args], cwd=self.dir,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
+        return p.stdout + p.stderr
+
+    def edit(self, agent, file, old, new):
+        path = self.dir / "work" / agent / file
+        path.write_text(path.read_text().replace(old, new))
+
+    def test_backlog_to_accepted_versions(self):
+        self.assertIn("task #1 filed in 'arithmetic'",
+                      self.arpp("lead", "task", "sub() adds instead of subtracting", "--area", "arithmetic"))
+        self.arpp("lead", "task", "add mul()", "--area", "features", "--details", "mul(a, b) returns a * b")
+        status = self.arpp("alice", "status")
+        self.assertIn("## Backlog (2 open; take one with `arpp start <id> --task <n>`)", status)
+        self.assertIn("#1 arithmetic: sub() adds instead of subtracting", status)
+        help_ = self.arpp("alice", "help")
+        for cmd in ("start", "check", "rebase", "task", "handoff"):
+            self.assertIn(f"    {cmd} ", help_)
+        self.assertNotIn("    prereg ", help_)                        # research commands are not here
+
+        # alice fixes the bug, with a test
+        self.arpp("alice", "start", "alice-sub", "--task", "1")
+        self.arpp("bob", "start", "bob-sub", "--task", "1", ok=False)  # taken (and its area is claimed)
+        self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.edit("alice", "test_calc.py", "        self.assertEqual(add(2, 3), 5)\n",
+                  "        self.assertEqual(add(2, 3), 5)\n\n    def test_sub(self):\n        self.assertEqual(sub(5, 3), 2)\n")
+        out = self.arpp("alice", "check", "alice-sub")
+        self.assertIn("verdict: passing", out)
+        self.assertIn("arpp handoff alice-sub --to lead", out)
+
+        # bob adds mul() at the same time, from v0
+        self.arpp("bob", "start", "bob-mul", "--task", "2")
+        self.edit("bob", "calc.py", "def sub(a, b):", "def mul(a, b):\n    return a * b\n\n\ndef sub(a, b):")
+        self.edit("bob", "test_calc.py", "from calc import add, sub", "from calc import add, mul, sub")
+        self.assertIn("verdict: passing", self.arpp("bob", "check", "bob-mul"))
+
+        self.arpp("alice", "handoff", "alice-sub", "--to", "lead", "sub() subtracts now; test added")
+        self.assertIn("ACCEPTED alice-sub as v1", self.arpp("lead", "accept", "alice-sub"))
+        self.assertNotIn("#1 arithmetic", self.arpp("lead", "status", "--full"))   # done
+
+        # bob's work is now stale: accept refuses until he rebases and checks again
+        self.arpp("bob", "handoff", "bob-mul", "--to", "lead", "mul() added")
+        self.assertIn("arpp rebase bob-mul", self.arpp("lead", "accept", "bob-mul", ok=False))
+        self.assertIn("arpp rebase bob-mul", self.arpp("bob", "post", "on it"))  # the notice says how
+        self.assertIn("now on top of v1", self.arpp("bob", "rebase", "bob-mul"))
+        calc = (self.dir / "work/bob/calc.py").read_text()
+        self.assertIn("return a - b", calc)                                        # alice's fix
+        self.assertIn("def mul", calc)                                             # and his change
+        self.assertIn("verdict: passing", self.arpp("bob", "check", "bob-mul"))
+        self.assertIn("ACCEPTED bob-mul as v2", self.arpp("lead", "accept", "bob-mul"))
+        self.assertIn("## Backlog", self.arpp("lead", "task", "add div()", "--area", "features") and
+                      self.arpp("lead", "status", "--full"))
+
+    def test_failing_checks_and_rejected_tasks_go_back_on_the_backlog(self):
+        self.arpp("lead", "task", "add mul()", "--area", "features")
+        self.arpp("alice", "start", "alice-mul", "--task", "1")
+        self.edit("alice", "test_calc.py", "from calc import add, sub", "from calc import add, mul, sub")
+        out = self.arpp("alice", "check", "alice-mul")
+        self.assertIn("verdict: failing", out)
+        self.assertIn("ImportError", out)
+        self.arpp("lead", "accept", "alice-mul", ok=False)                       # failing work is not accepted
+        self.assertIn("failing", self.arpp("lead", "show", "features"))
+        self.arpp("alice", "reject", "alice-mul", "ran out of ideas", "--lesson", "mul needs a test first")
+        status = self.arpp("bob", "status")
+        self.assertIn("#1 features: add mul() (tried before: alice-mul)", status)
+        self.assertIn("started bob-mul", self.arpp("bob", "start", "bob-mul", "--task", "1"))
+
+    def test_conflicting_rebase_leaves_markers(self):
+        self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")
+        self.edit("alice", "calc.py", "    return a + b\n\n\ndef sub", "    return int(a + b)\n\n\ndef sub")
+        self.arpp("alice", "check", "alice-a")
+        self.arpp("bob", "start", "bob-a", "--title", "add returns float", "--area", "add-float")
+        self.edit("bob", "calc.py", "    return a + b\n\n\ndef sub", "    return float(a + b)\n\n\ndef sub")
+        self.arpp("bob", "check", "bob-a")
+        self.arpp("lead", "accept", "alice-a")
+        self.assertIn("CONFLICTS in calc.py", self.arpp("bob", "rebase", "bob-a"))
+        self.assertIn("conflict markers", self.arpp("bob", "check", "bob-a", ok=False))

@@ -1,0 +1,166 @@
+"""The tasks loop: task (file one), start (which claims its area), check (run the tests), rebase."""
+import shlex
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from ..core.ledger import append, locked, require_init
+from ..core.paths import RESULTS
+from ..core.permissions import require, require_agent
+from ..core.reports import clip
+from ..core.search import closest_experiments, match_label, norm_area
+from ..core.state import CLOSED, outcome, replay
+from ..core.util import Fail
+from ..core.work import register as register_task, start_check, tidy_fields
+from ..core.workspace import fresh_workspace, merge_change, rel_path, version_dir, workspace, writable_copy
+
+OUTPUT_LINES = 15     # lines of check output printed; the rest is saved to a file
+
+
+def run_check(cfg, tree):
+    """Run [check] command on a throwaway copy of `tree`, so nothing it writes (caches, build
+    output) touches the snapshot. Returns (passed, one-line result, full output)."""
+    c = cfg["check"]
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp) / "tree"
+        writable_copy(tree, work)
+        try:
+            p = subprocess.run(shlex.split(c["command"]), cwd=work, capture_output=True, text=True,
+                               timeout=c["timeout_s"])
+        except subprocess.TimeoutExpired:
+            return False, f"timed out after {c['timeout_s']} s", ""
+        except OSError as e:
+            return False, f"could not run {c['command']!r}: {e}", ""
+    out = (p.stdout + p.stderr).strip()
+    last = next((l.strip() for l in reversed(out.splitlines()) if l.strip()), "")
+    result = clip(last, 60) or f"exit {p.returncode}"
+    return p.returncode == 0, result if p.returncode == 0 else f"exit {p.returncode}: {result}", out
+
+
+def cmd_task(args, cfg):
+    """File a task on the backlog, for anyone to take up."""
+    agent = require_agent(args)
+    require_init()
+    text, raw = tidy_fields(cfg, {"text": args.title, "why": args.details or ""})
+    area = norm_area(args.area)
+    with locked():
+        s = replay()
+        me = s["agents"].get(agent)
+        if not me or me["retired"]:
+            raise Fail(f"{agent} is not an active agent")
+        n = len(s["ideas"]) + 1
+        append("idea", agent, n=n, area=area, backlog=True, **text, **({"raw": raw} if raw else {}))
+    print(f"task #{n} filed in '{area}'; take it with `arpp start <id> --task {n}`")
+    for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
+        if h["very_similar"]:
+            d = h["doc"]
+            print(f"⚠ looks like {d['id']}" + (f" ({outcome(d['exp'])})" if d["exp"] else f" by {d['agent']}"))
+
+
+def cmd_start(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    s = replay()
+    item = None
+    if args.task is not None:
+        item = s["ideas"].get(str(args.task))                # a backlog task, or an idea
+        if not item:
+            raise Fail(f"no task or idea #{args.task} (`arpp status` lists them)")
+    title = args.title or (item and item["text"])
+    area = args.area or (item and item["area"])
+    if not title or not area:
+        raise Fail("say what you will do: --task <n> from the backlog, or --title \"...\" --area <area>")
+    text, raw = tidy_fields(cfg, {"title": title, "description": args.details or (item and item["why"]) or "",
+                                  "acceptance": args.acceptance or ""})
+    plan = {"area": norm_area(area), **text, "tags": [], **({"raw": raw} if raw else {})}
+    if item:
+        plan["idea"] = item["n"]
+    s = register_task(cfg, agent, args.id, plan, start_fresh=workspace(agent), start_from=args.start_from)
+    print(f"started {args.id}; {rel_path(workspace(agent))}/ is a clean copy of {s['accepted']} and "
+          f"'{plan['area']}' is yours until you hand off or reject. Change the code (and its tests), "
+          f"then `arpp check {args.id}`.")
+    hits = [h for h in closest_experiments(cfg, s, f"{plan['area']}. {plan['title']}. {plan['description']}")
+            if h["doc"]["id"] != args.id][: cfg["search"]["prereg_show"]]
+    if hits:
+        print("related earlier work (`arpp show <id>`):")
+    for h in hits:
+        d = h["doc"]
+        print(f"  {d['id']} by {d['agent']} [{d['exp']['area']}] {outcome(d['exp'])} ({match_label(h)})")
+
+
+def cmd_check(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    s, e, snap, h, rev, base_v = start_check(cfg, agent, args.id, revise="start a new task")
+    print(f"{args.id} r{rev}: running `{cfg['check']['command']}` on candidate {h} (based on {base_v}) ...")
+    ok, result, out = run_check(cfg, snap)
+    log = RESULTS / f"check-{args.id}-r{rev}.txt"
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    log.write_text(out + "\n")
+    verdict = "passing" if ok else "failing"
+    with locked():
+        append("eval_done", agent, exp=args.id, rev=rev, candidate=str(rel_path(snap)), hash=h, base=base_v,
+               verdict=verdict, result=result, log=str(rel_path(log)), **{"class": "good" if ok else "bad"})
+    lines = out.splitlines()
+    print("\n".join(lines[-OUTPUT_LINES:]))
+    if len(lines) > OUTPUT_LINES:
+        print(f"  ({len(lines) - OUTPUT_LINES} earlier lines in {rel_path(log)})")
+    print(f"verdict: {verdict} ({result})")
+    s = replay()
+    if ok:
+        to = s["agents"][agent]["parent"] or s["lease"] and s["lease"]["holder"]
+        print(f"next: `arpp handoff {args.id} --to {to} \"<what changed and how it was tested>\"`"
+              if to and to != agent else f"next: get a review, then `arpp accept {args.id}`")
+    if base_v != s["accepted"]:
+        print(f"note: {s['accepted']} was accepted meanwhile; `arpp rebase {args.id}` and check again")
+
+
+def cmd_rebase(args, cfg):
+    """Bring your task's work up to date with the accepted version: your changes (evaluated or
+    not) are merged onto a fresh copy of it, with conflict markers where they clash."""
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        require(s, cfg, agent, "prereg")
+        e = s["experiments"].get(args.id)
+        if not e or e["agent"] != agent:
+            raise Fail(f"{args.id} is not one of your tasks")
+        if e["status"] in CLOSED:
+            raise Fail(f"{args.id} is already {e['status']}")
+        me = s["agents"][agent]
+        if me["base"] == s["accepted"]:
+            print(f"{args.id}: already based on {s['accepted']}")
+            return
+        ws = workspace(agent)
+        with tempfile.TemporaryDirectory() as tmp:
+            mine = Path(tmp) / "mine"
+            shutil.copytree(ws, mine)
+            old = fresh_workspace(ws, s["accepted"])
+            changed, conflicts = merge_change(ws, version_dir(me["base"]), mine, args.id)
+        if old:
+            shutil.rmtree(old)
+        append("rebase", agent, version=s["accepted"], from_version=me["base"], clean=not conflicts)
+    print(f"{args.id}: your changes ({len(changed)} file(s)) are now on top of {s['accepted']}"
+          + (f"; CONFLICTS in {', '.join(conflicts)}: resolve the <<<<<<< markers" if conflicts else "")
+          + f". Then `arpp check {args.id}`.")
+
+
+def register(add):
+    p = add("task", cmd_task, "file a task on the backlog for anyone to take up")
+    p.add_argument("title", help="what needs doing, in one line")
+    p.add_argument("--area", required=True, help="which part of the code it concerns")
+    p.add_argument("--details", help="context, the failing case, or how to tell it is done")
+    p = add("start", cmd_start, "take a task: write what you will do (claims its area, resets your workspace)")
+    p.add_argument("id", help="short unique id, e.g. alice-lists")
+    p.add_argument("--task", type=int, metavar="N", help="take task #N from the backlog")
+    p.add_argument("--title", help="what you will do (default: the backlog task's title)")
+    p.add_argument("--area", help="default: the backlog task's area")
+    p.add_argument("--details", help="how you will do it")
+    p.add_argument("--acceptance", help="how a reviewer can tell it is done")
+    p.add_argument("--from", dest="start_from", metavar="ID", help="build on another checked task's change")
+    p = add("check", cmd_check, "snapshot your workspace and run the project's check command on it")
+    p.add_argument("id")
+    p = add("rebase", cmd_rebase, "move your task's changes onto the newly accepted version")
+    p.add_argument("id")

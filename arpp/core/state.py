@@ -45,10 +45,16 @@ def replay(evs=None):
         if e:
             e["active"] = ev["ts"]                            # last time anything happened to it
     s["claims"] = derived_claims(s)
-    for i in s["ideas"].values():                             # a taken idea is tried once its experiment closes
+    for i in s["ideas"].values():                             # a taken idea is tried once its work closes
         e = s["experiments"].get(i.get("exp"))
-        if e:
+        if not e:
+            continue
+        if not i.get("backlog"):
             i["status"] = "tried" if e["status"] in CLOSED else "taken"
+        elif e["status"] == "rejected":                       # a backlog task whose work failed is open again
+            i.update(status="open", exp=None, tried=i.get("tried", []) + [e["id"]])
+        else:
+            i["status"] = "done" if e["status"] in CLOSED else "taken"
     return s
 
 
@@ -68,9 +74,15 @@ def derived_claims(s):
 
 
 def open_ideas(s, cfg):
-    """Ideas nobody has taken up or dropped, newer than [workflow] idea_ttl_hours."""
+    """Ideas nobody has taken up or dropped, newer than [workflow] idea_ttl_hours (backlog items
+    are listed separately)."""
     cutoff = iso(now() - dt.timedelta(hours=cfg["workflow"]["idea_ttl_hours"]))
-    return {n: i for n, i in s["ideas"].items() if i["status"] == "open" and i["ts"] >= cutoff}
+    return {n: i for n, i in s["ideas"].items() if i["status"] == "open" and i["ts"] >= cutoff and not i.get("backlog")}
+
+
+def open_backlog(s):
+    """Backlog items (filed work, e.g. tasks) nobody is working on. They never lapse."""
+    return {n: i for n, i in s["ideas"].items() if i["status"] == "open" and i.get("backlog")}
 
 
 def live_claims(s, cfg):
@@ -202,7 +214,7 @@ APPLY = {
     "msg": lambda s, ev: s["messages"].append(ev),
     "idea": lambda s, ev: s["ideas"].update({str(ev["n"]): {
         "n": ev["n"], "agent": ev["agent"], "area": ev["area"], "text": ev["text"], "why": ev.get("why", ""),
-        "ts": ev["ts"], "status": "open", "exp": None}}),
+        "ts": ev["ts"], "status": "open", "exp": None, "backlog": ev.get("backlog", False)}}),
     "idea_drop": lambda s, ev: s["ideas"][str(ev["n"])].update(status="dropped"),
     "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["seq"]}),   # everything before it was shown
     "accept": _accept,

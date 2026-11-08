@@ -19,7 +19,7 @@ def acceptance_gates(cfg, s, e, override):
                    "(--override \"<reason>\" records an explicit exception)")
     if last["base"] != s["accepted"]:
         raise Fail(f"stale: candidate is based on {last['base']} but {s['accepted']} is accepted. "
-                   f"Re-check it on top: `arpp combine {e['id']}-on-{s['accepted']} {e['id']}`.")
+                   + profile.get(cfg).stale_hint(e["id"], s["accepted"]))
     parent = s["agents"][e["agent"]]["parent"]
     if parent and not any(h["agent"] == parent for h in e["handoffs"]):
         raise Fail(f"{e['id']} is by a sub-agent; its parent {parent} must review and hand it off first")

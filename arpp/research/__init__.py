@@ -46,6 +46,10 @@ def validate(cfg):
         raise Fail("fixtures.dev must list at least one fixture")
 
 
+def stale_hint(exp_id, accepted):
+    return f"Re-check it on top: `arpp combine {exp_id}-on-{accepted} {exp_id}`."
+
+
 def verdict_class(verdict):
     return "good" if verdict == "promising" else "bad"
 

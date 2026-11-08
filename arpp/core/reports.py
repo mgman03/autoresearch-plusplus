@@ -8,7 +8,7 @@ from . import profile
 from .paths import STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
-from .state import (CLOSED, decision_text, failed, result_text, summary, known_areas, known_tags, last_eval, lease_holder, live_claims,
+from .state import (CLOSED, decision_text, open_backlog, failed, result_text, summary, known_areas, known_tags, last_eval, lease_holder, live_claims,
                     open_ideas, outcome, role_seats)
 from .util import iso, now, parse_iso, slug
 
@@ -62,7 +62,7 @@ def brief_md(cfg, s, area):
             L += [f"- **{e['id']}** ({e['agent']}): {outcome(e)} — {summary(e)}" for e in items] or ["- none"]
     ideas = [i for i in s["ideas"].values() if i["area"] == area]
     open_ = [i for i in open_ideas(s, cfg).values() if i["area"] == area]
-    L += ["", "## Open ideas (`prereg <id> ... --idea <n>` takes one up)", ""]
+    L += ["", f"## Open ideas ({profile.take_hint(cfg)} takes one up)", ""]
     L += [x + (f"\n  why: {i['why']}" if i["why"] else "") for x, i in zip(idea_lines(open_), open_)] or ["- none"]
     tried = [i for i in ideas if i.get("exp") in s["experiments"]]
     if tried:
@@ -100,6 +100,23 @@ def ago(ts):
 def idea_lines(ideas):
     return [f"- #{i['n']} {i['area']} ({i['agent']}, {ago(i['ts'])}): {clip(i['text'], 110)}"
             + (f" — {clip(i['why'], 70)}" if i["why"] else "") for i in ideas]
+
+
+BACKLOG_SHOWN = 15
+
+
+def backlog_lines(cfg, s):
+    """The open backlog, oldest first (filed work waits its turn), as a status section."""
+    items = sorted(open_backlog(s).values(), key=lambda i: i["n"])
+    if not items:
+        return []
+    L = ["", f"## Backlog ({len(items)} open; take one with {profile.take_hint(cfg)})", ""]
+    L += [f"- #{i['n']} {i['area']}: {clip(i['text'], 110)}" + (f" (tried before: {', '.join(i['tried'])})"
+                                                                 if i.get("tried") else "")
+          for i in items[:BACKLOG_SHOWN]]
+    if len(items) > BACKLOG_SHOWN:
+        L.append(f"- … {len(items) - BACKLOG_SHOWN} more: `arpp search` or `arpp show <area>`")
+    return L
 
 
 def area_overview(cfg, s):
@@ -241,8 +258,9 @@ def build_status(cfg, s, me=None):
                      f"{', '.join(r['can']) or 'read and post only'}")
     L += ["", "## What has been tried, by area (`arpp show <area>` for the full page)", ""]
     L += area_overview(cfg, s) or ["- nothing yet"]
+    L += backlog_lines(cfg, s)
     fresh = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)
-    L += ["", f"## Open ideas ({len(fresh)}; take one with `prereg <id> ... --idea <n>`, add with `arpp idea`)", ""]
+    L += ["", f"## Open ideas ({len(fresh)}; take one with {profile.take_hint(cfg)}, add with `arpp idea`)", ""]
     L += idea_lines(fresh[:IDEAS_SHOWN]) or ["- none yet"]
     if len(fresh) > IDEAS_SHOWN:
         L.append(f"- … {len(fresh) - IDEAS_SHOWN} more: `arpp show <area>`")
@@ -310,7 +328,8 @@ def change_lines(s, evs, me):
         elif k == "review":
             out.append(f"{who} reviewed {x}: {ev['verdict']}" + (f" ({e['agent']}'s)" if e.get("agent") else ""))
         elif k == "idea":
-            out.append(f"new idea #{ev['n']} ({ev['area']}, {who}): {clip(ev['text'], 90)}")
+            what = "task" if ev.get("backlog") else "idea"
+            out.append(f"new {what} #{ev['n']} ({ev['area']}, {who}): {clip(ev['text'], 90)}")
         elif k in ("join", "spawn", "retire", "assign"):
             out.append(f"{who} {k}{' ' + (ev.get('target') or ev.get('child') or '') if k != 'join' else 'ed'}")
     return out
@@ -350,9 +369,9 @@ def notices(cfg, s, agent):
         out.append(f"{len(unread)} unread (" + ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k, n in kinds.items())
                    + ") → arpp status")
     for e in [e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED
-              and e["base"] != s["accepted"]][:2]:
-        out.append(f"{e['id']} is based on {e['base']}, accepted is {s['accepted']} → re-check it on top: "
-                   f"arpp combine {e['id']}-on-{s['accepted']} {e['id']}")
+              and (last_eval(e) or e)["base"] != s["accepted"]][:2]:
+        out.append(f"{e['id']} is based on {(last_eval(e) or e)['base']}, accepted is {s['accepted']} → "
+                   + profile.get(cfg).stale_hint(e["id"], s["accepted"]))
     out += [w.split(": ", 1)[1] for w in rotation_warnings(s, cfg) if w.startswith(agent + ":")]
     holder = s["lease"] and s["lease"]["holder"]
     if holder == agent:
@@ -375,6 +394,6 @@ def inbox_lines(s, agent, show_all=False):
         out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
     for d in s["decisions"]:
         if d["agent"] != agent and (show_all or d["seq"] > cursor):
-            hint = " (your next prereg starts from it)" if d["kind"] in ("accept", "rollback") else ""
+            hint = " (new work starts from it)" if d["kind"] in ("accept", "rollback") else ""
             out.append(f"{d['ts']}  {d['agent']} {decision_text(d)}{hint}")
     return sorted(out)

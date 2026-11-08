@@ -8,7 +8,7 @@ from .util import Fail
 # Capabilities a role can grant. Reading, messaging and managing your own workspace
 # are open to every agent.
 CAPS = {
-    "prereg": "pre-register (which claims the area) and combine experiments, and reject your own",
+    "prereg": "start work (writing the plan claims its area), combine results, and reject your own",
     "eval": "evaluate your workspace against the accepted version",
     "handoff": "hand promising experiments to the lead (or your parent)",
     "review": "approve or request changes on experiments you did not write",
@@ -58,7 +58,7 @@ def load_config():
         defaults[k] = {**defaults.get(k, {}), **v}
     cfg = {k: {**v, **raw.get(k, {})} for k, v in defaults.items()}
     prof.validate(cfg)
-    cfg["roles"] = load_roles(raw)
+    cfg["roles"] = load_roles(raw, prof.ROLES or DEFAULT_ROLES)
     cfg["runtimes"] = {**DEFAULT_RUNTIMES, **raw.get("runtimes", {})}
     cfg["agents"] = raw.get("agents", [])
     for a in cfg["agents"]:
@@ -67,11 +67,11 @@ def load_config():
     return cfg
 
 
-def load_roles(raw):
+def load_roles(raw, defaults=DEFAULT_ROLES):
     roles = {}
-    for name, r in (raw.get("roles") or DEFAULT_ROLES).items():
+    for name, r in (raw.get("roles") or defaults).items():
         r = {"count": 0, "can": [], "self_join": True, "evals_per_hour": 0,
-             "prompt": f"roles/{name}.md", **DEFAULT_ROLES.get(name, {}), **r}
+             "prompt": f"roles/{name}.md", **defaults.get(name, {}), **r}
         unknown = set(r["can"]) - set(CAPS)
         if unknown:
             raise Fail(f"role {name}: unknown capabilities {sorted(unknown)}; known: {sorted(CAPS)}")
