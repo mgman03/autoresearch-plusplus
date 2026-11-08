@@ -548,9 +548,20 @@ docs/diagrams/   TikZ sources for the figures (./build.sh)
 ```
 
 At runtime arpp creates `.arpp/` (ledger, immutable versions and candidates, cached scores
-and embeddings, generated views), `work/` (one private workspace per agent, a scratch folder each in `work/.scratch/`, `work/.auto/`
-for automatic re-checks). Both are git-ignored. Downloaded models
-live in `~/.cache/arpp/models`.
+and embeddings, generated views), `work/` (one private workspace per agent, a scratch folder
+each in `work/.scratch/`, `work/.auto/` for automatic re-checks). Both are git-ignored.
+Downloaded models live in `~/.cache/arpp/models`.
+
+The code history is also kept as a git repository, `.arpp/history.git`: every accepted
+version is a commit on `main` (tagged `v0`, `v1`, ...), and every evaluated candidate is a
+commit on `refs/candidates/<exp>-r<n>` whose parent is the version it was built on. Browse it
+with ordinary git, or push it somewhere to share it:
+
+```bash
+git --git-dir .arpp/history.git log --oneline main
+git --git-dir .arpp/history.git diff v1 refs/candidates/alice-2opt-r1
+git --git-dir .arpp/history.git push <remote> main --tags
+```
 
 <details>
 <summary>Code tour: the arpp package</summary>
@@ -565,6 +576,7 @@ and `python3 -m arpp` are the same entry point.
 | `state` | replays the log into the current state; experiment statuses and lineage |
 | `permissions` | identities, role capabilities, the lease, sub-agent rules |
 | `workspace` | snapshots, private workspaces, diffs and three-way merges |
+| `history` | versions and candidates as git commits in `.arpp/history.git` |
 | `evaluation` | running the evaluator, verdicts, the evaluation budget |
 | `search` | word + meaning search, embeddings, tags |
 | `combine` | merging experiments, overlap and synergy checks, suggestions |

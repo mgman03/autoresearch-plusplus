@@ -3,7 +3,7 @@ and the lead's automatic re-checks after an accept."""
 import re
 import shutil
 
-from . import combine
+from . import combine, history
 from .evaluation import budget_check, compare, evaluate, notable_fixtures, score_table
 from .ledger import append, locked
 from .paths import AUTO_WORK, CANDIDATES, ROOT
@@ -134,7 +134,8 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
         snap = CANDIDATES / f"{exp_id}-r{rev}"
         CANDIDATES.mkdir(parents=True, exist_ok=True)
         h = snapshot(ws, snap)
-        append("eval_start", agent, exp=exp_id, rev=rev)
+        commit = history.record_candidate(snap.name, snap, base_v, f"{exp_id} r{rev}: {e.get('hypothesis', '')}", agent)
+        append("eval_start", agent, exp=exp_id, rev=rev, commit=commit)
     parents = [s["experiments"][p] for p in e.get("parents") or []]
     print(f"{exp_id} r{rev}: candidate {h} vs {base_v}" + (f" and parents {', '.join(p['id'] for p in parents)}"
                                                            if parents else "")

@@ -12,6 +12,7 @@ VERSIONS = STATE / "versions"
 CANDIDATES = STATE / "candidates"
 RESULTS = STATE / "results"
 VIEWS = STATE / "views"
+HISTORY = STATE / "history.git"  # versions and candidates as git commits (see history.py)
 TOKENS = STATE / "tokens.json"  # sha256 of each launched agent's ARPP_TOKEN
 GUIDE = ROOT / "guide"         # `arpp help <topic>`
 WORK = ROOT / "work"

@@ -1,6 +1,8 @@
 """The lead's commands: accept, rollback, lease, assign, handover."""
 import shutil
+from pathlib import Path
 
+from .. import history
 from ..evaluation import budget_check, compare, evaluate, score_table
 from ..experiments import auto_recheck
 from ..ledger import append, locked, require_init
@@ -92,7 +94,9 @@ def cmd_accept(args, cfg):
         h = snapshot(ROOT / last["candidate"], version_dir(v))
         parents = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
         superseded = parents + [x for x in already_included(s, v, args.exp) if x not in parents]
-        append("accept", agent, exp=args.exp, version=v, hash=h, previous=base_v, author=e["agent"],
+        commit = history.record_version(v, version_dir(v), f"accept {args.exp} by {e['agent']}: {e.get('hypothesis', '')}",
+                                        agent, candidate=f"refs/candidates/{Path(last['candidate']).name}")
+        append("accept", agent, exp=args.exp, version=v, hash=h, commit=commit, previous=base_v, author=e["agent"],
                dev_improvement=last["improvement"], holdout=hold, approvals=approvals, override=args.override,
                superseded=superseded, **hold_scores)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
@@ -111,7 +115,8 @@ def cmd_rollback(args, cfg):
                                        if d["kind"] == "accept" and d["version"] == s["accepted"]), None)
         if not target or target not in s["versions"]:
             raise Fail("no rollback target; pass a version id (see `arpp show`)")
-        append("rollback", agent, version=target, previous=s["accepted"], reason=args.reason)
+        commit = history.record_rollback(target, version_dir(target), args.reason, agent)
+        append("rollback", agent, version=target, previous=s["accepted"], reason=args.reason, commit=commit)
     print(f"accepted is now {target}")
 
 

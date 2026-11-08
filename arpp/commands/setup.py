@@ -2,6 +2,7 @@
 import argparse
 import time
 
+from .. import history
 from ..config import roster_role
 from ..evaluation import evaluate, score_table
 from ..ledger import BOOKKEEPING, append, events_since, locked, require_init, size
@@ -27,7 +28,8 @@ def cmd_init(args, cfg):
             raise Fail("already initialised (delete .arpp/ and work/ to start over)")
         VERSIONS.mkdir(parents=True)
         h = snapshot(target, version_dir("v0"))
-        append("init", agent, version="v0", hash=h, role=role, goal=cfg["goal"]["statement"].strip())
+        commit = history.record_version("v0", version_dir("v0"), f"initial {cfg['goal']['target']}/", agent)
+        append("init", agent, version="v0", hash=h, commit=commit, role=role, goal=cfg["goal"]["statement"].strip())
         WORK.mkdir(exist_ok=True)
         writable_copy(version_dir("v0"), workspace(agent))
     print(f"initialised: v0 = {cfg['goal']['target']}/ ({h}); {agent} is {role} and holds the lease")

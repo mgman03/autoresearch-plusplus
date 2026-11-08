@@ -142,6 +142,21 @@ class Combine(unittest.TestCase):
         self.assertNotIn("superseded", self.arpp("lead", "show", "E").split("**Status:**")[-1].split("\n")[0])
         self.assertNotIn("failed", self.arpp("lead", "show", "area-b2").lower().split("accepted")[0])
 
+    def test_history_is_kept_as_git_commits(self):
+        self.experiment("alice", "A", "area-a", "a.txt")
+        self.arpp("lead", "accept", "A")
+        self.arpp("lead", "rollback", "A broke something")
+        git = lambda *a: subprocess.run(["git", "--git-dir", str(self.dir / ".arpp/history.git"), *a],
+                                        capture_output=True, text=True, check=True).stdout
+        log = git("log", "--format=%an %s", "main")
+        self.assertIn("lead rollback to v0: A broke something", log)
+        self.assertIn("lead v1: accept A by alice: edit a.txt", log)
+        self.assertIn("lead v0: initial target/", log)
+        self.assertIn("alice A r1: edit a.txt", git("log", "--format=%an %s", "refs/candidates/A-r1"))
+        self.assertIn("line2 GOOD", git("show", "v1:a.txt"))
+        self.assertNotIn("GOOD", git("show", "main:a.txt"))                    # rolled back
+        self.assertEqual(git("diff", "--stat", "v1", "refs/candidates/A-r1"), "")
+
     def test_combination_that_does_not_stack_records_the_lesson(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.assertIn("no-effect", self.experiment("bob", "C", "area-c", "c.txt"))   # no score change
