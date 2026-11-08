@@ -9,11 +9,14 @@ import json
 import os
 import secrets
 import sys
+import tempfile
+from pathlib import Path
 
 from .config import CAPS, SUB_CAPS
-from .paths import TOKENS
+from .paths import ROOT, TOKENS
 from .state import family, lease_holder
 from .util import Fail
+from .workspace import merge_change, tree_hash, version_dir, writable_copy
 
 
 def require_agent(args):
@@ -109,11 +112,35 @@ def owns(s, agent, e):
     return agent in (e["agent"], s["agents"][e["agent"]]["parent"])
 
 
+def same_change(e, old_rev, new_rev):
+    """Is revision new_rev the change reviewed in old_rev, only moved onto a newer version? True
+    when merging old_rev's change onto new_rev's base gives exactly new_rev's files."""
+    evs = {ev["rev"]: ev for ev in e["evals"]}
+    a, b = evs.get(old_rev), evs.get(new_rev)
+    if not a or not b or "hash" not in a or "hash" not in b:
+        return False
+    if a["hash"] == b["hash"]:
+        return True
+    key = (e["id"], old_rev, new_rev)
+    if key not in _same:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "tree"
+            writable_copy(version_dir(b["base"]), tree)
+            _, conflicts = merge_change(tree, version_dir(a["base"]), ROOT / a["candidate"], e["id"])
+            _same[key] = not conflicts and tree_hash(tree) == b["hash"]
+    return _same[key]
+
+
+_same = {}
+
+
 def review_state(cfg, s, e, rev):
-    """Latest verdict per reviewer on revision `rev`, excluding the author's family and the lease holder."""
+    """Latest verdict per reviewer on revision `rev`, excluding the author's family and the lease
+    holder. A review of an earlier revision still counts if `rev` is the same change rebased onto a
+    newer version: re-reviewing an unchanged change only delays it."""
     latest = {}
     for r in e["reviews"]:
-        if r["rev"] == rev:
+        if r["rev"] == rev or (r["rev"] < rev and same_change(e, r["rev"], rev)):
             latest[r["agent"]] = r["verdict"]
     excluded = family(s, e["agent"]) | {lease_holder(s, cfg)}
     approvals = [a for a, v in latest.items() if v == "approve" and a not in excluded]

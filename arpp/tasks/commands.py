@@ -38,6 +38,16 @@ def run_check(cfg, tree):
     return p.returncode == 0, result if p.returncode == 0 else f"exit {p.returncode}: {result}", out
 
 
+def check_tree(cfg, tree, name):
+    """Run the check on a snapshot and save its output. Returns the data for the eval_done event."""
+    ok, result, out = run_check(cfg, tree)
+    log = RESULTS / f"check-{name}.txt"
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    log.write_text(out + "\n")
+    return {"verdict": "passing" if ok else "failing", "class": "good" if ok else "bad", "result": result,
+            "log": str(rel_path(log)), "output_tail": out.splitlines()[-OUTPUT_LINES:]}
+
+
 def cmd_task(args, cfg):
     """File a task on the backlog, for anyone to take up."""
     agent = require_agent(args)
@@ -95,18 +105,12 @@ def cmd_check(args, cfg):
     require_init()
     s, e, snap, h, rev, base_v = start_check(cfg, agent, args.id, revise="start a new task")
     print(f"{args.id} r{rev}: running `{cfg['check']['command']}` on candidate {h} (based on {base_v}) ...")
-    ok, result, out = run_check(cfg, snap)
-    log = RESULTS / f"check-{args.id}-r{rev}.txt"
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    log.write_text(out + "\n")
-    verdict = "passing" if ok else "failing"
+    data = check_tree(cfg, snap, f"{args.id}-r{rev}")
     with locked():
-        append("eval_done", agent, exp=args.id, rev=rev, candidate=str(rel_path(snap)), hash=h, base=base_v,
-               verdict=verdict, result=result, log=str(rel_path(log)), **{"class": "good" if ok else "bad"})
-    lines = out.splitlines()
-    print("\n".join(lines[-OUTPUT_LINES:]))
-    if len(lines) > OUTPUT_LINES:
-        print(f"  ({len(lines) - OUTPUT_LINES} earlier lines in {rel_path(log)})")
+        append("eval_done", agent, exp=args.id, rev=rev, candidate=str(rel_path(snap)), hash=h, base=base_v, **data)
+    ok, verdict, result = data["class"] == "good", data["verdict"], data["result"]
+    print("\n".join(data["output_tail"]))
+    print(f"  (full output: {data['log']})")
     print(f"verdict: {verdict} ({result})")
     s = replay()
     if ok:

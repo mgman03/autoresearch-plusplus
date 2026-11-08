@@ -94,16 +94,16 @@ class Tasks(unittest.TestCase):
         self.assertIn("ACCEPTED alice-sub as v1", self.arpp("lead", "accept", "alice-sub"))
         self.assertNotIn("#1 arithmetic", self.arpp("lead", "status", "--full"))   # done
 
-        # bob's work is now stale: accept refuses until he rebases and checks again
+        # bob's work is now stale; the notice says how to update it, and accept does it itself when the
+        # change merges cleanly and still passes (a merge queue)
         self.arpp("bob", "handoff", "bob-mul", "--to", "lead", "mul() added")
-        self.assertIn("arpp rebase bob-mul", self.arpp("lead", "accept", "bob-mul", ok=False))
-        self.assertIn("arpp rebase bob-mul", self.arpp("bob", "post", "on it"))  # the notice says how
-        self.assertIn("now on top of v1", self.arpp("bob", "rebase", "bob-mul"))
-        calc = (self.dir / "work/bob/calc.py").read_text()
+        self.assertIn("arpp rebase bob-mul", self.arpp("bob", "post", "on it"))
+        out = self.arpp("lead", "accept", "bob-mul")
+        self.assertIn("merged it onto v1 cleanly as r2", out)
+        self.assertIn("ACCEPTED bob-mul as v2", out)
+        calc = (self.dir / ".arpp/versions/v2/calc.py").read_text()
         self.assertIn("return a - b", calc)                                        # alice's fix
-        self.assertIn("def mul", calc)                                             # and his change
-        self.assertIn("verdict: passing", self.arpp("bob", "check", "bob-mul"))
-        self.assertIn("ACCEPTED bob-mul as v2", self.arpp("lead", "accept", "bob-mul"))
+        self.assertIn("def mul", calc)                                             # and bob's change
         self.assertIn("## Backlog", self.arpp("lead", "task", "add div()", "--area", "features") and
                       self.arpp("lead", "status", "--full"))
 
@@ -121,6 +121,29 @@ class Tasks(unittest.TestCase):
         self.assertIn("#1 features: add mul() (tried before: alice-mul)", status)
         self.assertIn("started bob-mul", self.arpp("bob", "start", "bob-mul", "--task", "1"))
 
+    def test_reviews_carry_over_when_only_the_base_moved(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")
+        self.arpp("rita", "join", "--role", "reviewer")
+        self.arpp("alice", "start", "alice-sub", "--title", "fix sub", "--area", "arithmetic")
+        self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.arpp("alice", "check", "alice-sub")
+        self.arpp("bob", "start", "bob-mul", "--title", "add mul", "--area", "features")
+        self.edit("bob", "calc.py", "def sub(a, b):", "def mul(a, b):\n    return a * b\n\n\ndef sub(a, b):")
+        self.arpp("bob", "check", "bob-mul")
+        self.arpp("rita", "review", "alice-sub", "approve", "subtracts")
+        self.arpp("rita", "review", "bob-mul", "approve", "multiplies")
+        self.arpp("lead", "accept", "alice-sub")
+        out = self.arpp("lead", "accept", "bob-mul")                  # merged onto v1: rita's approval of r1 counts
+        self.assertIn("ACCEPTED bob-mul as v2", out)
+        # a real change after review needs a new review
+        self.arpp("bob", "start", "bob-div", "--title", "add div", "--area", "div")
+        self.edit("bob", "calc.py", "def sub(a, b):", "def div(a, b):\n    return a / b\n\n\ndef sub(a, b):")
+        self.arpp("bob", "check", "bob-div")
+        self.arpp("rita", "review", "bob-div", "approve", "divides")
+        self.edit("bob", "calc.py", "return a / b", "return a // b")
+        self.arpp("bob", "check", "bob-div")
+        self.assertIn("review required: 0/1", self.arpp("lead", "accept", "bob-div", ok=False))
+
     def test_conflicting_rebase_leaves_markers(self):
         self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")
         self.edit("alice", "calc.py", "    return a + b\n\n\ndef sub", "    return int(a + b)\n\n\ndef sub")
@@ -129,5 +152,6 @@ class Tasks(unittest.TestCase):
         self.edit("bob", "calc.py", "    return a + b\n\n\ndef sub", "    return float(a + b)\n\n\ndef sub")
         self.arpp("bob", "check", "bob-a")
         self.arpp("lead", "accept", "alice-a")
+        self.assertIn("can't be brought up to date automatically", self.arpp("lead", "accept", "bob-a", ok=False))
         self.assertIn("CONFLICTS in calc.py", self.arpp("bob", "rebase", "bob-a"))
         self.assertIn("conflict markers", self.arpp("bob", "check", "bob-a", ok=False))

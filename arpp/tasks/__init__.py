@@ -8,9 +8,9 @@ to date. There are no scores, holdout or combinations: the tests and the reviewe
 """
 from pathlib import Path
 
-from .commands import register
+from .commands import check_tree, register
 
-__all__ = ["register"]   # the profile hook the core calls (see core/profile.py)
+__all__ = ["check_tree", "register"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "tasks"
 ORG = "a multi-agent software team"
@@ -42,7 +42,8 @@ def validate(cfg):
 
 
 def stale_hint(exp_id, accepted):
-    return f"bring it up to date: `arpp rebase {exp_id}`, then `arpp check {exp_id}` again."
+    return (f"bring it up to date: `arpp rebase {exp_id}`, then `arpp check {exp_id}` again (accept does this "
+            f"itself when the change merges cleanly).")
 
 
 def on_init(cfg, version):

@@ -216,3 +216,40 @@ def start_check(cfg, agent, exp_id, revise="start a new piece of work"):
         commit = history.record_candidate(snap.name, snap, base_v, f"{exp_id} r{rev}: {summary}", agent)
         append("eval_start", agent, exp=exp_id, rev=rev, commit=commit)
     return s, e, snap, h, rev, base_v
+
+
+def refresh(cfg, agent, e, version):
+    """accept's merge queue: merge e's checked change onto `version` and run the profile's check
+    on the result, recorded as a new revision. Raises if the change conflicts or the check fails;
+    the author then has to bring it up to date by hand."""
+    import tempfile
+    from pathlib import Path
+    prof = profile.get(cfg)
+    last = last_eval(e)
+    with locked():
+        s = replay()
+        rev = 1 + sum(1 for x in s["evals"] if x["exp"] == e["id"] and not x["holdout"])
+        snap = CANDIDATES / f"{e['id']}-r{rev}"
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / "tree"
+            shutil.copytree(version_dir(version), tree)
+            for p in tree.rglob("*"):
+                p.chmod(p.stat().st_mode | 0o200)
+            _, conflicts = merge_change(tree, version_dir(last["base"]), ROOT / last["candidate"], e["id"])
+            if conflicts:
+                raise Fail(f"{e['id']} conflicts with {version} in {', '.join(conflicts)}, so it can't be brought up "
+                           f"to date automatically; its author must: " + prof.stale_hint(e["id"], version))
+            CANDIDATES.mkdir(parents=True, exist_ok=True)
+            h = snapshot(tree, snap)
+        commit = history.record_candidate(snap.name, snap, version, f"{e['id']} r{rev}: r{last['rev']} merged onto "
+                                          f"{version}", agent)
+        append("eval_start", agent, exp=e["id"], rev=rev, commit=commit)
+    print(f"{e['id']} is based on {last['base']}; merged it onto {version} cleanly as r{rev}, checking ...")
+    data = prof.check_tree(cfg, snap, f"{e['id']}-r{rev}")
+    with locked():
+        append("eval_done", agent, exp=e["id"], rev=rev, candidate=str(rel_path(snap)), hash=h, base=version,
+               refreshed_from=last["rev"], **data)
+    if data["class"] != "good":
+        raise Fail(f"merged onto {version}, {e['id']} fails its check ({data['result']}); its author must fix it: "
+                   + prof.stale_hint(e["id"], version))
+    print(f"r{rev}: {data['verdict']} ({data['result']})")

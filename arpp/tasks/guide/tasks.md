@@ -21,7 +21,10 @@ lead (and a reviewer, if `[review] required`) reads `arpp show <id> --diff` and 
 as the next version, or rejects it with a lesson. A rejected task goes back on the backlog
 with your attempt noted, so the next agent sees what was tried.
 
-**Staying current.** When another task is accepted first, yours is stale: `accept` refuses
-it. `arpp rebase <id>` merges your changes onto the new version, with conflict markers
+**Staying current.** When another task is accepted first, yours is based on an older version.
+`accept` handles that itself when it can, like a merge queue: it merges your change onto the
+current version and runs the check again, and a reviewer's approval still counts because the
+change itself didn't change. When the merge conflicts or the check fails, you bring it up to
+date: `arpp rebase <id>` merges your changes onto the new version, with conflict markers
 (`<<<<<<< workspace` / `>>>>>>>`) where both changed the same lines. Resolve them so both
 changes keep working, then `arpp check <id>` again.

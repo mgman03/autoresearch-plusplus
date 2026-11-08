@@ -8,16 +8,17 @@ from ..paths import ROOT
 from ..permissions import caps_of, require, require_agent, require_lease, review_state
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail
+from ..work import refresh
 from ..workspace import contains_change, snapshot, tree_hash, version_dir
 
 
-def acceptance_gates(cfg, s, e, override):
+def acceptance_gates(cfg, s, e, override, allow_stale=False):
     """Everything that must hold before the holdout is run. Returns the review approvals."""
     last = last_eval(e)
     if e.get("class") != "good" and not override:
         raise Fail(f"last verdict is '{last['verdict']}'; only good results are accepted "
                    "(--override \"<reason>\" records an explicit exception)")
-    if last["base"] != s["accepted"]:
+    if last["base"] != s["accepted"] and not allow_stale:
         raise Fail(f"stale: candidate is based on {last['base']} but {s['accepted']} is accepted. "
                    + profile.get(cfg).stale_hint(e["id"], s["accepted"]))
     parent = s["agents"][e["agent"]]["parent"]
@@ -60,6 +61,13 @@ def cmd_accept(args, cfg):
             raise Fail(f"{args.exp} has no checked candidate")
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
+        stale = last_eval(e)["base"] != s["accepted"] and prof.check_tree
+        acceptance_gates(cfg, s, e, args.override, allow_stale=stale)   # fail early, before any re-check
+    if stale:
+        refresh(cfg, agent, e, s["accepted"])
+    with locked():
+        s = replay()
+        e = s["experiments"][args.exp]
         approvals = acceptance_gates(cfg, s, e, args.override)
         base_v, last = s["accepted"], last_eval(e)
     try:

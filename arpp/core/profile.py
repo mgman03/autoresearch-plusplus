@@ -36,6 +36,8 @@ class Profile:
 
     @staticmethod
     def stale_hint(exp_id, accepted): return f"bring it up to date with {accepted} first"
+    check_tree = None                         # (cfg, tree, name) -> eval_done data; if set, accept merges
+                                              # stale work onto the accepted version and re-checks it
 
     @staticmethod
     def validate(cfg): ...
