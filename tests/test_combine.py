@@ -102,8 +102,8 @@ class Combine(unittest.TestCase):
         self.assertIn("Combination candidates", self.arpp("lead", "status"))
 
         out = self.arpp("alice", "combine", "AB", "A", "B")
-        self.assertIn("A: applied cleanly", out)
-        self.assertIn("B: applied cleanly", out)
+        self.assertIn("A: merged cleanly", out)
+        self.assertIn("B: merged cleanly", out)
 
         # the ablation compares the combination with the accepted version and each parent
         out = self.arpp("alice", "eval", "AB")
@@ -123,6 +123,25 @@ class Combine(unittest.TestCase):
         self.assertNotIn("combine A + B", self.arpp("lead", "status"))   # done, no longer suggested
         self.arpp("alice", "eval", "A", ok=False)                          # superseded experiments are closed
 
+    def test_accept_closes_experiments_it_already_contains(self):
+        self.experiment("alice", "A", "area-a", "a.txt")
+        self.arpp("alice", "combine", "A2", "A")                           # a re-check of A
+        self.arpp("alice", "eval", "A2")
+        self.experiment("bob", "B", "area-b", "b.txt")
+        self.experiment("bob", "B-dup", "area-b2", "b.txt")                # the same edit again
+        self.experiment("alice", "E", "area-e", "a.txt", old="line10\n", new="line10 GOOD\n")  # not included
+        self.arpp("lead", "combine", "L", "A2", "B")
+        self.arpp("lead", "eval", "L")
+        out = self.arpp("lead", "accept", "L")
+        self.assertIn("superseded (their changes are now part of v1): A2, B, A, B-dup", out)
+        st = self.arpp("lead", "show")
+        for x in ("A", "A2", "B", "B-dup"):
+            self.assertIn(f"{x}", st)
+        self.assertIn("Superseded by:** L", self.arpp("lead", "show", "A"))
+        self.assertIn("Superseded by:** L", self.arpp("lead", "show", "B-dup"))
+        self.assertNotIn("superseded", self.arpp("lead", "show", "E").split("**Status:**")[-1].split("\n")[0])
+        self.assertNotIn("failed", self.arpp("lead", "show", "area-b2").lower().split("accepted")[0])
+
     def test_combination_that_does_not_stack_records_the_lesson(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.assertIn("no-effect", self.experiment("bob", "C", "area-c", "c.txt"))   # no score change
@@ -138,15 +157,22 @@ class Combine(unittest.TestCase):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.experiment("bob", "D", "area-d", "a.txt", new="line2 GOOD GOOD\n")   # same line as A
         out = self.arpp("alice", "combine", "AD", "A", "D")
-        self.assertIn("D: CONFLICTS", out)
-        self.assertIn("resolve the *.rej files", out)
-        self.assertTrue(list((self.dir / "work/alice").glob("*.rej")))
+        self.assertIn("D: CONFLICTS in a.txt", out)
+        self.assertIn("resolve the <<<<<<< conflict markers", out)
+        merged = (self.dir / "work/alice/a.txt").read_text()
+        self.assertIn("<<<<<<< workspace", merged)
+        self.assertIn(">>>>>>> D", merged)
+        self.assertFalse(list((self.dir / "work/alice").glob("*.rej")) + list((self.dir / "work/alice").glob("*.orig")))
+        self.assertIn("conflict markers", self.arpp("alice", "eval", "AD", ok=False))   # refused until resolved
+        (self.dir / "work/alice/a.txt").write_text(merged.replace("<<<<<<< workspace\n", "").split("=======")[0]
+                                                   + merged.split(">>>>>>> D\n")[1])
+        self.assertIn("verdict:", self.arpp("alice", "eval", "AD"))
 
     def test_overlapping_changes_are_flagged(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.experiment("bob", "E", "area-e", "a.txt", old="line10\n", new="line10 GOOD\n")  # same file, far away
         out = self.arpp("alice", "combine", "AE", "A", "E")
-        self.assertIn("E: applied cleanly", out)
+        self.assertIn("E: merged cleanly", out)
         self.assertIn("A and E both change (file) in a.txt", out)
         # in Python files the warning names the function both parents changed
         self.experiment("alice", "F1", "area-f", "m.py", old="x = 1", new="x = 10")
@@ -167,7 +193,7 @@ class Combine(unittest.TestCase):
         self.experiment("alice", "A", "area-a", "a.txt")
         # B is great on fb but adds a BAD marker to a.txt, far from A's edit
         self.experiment("bob", "B", "area-b", "b.txt", new="line2 GOOD GOOD GOOD\n")
-        self.assertIn("applied B's change", self.arpp("bob", "prereg", "Bbad", "--area", "area-b", "--from", "B",
+        self.assertIn("merged B's change", self.arpp("bob", "prereg", "Bbad", "--area", "area-b", "--from", "B",
                                                        "--hypothesis", "h", "--criteria", "c", "--tags", "t"))
         path = self.dir / "work/bob/a.txt"
         path.write_text(path.read_text().replace("line10\n", "line10 BAD\n"))

@@ -30,7 +30,7 @@ def experiment_md(cfg, s, e):
         L.append("- **Amended:** " + "; ".join(f"{a['ts']} by {a['agent']} ({', '.join(a['fields'])})"
                                                for a in e["amendments"]))
     if e.get("superseded_by"):
-        L.append(f"- **Superseded by:** {e['superseded_by']} (its change is part of that accepted combination)")
+        L.append(f"- **Superseded by:** {e['superseded_by']} (its change is already part of the version accepted with it)")
     L += ["", "## Plan", ""]
     L += [f"- **{k.title()}:** {e[k]}" for k in ("evidence", "hypothesis", "change", "criteria", "risks") if e.get(k)]
     if e["evals"]:

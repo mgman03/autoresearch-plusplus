@@ -8,7 +8,7 @@ from ..paths import ROOT
 from ..permissions import caps_of, require, require_agent, require_lease, review_state
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail, fmt
-from ..workspace import snapshot, version_dir
+from ..workspace import contains_change, snapshot, tree_hash, version_dir
 
 
 def acceptance_gates(cfg, s, e, override):
@@ -46,6 +46,20 @@ def holdout_check(cfg, exp_id, cand_dir, base_v):
             {"holdout_scores": hc["scores"], "holdout_base_scores": hb["scores"]})
 
 
+def already_included(s, version, skip):
+    """Open experiments whose evaluated change is already part of `version` (e.g. through a
+    combination or a re-check that was accepted). They are closed as superseded; they did not fail."""
+    out = []
+    for e in s["experiments"].values():
+        last = last_eval(e)
+        if e["id"] == skip or e["status"] in CLOSED or not last:
+            continue
+        base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+        if tree_hash(base) != tree_hash(cand) and contains_change(version_dir(version), base, cand):
+            out.append(e["id"])
+    return out
+
+
 def cmd_accept(args, cfg):
     agent = require_agent(args)
     require_init()
@@ -76,10 +90,11 @@ def cmd_accept(args, cfg):
         if version_dir(v).exists():  # left behind by an accept that was killed mid-snapshot
             shutil.rmtree(version_dir(v))
         h = snapshot(ROOT / last["candidate"], version_dir(v))
+        parents = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
+        superseded = parents + [x for x in already_included(s, v, args.exp) if x not in parents]
         append("accept", agent, exp=args.exp, version=v, hash=h, previous=base_v, author=e["agent"],
                dev_improvement=last["improvement"], holdout=hold, approvals=approvals, override=args.override,
-               **hold_scores)
-        superseded = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
+               superseded=superseded, **hold_scores)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     if superseded:
         print(f"superseded (their changes are now part of {v}): {', '.join(superseded)}")

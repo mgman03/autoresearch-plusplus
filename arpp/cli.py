@@ -7,6 +7,7 @@ from . import __doc__ as package_doc
 from . import ledger
 from .commands import hooks, lead, reading, research, setup
 from .config import load_config
+from .paths import GUIDE
 from .permissions import caps_of, token_holder
 from .reports import notices, refresh_views
 from .state import replay
@@ -33,7 +34,19 @@ def build_parser(visible=None):
 
     for _, module in GROUPS:
         module.register(add)
-    add("help", lambda args, cfg: ap.print_help(), "list every command")
+    def show_help(args, cfg):
+        topics = sorted(p.stem for p in GUIDE.glob("*.md"))
+        if not args.topic:
+            ap.print_help()
+            if topics:
+                print(f"\nIn depth: arpp help <topic>, one of: {', '.join(topics)}")
+        elif args.topic in topics:
+            print((GUIDE / f"{args.topic}.md").read_text().rstrip())
+        else:
+            raise Fail(f"no help topic {args.topic!r}; topics: {', '.join(topics) or 'none'}")
+
+    add("help", show_help, "list the commands you may run; `help <topic>` explains one thing in depth") \
+        .add_argument("topic", nargs="?")
     return ap
 
 

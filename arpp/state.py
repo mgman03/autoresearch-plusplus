@@ -5,7 +5,8 @@ Experiment lifecycle (see docs/img/lifecycle-*.png):
              -> handed-off                                                     (handoff)
              -> accepted | rejected | superseded                               (closed)
 A combination records its parents; when it is accepted, its still-open parents become
-`superseded` because their changes are now part of the accepted version.
+`superseded` because their changes are now part of the accepted version. So does any other
+open experiment whose change the new version already contains (the accept event lists them).
 """
 import datetime as dt
 from collections import Counter
@@ -134,7 +135,7 @@ def _accept(s, ev):
     s["accepted"] = ev["version"]
     e = s["experiments"][ev["exp"]]
     e["status"] = "accepted"
-    for p in e.get("parents") or []:
+    for p in ev.get("superseded", e.get("parents") or []):     # older ledgers only recorded parents
         parent = s["experiments"][p]
         if parent["status"] not in CLOSED:
             parent["status"], parent["superseded_by"] = "superseded", ev["exp"]

@@ -32,7 +32,7 @@ project. Each one is handled by a small, enforced rule, not a prompt the agents 
   near-duplicate of an earlier experiment shows that experiment, and its lesson, before
   any work starts.
 
-The whole thing is a small Python package with no dependencies. Each module is short and
+The whole thing is a small Python package with no dependencies beyond git. Each module is short and
 does one job, so you can read it and adapt it.
 
 ## What it looks like
@@ -69,7 +69,7 @@ bob-greedy [construction · rejected — greedy edge in pure Python is too slow 
 
 ## Quick start
 
-You need Python 3.11 or newer. For semantic search you also need
+You need Python 3.11 or newer and git (arpp uses it to merge changes). For semantic search you also need
 [uv](https://docs.astral.sh/uv/). The first search downloads a 208 MB model, once.
 Without uv, search quietly falls back to word matching. The bundled example task,
 improving a travelling-salesman heuristic, runs on any laptop in seconds.
@@ -96,7 +96,9 @@ Watch progress with `arpp status` and `arpp show`. The examples
 here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
 
 Agents follow `program.md` plus a file per role in `roles/`. As in autoresearch, these
-markdown files are what you, the human, iterate on.
+markdown files are what you, the human, iterate on. `program.md` is kept short (about 1,000
+tokens), because every session reads it again; details live in `guide/` and agents read them
+with `arpp help <topic>` only when they need them.
 
 ## Using it for your own problem
 
@@ -183,10 +185,11 @@ Here the two ideas stack on average, but they interfere on one fixture, so the c
 isn't accepted as-is. The agent can look into that fixture, or hand off the better parent.
 
 A combination is an ordinary experiment that records its parents. Its workspace is the
-accepted version with each parent's change applied as a patch. Before any full evaluation,
-arpp checks three things:
+accepted version with each parent's change merged in, file by file, by a three-way merge
+(`git merge-file`). Before any full evaluation, arpp checks three things:
 
-- **Conflicts.** Patches that don't apply are reported for the agent to resolve.
+- **Conflicts.** Where two changes touch the same lines, the file gets `<<<<<<<` / `>>>>>>>`
+  conflict markers for the agent to resolve, and `eval` refuses until they are gone.
 - **Overlaps.** If two parents changed the same function (in Python files) or the same file
   (in other files), arpp warns, because changes that merge cleanly can still clash.
 - **Smoke check.** The evaluator runs once on one fixture, so a combination that crashes is
@@ -195,8 +198,9 @@ arpp checks three things:
 The combination only counts as promising if it beats the accepted version **and every
 parent on its own**, both on the mean and on each fixture (`parent_fixture_regression`).
 If the ideas don't stack, the verdict is `no-synergy` and a lesson such as "A + B don't
-stack" is recorded, so nobody tries that pair again. When a combination is accepted, its
-parents are marked `superseded`.
+stack" is recorded, so nobody tries that pair again. When a version is accepted, every open
+experiment whose change it already contains (the combination's parents, earlier re-checks,
+duplicates) is marked `superseded` and closed. That is not a failure, so no lesson is needed.
 
 - The status page lists pairs worth combining. Complementary results
   come first: ones that improve different fixtures. Results measured on an older version
@@ -354,7 +358,7 @@ Three layers make this robust:
 1. **Tags.** Agents tag experiments with standard technique names, and `prereg` shows the
    tags already in use. An agent who writes "Metropolis rule" still tags it
    `simulated-annealing`.
-2. **Several phrasings.** `program.md` tells agents to search two or three ways and to judge
+2. **Several phrasings.** The instructions tell agents to search two or three ways and to judge
    relevance themselves. The agents are language models, so arpp's job is to bring the
    candidates up.
 3. **Embeddings.** Configured in `[search] embed`. The default runs `tools/embed.py` through
@@ -532,7 +536,8 @@ relevant one. So arpp shows agents the closest earlier work and lets them judge 
 ```
 arpp.py          entry point: python3 arpp.py <command>
 arpp/            the coordinator, a stdlib-only package (start at arpp/__init__.py)
-program.md       shared instructions for every agent        ← you edit this
+program.md       short shared instructions for every agent  ← you edit this
+guide/           details agents read with `arpp help <topic>` ← and these
 roles/           one instruction file per role              ← and these
 research.toml    goal, metric, fixtures, budget, roles      ← and this
 evaluate.py      example evaluator (TSP)                    ← replace for your task
@@ -559,7 +564,7 @@ and `python3 -m arpp` are the same entry point.
 | `ledger` | the append-only event log: locking, reading, appending |
 | `state` | replays the log into the current state; experiment statuses and lineage |
 | `permissions` | identities, role capabilities, the lease, sub-agent rules |
-| `workspace` | snapshots, private workspaces, diffs and patches |
+| `workspace` | snapshots, private workspaces, diffs and three-way merges |
 | `evaluation` | running the evaluator, verdicts, the evaluation budget |
 | `search` | word + meaning search, embeddings, tags |
 | `combine` | merging experiments, overlap and synergy checks, suggestions |

@@ -52,6 +52,7 @@ class Workflow(unittest.TestCase):
             shutil.copy(REPO / name, self.dir)
         shutil.copytree(REPO / "target", self.dir / "target")
         shutil.copytree(REPO / "arpp", self.dir / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REPO / "guide", self.dir / "guide")
         (self.dir / "research.toml").write_text(FAST_CONFIG)
 
     def tearDown(self):
@@ -305,7 +306,10 @@ class Workflow(unittest.TestCase):
         time.sleep(1.5)                                                            # a new message ends the wait
         self.arpp("bob", "post", "--to", "alice", "ring fixtures regress")
         waiting.wait(timeout=20)
-        self.assertIn("list every command", self.arpp("alice", "help"))
+        self.assertIn("list the commands you may run", self.arpp("alice", "help"))
+        self.assertIn("one of: combine,", self.arpp("alice", "help"))
+        self.assertIn("three-way merge", self.arpp("alice", "help", "combine"))
+        self.assertIn("topics: combine,", self.arpp("alice", "help", "nope", ok=False))
 
     def test_eval_prints_only_the_biggest_changes(self):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))

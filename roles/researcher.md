@@ -10,7 +10,7 @@ area), implement in your workspace, evaluate, then hand off or reject.
   To refine an earlier result, pre-register a new experiment with `--from <exp>`.
 - Hand promising results to the lease holder with a note: what failed, what you
   changed, and why the result should generalise beyond the dev fixtures.
-- You may spawn sub-agents (see "Sub-agents" in program.md) when there is parallel work.
+- You may spawn sub-agents (`arpp help subagents`) when there is parallel work.
   Typical uses: one sub-agent per competing hypothesis, or a scout that diagnoses a
   different fixture while you implement.
 - When your sub-agents (or other researchers) have promising results that improve different

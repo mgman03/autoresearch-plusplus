@@ -30,7 +30,7 @@ FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 SHELL_TOOLS = {"Bash"}
 WRITE_OPS = re.compile(r"(>|>>|\brm\b|\bmv\b|\bcp\b|\btee\b|sed\s+-i|\btruncate\b|\bchmod\b|\bln\b|\bdd\b|"
                        r"\btouch\b|\bmkdir\b|\brmdir\b|\bgit\s+(checkout|restore|reset|clean)\b|open\([^)]*,\s*['\"][^'\"]*[wa])")
-PROTECTED = ("research.toml", "program.md", "roles/", "target/", "arpp.py", "arpp/")
+PROTECTED = ("research.toml", "program.md", "guide/", "roles/", "target/", "arpp.py", "arpp/")
 HARMLESS = re.compile(r"\d*>&\d+|&?\d*>>?\s*/dev/null")       # 2>&1, >/dev/null: no file is written
 HEREDOC = re.compile(r"(<<-?\s*(['\"]?)(\w+)\2)([^\n]*)\n.*?\n[ \t]*\3[ \t]*(?=\n|$)", re.S)
 PY_OPEN = re.compile(r"""open\(\s*(?:(['"])(.*?)\1|[^,)]*)\s*,\s*(?:mode\s*=\s*)?['"][^'"]*[wax+]""")

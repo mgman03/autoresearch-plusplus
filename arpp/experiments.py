@@ -10,7 +10,7 @@ from .paths import AUTO_WORK, CANDIDATES, ROOT
 from .permissions import require
 from .state import CLOSED, COMBINABLE, family, last_eval, lease_holder, live_claims, replay
 from .util import Fail, fmt, slug
-from .workspace import apply_patch, fresh_workspace, rel_path, snapshot, tree_hash, version_dir, workspace
+from .workspace import fresh_workspace, unresolved_conflicts, rel_path, snapshot, tree_hash, version_dir, workspace
 
 
 EXP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,79}")
@@ -72,8 +72,9 @@ def reset_workspace(s, agent, ws, source=None):
     elif old:
         print(f"note: your workspace had changes that were never evaluated; they are kept at {rel_path(old)}/")
     if source:
-        clean, out = apply_patch(ws, combine.parent_patch(source))
-        print(f"applied {source['id']}'s change" + ("" if clean else f" WITH CONFLICTS (resolve the *.rej files):\n{out}"))
+        conflicts = combine.merge_parent(ws, source)
+        print(f"merged {source['id']}'s change" + ("" if not conflicts else
+              f" WITH CONFLICTS in {', '.join(conflicts)}: resolve the <<<<<<< markers"))
     append("rebase", agent, version=s["accepted"], from_version=me["base"], reset=True)
 
 
@@ -94,7 +95,7 @@ def create_combination(cfg, agent, exp_id, parent_ids, ws=None, auto=False, **pl
         plan["workspace"] = str(rel_path(ws))
     old, results = combine.build_workspace(ws, s["accepted"], parents)
     rebase = [("rebase", {"version": s["accepted"], "from_version": s["agents"][agent]["base"],
-                          "clean": all(r[1] for r in results)})] if own else []
+                          "clean": not any(r[1] for r in results)})] if own else []
     register(cfg, agent, exp_id, plan, check_claim=not auto, extra_events=rebase)
     return s, plan, results, warnings, old
 
@@ -122,6 +123,10 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
         ws = ROOT / e["workspace"] if e.get("workspace") else workspace(agent)
         if not ws.exists():
             raise Fail(f"no workspace for {agent}: the human adds agents with `arpp launch` or `arpp join`")
+        conflicts = unresolved_conflicts(ws)
+        if conflicts:
+            raise Fail(f"{', '.join(conflicts)} still hold merge conflict markers (<<<<<<< / >>>>>>>); "
+                       "resolve them first")
         budget_check(s, cfg, agent)
         me = s["agents"][agent]
         base_v = e["base"] if e.get("workspace") else me["base"]
@@ -212,7 +217,7 @@ def auto_recheck(cfg, lead, accepted_exp, new_version, previous):
             _, _, results, _, _ = create_combination(
                 cfg, lead, new_id, [e["id"]], ws=AUTO_WORK / slug(new_id), auto=True,
                 hypothesis=f"{e['id']} still helps on top of {new_version}, which now includes {accepted_exp}")
-            if not all(clean for _, clean, _ in results):
+            if any(conflicts for _, conflicts in results):
                 note = (f"{e['id']} conflicts with {new_version}; to keep it, re-implement it in a new experiment "
                         f"(a new prereg starts from {new_version})")
                 print(note)

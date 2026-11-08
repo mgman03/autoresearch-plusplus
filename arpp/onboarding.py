@@ -26,8 +26,8 @@ def onboarding(cfg, s, name, loop=False):
     arpp = f"python3 arpp.py --as {name}"
     prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
     return (f"You are agent {name} with role '{role}' in a multi-agent research org coordinated by arpp. "
-            f"Run every coordination command as `{arpp} ...`. Read program.md{prompt} and "
-            f"research.toml and follow them, including the naming rules in program.md. Your permissions: "
+            f"Run every coordination command as `{arpp} ...`. Read program.md{prompt} and follow them "
+            f"(`{arpp} help <topic>` has the details when you need them). Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}. "
             + (ONE_EXPERIMENT if loop else "Keep going until the human stops you."))
 
@@ -40,7 +40,7 @@ def subagent_prompt(cfg, s, name, a):
             f"by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
             f"command as `{arpp} ...` (your environment may still carry your parent's ARPP_AGENT). Your "
             f"workspace is {rel_path(workspace(name))}/ and you may only edit files there. Your permissions: "
-            f"{caps}. Read program.md (especially 'Sub-agents') and research.toml, then work: claim, prereg, "
+            f"{caps}. Read program.md and `{arpp} help subagents`, then work: prereg, "
             f"eval, and hand promising results to {a['parent']} with `{arpp} handoff <exp> --to {a['parent']} "
             f"\"...\"`. Report findings to {a['parent']} with `{arpp} post --to {a['parent']} \"...\"`. "
             f"Stop when your task is done.")

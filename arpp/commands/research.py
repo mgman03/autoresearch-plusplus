@@ -171,15 +171,16 @@ def cmd_combine(args, cfg):
     ws = rel_path(workspace(agent))
     print(f"combination {args.exp}: {ws}/ = accepted version + " + " + ".join(plan["parents"])
           + (f" (previous workspace kept at {rel_path(old)}/)" if old else ""))
-    for pid, clean, out in results:
-        print(f"  {pid}: {'applied cleanly' if clean else 'CONFLICTS'}" + (f"\n    {out}" if out and not clean else ""))
+    for pid, conflicts in results:
+        print(f"  {pid}: " + (f"CONFLICTS in {', '.join(conflicts)}" if conflicts else "merged cleanly"))
     s = replay()
     shared = combine.overlaps([s["experiments"][p] for p in plan["parents"]])
     for path, where, ids in shared:
-        print(f"⚠ {' and '.join(ids)} both change {where} in {path}: the patches merged, but check by hand "
+        print(f"⚠ {' and '.join(ids)} both change {where} in {path}: check by hand "
               "that the two changes still work together")
-    if not all(clean for _, clean, _ in results):
-        print(f"next: resolve the *.rej files in {ws}/ (keep both ideas working together), then `arpp eval {args.exp}`")
+    if any(conflicts for _, conflicts in results):
+        print(f"next: resolve the <<<<<<< conflict markers in {ws}/ (keep both ideas working together), "
+              f"then `arpp eval {args.exp}`")
         return
     if cfg["workflow"]["combine_smoke"]:
         smoke_check(cfg, workspace(agent))

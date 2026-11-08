@@ -2,7 +2,7 @@
 
 A combination is an ordinary experiment with `parents`. Its workspace is the accepted
 version with each parent's change (its candidate minus the version it was built on)
-applied as a patch. It only counts as promising if it beats the accepted version AND every
+merged in, file by file, with a three-way merge. It only counts as promising if it beats the accepted version AND every
 parent on its own; otherwise the verdict is `no-synergy` and the lesson is recorded.
 """
 import ast
@@ -14,7 +14,7 @@ from .search import norm_area
 from .paths import ROOT
 from .state import COMBINABLE, last_eval
 from .util import Fail, fmt
-from .workspace import apply_patch, fresh_workspace, tree_diff, version_dir
+from .workspace import fresh_workspace, merge_change, tree_diff, version_dir
 
 MAX_PARENTS = 4
 
@@ -48,15 +48,17 @@ def check_parents(s, ids):
     return parents, warnings
 
 
+def merge_parent(ws, e):
+    """Merge experiment e's change into ws. Returns the files left with conflict markers."""
+    last = last_eval(e)
+    return merge_change(ws, version_dir(last["base"]), ROOT / last["candidate"], e["id"])[1]
+
+
 def build_workspace(ws, version, parents):
-    """Fresh copy of `version` at ws with every parent's change applied, in order.
-    Returns (backup of the old ws or None, [(parent id, applied cleanly, patch output)])."""
+    """Fresh copy of `version` at ws with every parent's change merged in, in order.
+    Returns (backup of the old ws or None, [(parent id, files with conflicts)])."""
     old = fresh_workspace(ws, version)
-    results = []
-    for e in parents:
-        clean, out = apply_patch(ws, parent_patch(e))
-        results.append((e["id"], clean, out))
-    return old, results
+    return old, [(e["id"], merge_parent(ws, e)) for e in parents]
 
 
 def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None, tags=()):
@@ -117,7 +119,7 @@ def functions_touched(source, lines):
 
 
 def overlaps(parents):
-    """Places changed by more than one parent: [(file, what, [parent ids])]. Patches that apply
+    """Places changed by more than one parent: [(file, what, [parent ids])]. Changes that merge
     cleanly can still clash here, so these deserve a look before spending an evaluation."""
     touched = {}
     for e in parents:
