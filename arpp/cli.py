@@ -42,6 +42,8 @@ def build_parser(visible=None):
                 print(f"\nIn depth: arpp help <topic>, one of: {', '.join(topics)}")
         elif args.topic in topics:
             print((GUIDE / f"{args.topic}.md").read_text().rstrip())
+        elif args.topic in sub.choices:                        # agents also ask about a command
+            sub.choices[args.topic].print_help()
         else:
             raise Fail(f"no help topic {args.topic!r}; topics: {', '.join(topics) or 'none'}")
 

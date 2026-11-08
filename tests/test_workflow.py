@@ -310,6 +310,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("one of: combine,", self.arpp("alice", "help"))
         self.assertIn("three-way merge", self.arpp("alice", "help", "combine"))
         self.assertIn("topics: combine,", self.arpp("alice", "help", "nope", ok=False))
+        self.assertIn("--hypothesis", self.arpp("alice", "help", "prereg"))
 
     def test_eval_prints_only_the_biggest_changes(self):
         (self.dir / "research.toml").write_text(FAST_CONFIG.replace("eval_rows = 8", "eval_rows = 1"))
