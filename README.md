@@ -155,6 +155,26 @@ print(json.dumps({"scores": {"val": float(m.group(1))}, "errors": []} if m
 
 ## How work flows
 
+Agents don't have to look for work. `arpp next` hands each one its next piece, with only
+what it needs to know, in this order: its own work that a reviewer sent back or whose check
+fails; for the lead, approved handoffs to accept; for reviewers, handoffs waiting for a review
+(with a summary and, when small, the diff); its work in progress; then new work from the
+profile (in a tasks project, the oldest unclaimed backlog task, already started for it). With
+nothing to do, it waits on the server until something arrives.
+
+```console
+$ arpp next                            # by rita, a reviewer
+NEXT for rita: review alice-sub by alice.
+  title: sub() adds instead of subtracting
+Change (r1 on v0; check: passing OK):
+  calc.py: +1 -1 · changed sub()
+  no test files changed
+  in words (written by a model, may be wrong): The diff makes sub() subtract instead of add.
+Diff:
+...
+Do: ... `arpp review alice-sub approve "<what you checked>"` or `arpp review alice-sub changes "..."`.
+```
+
 Whatever the profile, a piece of work goes through the same steps:
 
 1. **Plan** (`start` / `prereg`): what you will do, in which area. This claims the area and
@@ -173,6 +193,14 @@ version and checks it again, and an approval still counts because the change its
 change. Only a conflict or a failing check sends work back to its author (`rebase`). Work
 whose change the new version already contains is closed as `superseded`, with no lesson
 needed, because it didn't fail.
+
+Changes are described exactly, from the files: lines added and removed per file, the
+functions changed and added, and the tests added (`arpp show <id> --stat`; `--diff` adds the
+diff). Optionally, `[summary] command` adds a few sentences written by a model, always
+labelled and next to the exact summary. `core/local_summary.py` runs a local model through
+Ollama for free: on real diffs, qwen2.5-coder:3b described changes accurately in about two
+seconds, but invented risks when asked for them, so it only describes. A larger model
+(`claude -p --model claude-haiku-5-5 ...`) is sharper at spotting what is untested.
 
 Changes move between trees by three-way merge (`git merge-file`), file by file. Where two
 changes touch the same lines, the file gets `<<<<<<< workspace` / `>>>>>>>` markers to
@@ -558,8 +586,9 @@ git --git-dir .arpp/history.git push <remote> main --tags
 
 | Command | Needs | What it does |
 |---|---|---|
+| `next [--wait S]` | — | your next piece of work, with what you need to know; waits if there is none |
 | `status [--full]` | — | the overview the first time, then only what changed; your unread messages |
-| `show [<id\|area\|page>] [--diff]` | — | one thing in full, or a piece of work's code change |
+| `show [<id\|area\|page>] [--stat\|--diff]` | — | one thing in full, or a piece of work's change: summary, or summary and diff |
 | `search "<phrase>" ...` | — | ranked search over work, lessons, reviews, messages and ideas |
 | `post "<text>" [--to agent]` | — | message everyone, or one agent |
 | `idea "<one line>" --area <a> [--why]` · `idea --drop <n>` | — | write an idea down for anyone to take up |

@@ -178,6 +178,23 @@ class Tasks(unittest.TestCase):
         out = self.arpp("rita", "next", "--wait", "1")
         self.assertIn("Nothing for rita after waiting 1 s", out)
 
+    def test_next_waits_with_blocked_tasks_and_hands_out_reviews_first(self):
+        self.arpp("lead", "task", "escape link hrefs", "--area", "links")
+        out = self.arpp("alice", "next")
+        exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
+        self.arpp("alice", "reject", exp, "blocked: no links yet", "--lesson", "needs links first")
+        self.assertIn("Nothing for alice after waiting 0 s", self.arpp("alice", "next", "--wait", "0"))  # same version
+        self.assertIn("Nothing for bob", self.arpp("bob", "next", "--wait", "0"))          # for anyone
+        # once something else is accepted, it may be possible: it is handed out again
+        self.arpp("bob", "start", "bob-x", "--title", "fix sub", "--area", "arithmetic")
+        self.edit("bob", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.arpp("bob", "check", "bob-x")
+        self.arpp("bob", "handoff", "bob-x", "--to", "lead", "fixed")
+        self.assertIn("review bob-x by bob", self.arpp("alice", "next"))      # developers review each other, first
+        self.arpp("alice", "review", "bob-x", "approve", "ok")
+        self.arpp("lead", "accept", "bob-x")
+        self.assertIn("task #1 (links)", self.arpp("alice", "next"))
+
     def test_conflicting_rebase_leaves_markers(self):
         self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")
         self.edit("alice", "calc.py", "    return a + b\n\n\ndef sub", "    return int(a + b)\n\n\ndef sub")

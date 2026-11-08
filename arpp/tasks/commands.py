@@ -183,6 +183,8 @@ def next_start(cfg, s, agent):
         c = claims.get(item["area"])
         if c and c["agent"] not in family(s, agent):
             continue
+        if any(s["experiments"].get(x, {}).get("closed_on") == s["accepted"] for x in item.get("tried", [])):
+            continue        # given up on this very version: nothing has changed that could unblock it
         base = f"{agent.replace('/', '-')}-{slug(item['text'].lower())[:28].strip('_-')}".replace("_", "-")
         exp_id, k = base, 2
         while exp_id in s["experiments"]:

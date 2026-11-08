@@ -195,6 +195,7 @@ def _accept(s, ev):
 
 def _reject(s, ev):
     e = s["experiments"][ev["exp"]]
+    e["closed_on"] = s["accepted"]               # the version it was given up on
     if ev.get("superseded_by"):                  # closed because other work does the job: not a failure
         e.update(status="superseded", superseded_by=ev["superseded_by"], reason=ev["reason"])
     else:

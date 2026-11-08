@@ -22,7 +22,7 @@ NEEDS = {"start": {"prereg"}, "check": {"eval"}, "rebase": {"prereg"}}
 OPEN = {"task"}
 ROLES = {
     "lead": {"count": 1, "can": ["prereg", "eval", "handoff", "review", "spawn", "accept"], "self_join": False},
-    "developer": {"count": 0, "can": ["prereg", "eval", "handoff", "spawn"], "self_join": True},
+    "developer": {"count": 0, "can": ["prereg", "eval", "handoff", "review", "spawn"], "self_join": True},
     "reviewer": {"count": 0, "can": ["review"], "self_join": True},
 }
 SESSION = ("Run `arpp next` and do what it says; it gives you one piece of work with what you need to know. "
