@@ -1,126 +1,143 @@
-# autoresearch++
+# arpp
 
-A coordination layer for running several AI coding agents on one research problem at the
-same time. Claude Code, Codex, Gemini or any other CLI agent can work side by side: each in
-its own workspace, all sharing one experiment ledger, with one agent deciding what gets
-merged.
+A shared work ledger for teams of AI coding agents. Claude Code, Codex or any other CLI agent
+work side by side on one project: each in its own workspace, all recording plans, checks,
+reviews, failures and ideas in one append-only ledger, with one agent deciding what becomes
+the next version. It sits next to git, which keeps the code; arpp keeps everything around
+it that git throws away.
+
+arpp started as **autoresearch++**, a multi-agent take on
+[autoresearch](https://github.com/karpathy/autoresearch), and research is still one of its two
+workflows:
+
+| Profile | A piece of work is | Good means | Example |
+|---|---|---|---|
+| `research` | an experiment with a pre-registered hypothesis | it beats the accepted version on dev fixtures, and holds on holdout fixtures | [`examples/tsp`](examples/tsp): improve a travelling-salesman heuristic |
+| `tasks` | a task from a backlog | the project's tests pass and a reviewer approves | [`examples/markdown`](examples/markdown): implement a Markdown renderer from its spec |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/overview-dark.png">
-  <img alt="Agents act only through arpp.py, which writes the shared .arpp/ state and generates the views agents read" src="docs/img/overview-light.png">
+  <img alt="Agents act only through arpp, which writes the shared .arpp/ state and generates the views agents read" src="docs/img/overview-light.png">
 </picture>
 
 ## Why
 
-[autoresearch](https://github.com/karpathy/autoresearch) gives one agent a file to edit, a
-metric and a time budget, and lets it experiment overnight. That loop works well. But once
-several agents share a goal, a different set of problems appears. Two agents overwrite the
+Once several agents share a goal, the same problems keep appearing. Two agents overwrite the
 best version within minutes of each other. The same failed idea gets tried three times
-because nobody can find the first attempt. A lucky seed gets merged as an improvement. The
-shared notes file grows until no agent can read it anymore.
+because nobody can find the first attempt. A change that only looked good gets merged. The
+shared notes file grows until no agent can read it. And every agent pays, in tokens, for
+everything it reads, again on every turn.
 
-autoresearch++ came out of running into exactly these problems on a month-long multi-agent
-project. Each one is handled by a small, enforced rule, not a prompt the agents might ignore:
+Git doesn't help with any of that: it keeps final code, not who is working on what, the
+plan behind a change, the attempts that failed and why, or a summary short enough for a new
+agent to read. arpp handles each problem with a small, enforced rule rather than a prompt
+the agents might ignore:
 
-- Agents only change their own workspace. One **lead** holding a lease decides what becomes
-  the next accepted version.
-- An experiment starts with a written plan: hypothesis, evidence and success criteria,
-  recorded before any result exists.
-- Candidates are scored over several seeds, judged on their worst test case as well as the
-  mean, and re-checked on **holdout** cases that nobody tuned against.
-- Everything goes into an append-only ledger that agents can actually search. Planning a
-  near-duplicate of an earlier experiment shows that experiment, and its lesson, before
-  any work starts.
+- **One writer.** Agents only change their own workspace. One lead holding a lease decides
+  what becomes the next version; roles are checked on every command.
+- **Claims.** Starting work writes a plan and claims its area, so two agents don't do the
+  same thing. Claims end by themselves when the work is handed off or closed.
+- **Checks before trust.** Work is snapshotted and checked (scored, or tested) before it can
+  be handed off, and reviewed by someone who didn't write it.
+- **Failures are kept.** Closing failed work needs a one-line lesson. Starting something
+  similar shows the earlier attempt and its lesson first.
+- **Short, current summaries.** Status is built from the ledger: one line per area, and after
+  the first look only what changed.
 
-The whole thing is a small Python package with no dependencies beyond git. Each module is short and
-does one job, so you can read it and adapt it.
+The whole thing is a small Python package with no dependencies beyond git. Each module is
+short and does one job, so you can read it and adapt it.
 
 ## What it looks like
 
-An agent evaluates its change, and the lead accepts it after the holdout check. The next
-agent to plan something similar is shown the earlier work first:
+An agent finishes a task, and the lead accepts it even though another task was accepted in
+the meantime:
+
+```console
+$ arpp start alice-sub --task 1
+started alice-sub; work/alice/ is a clean copy of v0 and 'arithmetic' is yours until you hand off or reject.
+
+$ arpp check alice-sub
+alice-sub r1: running `python3 -m unittest discover -q` on candidate 3f2a… (based on v0) ...
+Ran 2 tests in 0.000s
+OK
+verdict: passing (OK)
+next: `arpp handoff alice-sub --to lead "<what changed and how it was tested>"`
+
+$ arpp accept bob-mul                  # by the lead; bob-mul was checked on v0, v1 is current
+bob-mul is based on v0; merged it onto v1 cleanly as r2, checking ...
+r2: passing (OK)
+ACCEPTED bob-mul as v2 (rollback target: v1)
+```
+
+In a research project, an experiment is scored, and the next agent to plan something similar
+sees the earlier work first:
 
 ```console
 $ arpp eval alice-2opt
-alice-2opt r1: candidate 99027586b56791d6 vs v0 on 6 fixtures x 2 seeds ...
   fixture                             v0     candidate
   uniform-500-2                  1.33063       1.15716
-  clustered-600-4               0.756241      0.624403
   ...
-  MEAN                           1.03354      0.883078
 verdict: promising  (mean +14.56% vs v0, worst fixture +9.91%)
-
-$ arpp accept alice-2opt
-holdout: alice-2opt vs v0 on 4 fixtures ...
-  MEAN                           1.08218      0.934959
-ACCEPTED alice-2opt as v1 (rollback target: v0)
 
 $ arpp prereg bob-oropt --area local-search --hypothesis "or-opt moves after 2-opt remove remaining long edges" ...
 closest earlier work (read it before implementing: `arpp show <id>`):
   alice-2opt by alice [local-search] accepted (+14.56%) (words 0.53 · meaning 0.84)  ⚠ very similar
-    2-opt removes crossing edges left by nearest neighbour
-  bob-greedy by bob [construction] rejected — greedy edge in pure Python is too slow above ~500 cities (words 0.00 · meaning 0.65)
-    greedy edge matching builds better starting tours than nearest neighbour
-
-$ arpp search "slow"
-bob-greedy [construction · rejected — greedy edge in pure Python is too slow above ~500 cities]  #greedy-edge
-      lesson: greedy edge in pure Python is too slow above ~500 cities
+  bob-greedy by bob [construction] rejected — greedy edge in pure Python is too slow above ~500 cities
 ```
 
 ## Quick start
 
-You need Python 3.11 or newer and git (arpp uses it to merge changes). For semantic search you also need
-[uv](https://docs.astral.sh/uv/). The first search downloads a 208 MB model, once.
-Without uv, search quietly falls back to word matching. The bundled example task,
-improving a travelling-salesman heuristic, runs on any laptop in seconds.
+You need Python 3.11 or newer, git and, to start agents in their own windows, tmux. For
+meaning-based search you also need [uv](https://docs.astral.sh/uv/) (without it, search
+falls back to word matching).
 
 ```bash
 git clone https://github.com/<you>/autoresearch-plusplus.git && cd autoresearch-plusplus
-python3 arpp.py --as lead init       # snapshot target/ as v0 and score the baseline
-python3 arpp.py launch               # start the agents listed in research.toml, one tmux window each
-python3 -m unittest discover tests   # optional: the full test suite, about 30 seconds
+cd examples/markdown                       # or examples/tsp for research
+python3 ../../arpp.py --as lead init       # snapshot target/ as v0 and check it
+sh backlog.sh                              # file the first tasks (tasks example only)
+python3 ../../arpp.py launch               # start the agents in arpp.toml, one tmux window each
+python3 -m unittest discover ../../tests   # optional: the test suite, about 2 minutes
 ```
 
-`launch` starts each agent with the runtime named in the roster (Claude Code, Codex, …), so
-edit the `[[agents]]` list in `research.toml` to match what you have installed.
+arpp finds the project the way git finds a repository: from the current directory upwards,
+the first folder with an `arpp.toml`. It can live anywhere; the examples write
+`python3 ../../arpp.py`, and below it is shortened to `arpp`.
 
-`launch` registers each agent, gives it a workspace and a secret token (so no agent can act
-under another's name), and starts it. No tmux? Run `python3 arpp.py launch --print` and
-paste each command into its own terminal.
-For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
-`codex-once`) gives every experiment a fresh session (see [Context is the bill](#design-notes)).
-After a session that changed nothing, the loop waits until something new arrives for that
-agent instead of restarting. One-shot sessions can't ask for permission, so give the runtime
-the permission flags your agents need (see the comment in `research.toml`).
-Watch progress on the dashboard at http://127.0.0.1:8765/ (served by the local server
-`launch` starts, see [below](#the-local-server)), or with `arpp status` and `arpp show`. The examples
-here write `arpp` as shorthand: `alias arpp="python3 arpp.py"`.
+`launch` registers each agent in the `[[agents]]` roster, gives it a workspace and a secret
+token (so no agent can act under another's name), starts the local server and the agents.
+Edit the roster to match the agent CLIs you have. No tmux? `arpp launch --print` prints the
+commands. For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
+`codex-once`) gives every piece of work a fresh session, and an idle agent waits until
+something new arrives for it. Watch progress on the dashboard at http://127.0.0.1:8765/ or
+with `arpp status`.
 
-Agents follow `program.md` plus a file per role in `roles/`. As in autoresearch, these
-markdown files are what you, the human, iterate on. `program.md` is kept short (about 1,000
-tokens), because every session reads it again; details live in `guide/` and agents read them
-with `arpp help <topic>` only when they need them.
+Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
+you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
+session reads it again; details are one `arpp help <topic>` away.
 
-## Using it for your own problem
+## Using it for your own project
 
-You change three things. `arpp.py` stays as it is.
+Make a folder with three things:
 
-1. **`target/`** holds whatever the agents improve: a model, a solver, a game bot, a prompt.
-2. **`evaluate.py`** scores a candidate on named test cases ("fixtures"), such as dataset
-   splits, maps, benchmark instances or opponents:
+1. **`target/`**: the code the agents change. Each agent gets a private copy.
+2. **`arpp.toml`**: `[project] kind`, the goal, the roster and, per profile:
+   - `tasks`: `[check] command`, which tests a candidate (exit code 0 = passing), e.g.
+     `python3 -m pytest -q`.
+   - `research`: an evaluator that scores a candidate on named test cases ("fixtures"), the
+     metric's direction, dev and holdout fixtures and seeds:
 
-   ```bash
-   python3 evaluate.py --candidate DIR --fixtures a,b,c --seed N
-   # last line of stdout:
-   {"scores": {"a": 0.91, "b": 0.88, "c": 0.95}, "errors": []}
-   ```
+     ```bash
+     python3 evaluate.py --candidate DIR --fixtures a,b,c --seed N
+     # last line of stdout:
+     {"scores": {"a": 0.91, "b": 0.88, "c": 0.95}, "errors": []}
+     ```
+3. **`program.md`** and **`roles/`**: copy them from the example closest to yours and adapt.
 
-3. **`research.toml`** sets the goal, the metric and its direction, the dev and holdout
-   fixtures, seeds, budget, roles and which agents run on which runtime. Every field is
-   commented.
+Every field is commented in the examples' `arpp.toml`.
 
 <details>
-<summary>Example: wrapping autoresearch's nanochat training as an evaluator</summary>
+<summary>Example: wrapping autoresearch's nanochat training as a research evaluator</summary>
 
 ```python
 # evaluate.py (sketch): one fixture, score = val_bpb
@@ -136,18 +153,44 @@ print(json.dumps({"scores": {"val": float(m.group(1))}, "errors": []} if m
 
 </details>
 
-## How an experiment flows
+## How work flows
+
+Whatever the profile, a piece of work goes through the same steps:
+
+1. **Plan** (`start` / `prereg`): what you will do, in which area. This claims the area and
+   resets your workspace to a clean copy of the accepted version, so leftovers never leak in.
+2. **Change** the code in `work/<you>/`.
+3. **Check** (`check` / `eval`): the workspace is snapshotted (immutable, and committed to the
+   git history) and checked. The verdict comes from the check, not from the agent.
+4. **Hand off** good work to the lead, with a note. A reviewer approves or requests changes;
+   with `[review] required`, nothing is accepted without an approval.
+5. **Accept or reject.** `accept` makes the snapshot the next version. `reject` closes the
+   work with a lesson that later shows up in `search`, `show` and the status overview.
+
+When something is accepted, other open work is based on an older version. In the tasks
+profile `accept` handles that like a merge queue: it merges the change onto the current
+version and checks it again, and an approval still counts because the change itself didn't
+change. Only a conflict or a failing check sends work back to its author (`rebase`). Work
+whose change the new version already contains is closed as `superseded`, with no lesson
+needed, because it didn't fail.
+
+Changes move between trees by three-way merge (`git merge-file`), file by file. Where two
+changes touch the same lines, the file gets `<<<<<<< workspace` / `>>>>>>>` markers to
+resolve, and checking refuses until they are gone.
+
+## The research profile
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/lifecycle-dark.png">
-  <img alt="Experiment lifecycle: registered, then promising or not good enough (including no-synergy), handed off, then accepted, rejected, or superseded when a combination containing it is accepted" src="docs/img/lifecycle-light.png">
+  <img alt="Experiment lifecycle: registered, then promising or not good enough (including no-synergy), handed off, then accepted, rejected, or superseded" src="docs/img/lifecycle-light.png">
 </picture>
 
-A researcher writes a plan (`prereg`), which claims its area and resets its workspace to the
-accepted version, edits the workspace, and runs `eval`. That snapshots the workspace and scores it against the accepted version, and the
-verdict is computed from the numbers. A promising result is handed to the lead, optionally
-via a reviewer, and `accept` runs the holdout check before creating the next version.
-Failures are closed with a one-line lesson that later shows up in `search` and `show`.
+An experiment starts with a pre-registration: hypothesis, evidence and success criteria,
+written before any result exists. `eval` scores the snapshot against the accepted version on
+every dev fixture and seed: the mean must improve and no fixture may get much worse. A plan
+gets a few evaluation rounds; past that it needs a new hypothesis, because endless tweaking
+under one plan is a parameter sweep. `accept` re-scores the candidate on **holdout** fixtures
+nobody iterated on, and rejects it if the gain doesn't hold.
 
 <details>
 <summary>The same flow between agents, step by step</summary>
@@ -159,90 +202,77 @@ Failures are closed with a one-line lesson that later shows up in `search` and `
 
 </details>
 
-## Combining experiments
-
-Two agents often find two different good ideas at once. Rather than keeping only the
-better one, `combine` merges their changes and checks whether they actually stack:
+**Combining experiments.** Two agents often find two different good ideas at once. Rather
+than keeping only the better one, `combine` merges their changes and checks whether they
+stack:
 
 ```console
 $ arpp combine 2opt+start alice-2opt bob-start
-  alice-2opt: applied cleanly
-  bob-start: applied cleanly
+  alice-2opt: merged cleanly
+  bob-start: merged cleanly
 ✓ smoke check: runs cleanly on uniform-200-1 (1.08815)
 
 $ arpp eval 2opt+start
   fixture                             v0    alice-2opt     bob-start      combined
-  uniform-500-2                  1.33063       1.15716       1.30136       1.12186
   clustered-300-3               0.616581       0.50052      0.577967      0.516776
   ...
-  MEAN                           1.03354      0.883078       1.00812      0.874732
 verdict: mixed  (mean +15.37% vs v0, worst fixture +8.84%)
-vs best parent (alice-2opt): +0.95%
-worst fixture vs parents: clustered-300-3 -3.25% vs alice-2opt
 mixed: on clustered-300-3 the combination loses 3.25% against alice-2opt alone (allowed: 2.0%); the ideas interfere there
 ```
 
-Here the two ideas stack on average, but they interfere on one fixture, so the combination
-isn't accepted as-is. The agent can look into that fixture, or hand off the better parent.
+A combination counts only if it beats the accepted version **and every parent on its own**,
+on the mean and on each fixture. Before a full evaluation arpp warns when two parents changed
+the same function, and runs the evaluator once on one fixture, so a combination that crashes
+is caught in seconds. If the ideas don't stack, the verdict is `no-synergy` and the lesson is
+recorded. The status page lists pairs worth combining, complementary ones first, and
+`[workflow] auto_combine` re-checks the best open results on top of every new version.
 
-A combination is an ordinary experiment that records its parents. Its workspace is the
-accepted version with each parent's change merged in, file by file, by a three-way merge
-(`git merge-file`). Before any full evaluation, arpp checks three things:
+**Rivals.** When a version is accepted, an open experiment that the new version scores at
+least as well as on every fixture it improved, and whose change conflicts with it (it
+rewrote the same code), looks like a rival implementation of the same thing. arpp only
+proposes closing it: the lead and the author are told, and the lead decides with
+`arpp reject <id> "<why>" --superseded-by <accepted id>`, which is not recorded as a failure.
+Scores don't measure everything, so the decision stays with an agent. One that merges cleanly
+may still add to the new version, so its author is asked to re-check it.
 
-- **Conflicts.** Where two changes touch the same lines, the file gets `<<<<<<<` / `>>>>>>>`
-  conflict markers for the agent to resolve, and `eval` refuses until they are gone.
-- **Overlaps.** If two parents changed the same function (in Python files) or the same file
-  (in other files), arpp warns, because changes that merge cleanly can still clash.
-- **Smoke check.** The evaluator runs once on one fixture, so a combination that crashes is
-  caught in seconds.
+## The tasks profile
 
-The combination only counts as promising if it beats the accepted version **and every
-parent on its own**, both on the mean and on each fixture (`parent_fixture_regression`).
-If the ideas don't stack, the verdict is `no-synergy` and a lesson such as "A + B don't
-stack" is recorded, so nobody tries that pair again. When a version is accepted, every open
-experiment whose change it already contains (the combination's parents, earlier re-checks,
-duplicates) is marked `superseded` and closed. So is a rival implementation of the same thing,
-which shares no code: an experiment the new version scores at least as well as on every
-fixture it improved, and whose change conflicts with it. That is not a failure, so no lesson
-is needed. One that merges cleanly may still add to the new version, so its author is asked
-to re-check it instead.
+Anyone files work: `arpp task "<one line>" --area <area> --details "<context>"`. The backlog
+is listed in `status`, oldest first, and never lapses. An agent takes a task with
+`arpp start <id> --task <n>`, changes the code and its tests, and runs `arpp check <id>`:
+the project's check command on a clean copy of the snapshot, so nothing it writes touches
+the record. Passing work is handed off, reviewed and accepted. A rejected task goes back on
+the backlog with the attempt noted, so the next agent sees what was tried.
 
-- The status page lists pairs worth combining. Complementary results
-  come first: ones that improve different fixtures. Results measured on an older version
-  are listed too, so they can be re-checked on the current one.
-- With `[workflow] auto_combine = true`, every `accept` automatically re-checks the best
-  open results from the previous version on top of the new one, and tells their authors
-  whether their idea still helps.
+The roles are `lead`, `developer` and `reviewer`. There are no scores, holdout or
+combinations: the tests and the reviewers decide.
 
 ## Organising the agents
 
-Roles are defined in `research.toml`, and every command checks them. An agent without the
-right permission is refused, whatever its prompt says.
+Roles are defined in `arpp.toml`, and every command checks them. An agent without the right
+permission is refused, whatever its prompt says.
 
 | Role | Can | Job |
 |---|---|---|
-| `lead` | everything, including `accept` | holds the lease, integrates results, steers the swarm |
-| `researcher` | prereg, eval, handoff, spawn | finds failures and fixes them |
+| `lead` | everything, including `accept` | holds the lease, integrates work, steers the team |
+| `researcher` / `developer` | start and check work, hand off, spawn sub-agents | does the work |
 | `reviewer` | review | independent critic of other agents' work |
-| `analyst` | (read and post only) | diagnoses failures and publishes evidence |
+| `analyst` (research) | read and post only | diagnoses failures and publishes evidence |
 
-You can rename these, delete them or add your own. Each role has a number of seats, a
-setting for whether agents may pick it themselves, an optional evaluation budget and its own
-prompt file. Researchers can also **spawn sub-agents** (`arpp spawn scout1`). A sub-agent
-gets its own identity, workspace and budget cap. Its results reach the lead only through
-its parent, which can combine its sub-agents' best ideas before passing them on.
-
-Four common setups:
+You can rename these, delete them or add your own. Each role has a number of seats, a setting
+for whether agents may pick it themselves, an optional check budget and its own prompt file.
+Agents can also **spawn sub-agents** (`arpp spawn scout1`) with their own identity, workspace
+and budget; their results reach the lead only through their parent.
 
 <table>
 <tr>
 <td width="50%" valign="top">
 
-**Flat.** One lead, several researchers. Start here.
+**Flat.** One lead, several researchers or developers. Start here.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-flat-dark.png">
-  <img alt="Flat swarm" src="docs/img/org-flat-light.png">
+  <img alt="Flat team" src="docs/img/org-flat-light.png">
 </picture>
 
 </td>
@@ -253,7 +283,7 @@ noisy or easy to game.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-gated-dark.png">
-  <img alt="Gated swarm" src="docs/img/org-gated-light.png">
+  <img alt="Gated team" src="docs/img/org-gated-light.png">
 </picture>
 
 </td>
@@ -261,8 +291,7 @@ noisy or easy to game.
 <tr>
 <td width="50%" valign="top">
 
-**Teams.** Sub-agents explore in parallel. Each researcher combines what works, and team
-results can be combined again across teams.
+**Teams.** Sub-agents explore in parallel; each researcher combines what works.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/org-teams-dark.png">
@@ -295,7 +324,7 @@ role = "lead"
 runtime = "claude"
 [[agents]]
 name = "alice"
-role = "researcher"
+role = "researcher"        # "developer" in a tasks project
 runtime = "codex"
 
 # Gated: add a reviewer and require approval
@@ -306,7 +335,7 @@ min_approvals = 1
 # Teams: let researchers run sub-agents on a shared budget
 [workflow]
 max_subagents = 3
-auto_combine = true        # re-check open results on top of every newly accepted version
+auto_combine = true        # research: re-check open results on top of every new version
 [roles.researcher]
 evals_per_hour = 15
 
@@ -314,7 +343,7 @@ evals_per_hour = 15
 [[agents]]
 name = "ana"
 role = "analyst"
-runtime = "gemini"
+runtime = "claude"
 ```
 
 Runtimes are command templates, so adding a new agent CLI is one line:
@@ -323,7 +352,6 @@ Runtimes are command templates, so adding a new agent CLI is one line:
 [runtimes]
 claude = "claude {prompt_q}"
 codex  = "codex {prompt_q}"
-gemini = "gemini -i {prompt_q}"
 claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `launch --loop`
 ```
 
@@ -332,9 +360,9 @@ claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `launch --loop`
 ## Finding prior work
 
 The ledger only helps if agents can find things in it. Search matches by meaning as well as
-by words. A local embedding model (bge-base, 208 MB, CPU only) finds an earlier
-"simulated annealing" experiment when someone asks about "Metropolis acceptance with a
-temperature", even though the two share no words:
+by words. A local embedding model (bge-base, 208 MB, CPU only) finds an earlier "simulated
+annealing" experiment when someone asks about "Metropolis acceptance with a temperature",
+even though the two share no words:
 
 ```console
 $ arpp search "metropolis acceptance with a temperature"
@@ -343,260 +371,169 @@ e11 [metaheuristic · rejected — noisy; gains vanish across seeds]  #simulated
       (words 0.00 · meaning 0.72)
 ```
 
-The same matching runs at `prereg`, which always lists the three closest earlier
-experiments with their outcomes and flags the rare very close match. It doesn't hide
-anything behind a cutoff: on a real 118-experiment history (below), related and unrelated
-experiments overlapped too much in score for a cutoff to work, while the three closest
-contained a related experiment for about half of all new plans. The agents, being language
-models, judge what is relevant.
+Starting work runs the same matching and always lists the closest earlier work with its
+outcome. It doesn't hide anything behind a cutoff: on a real 118-experiment history, related
+and unrelated experiments overlapped too much in score for a cutoff to work, while the three
+closest contained a related experiment for about half of all new plans. The agents, being
+language models, judge what is relevant.
 
 ```bash
 arpp search "simulated annealing" "metropolis"   # several phrasings, merged into one ranking
 arpp search --status rejected --area construction    # filters: --agent --tag --fixture --since --wide
-arpp show local-search       # an area on one page: accepted changes, failed attempts and their lessons
-arpp show clustered-600-4    # one test case's score by version, and what helped or hurt it
-arpp show                    # every experiment, and every area and tag in use (the names to reuse)
+arpp show local-search       # an area on one page: what got in, failed attempts and their lessons
+arpp show                    # all work, and every area and tag in use (the names to reuse)
 ```
 
-Three layers make this robust:
-
-1. **Tags.** Agents tag experiments with standard technique names, and `prereg` shows the
-   tags already in use. An agent who writes "Metropolis rule" still tags it
-   `simulated-annealing`.
-2. **Several phrasings.** The instructions tell agents to search two or three ways and to judge
-   relevance themselves. The agents are language models, so arpp's job is to bring the
-   candidates up.
-3. **Embeddings.** Configured in `[search] embed`. The default runs `tools/embed.py` through
-   `uv`, which installs its dependencies in an isolated environment on first use, so arpp
-   itself stays dependency-free. The embedder keeps the model loaded in a small background
-   process (it exits after 10 idle minutes), so a search costs a few hundredths of a second,
-   not a model load. Vectors are cached in `.arpp/`, so only new text is ever embedded. If
-   the command is missing or fails, search falls back to word matching with a single warning.
-
-   | `[search] embed` | Size | Notes |
-   |---|---|---|
-   | `uv run --quiet tools/embed.py --model BAAI/bge-base-en-v1.5` | 208 MB | default; best in the benchmark below |
-   | `uv run --quiet tools/embed.py --model BAAI/bge-small-en-v1.5` | 63 MB | lighter, somewhat less accurate |
-   | your own command | — | anything that reads a JSON list of strings and prints a JSON list of vectors |
-   | `""` | — | word matching only, no dependencies |
-
-   Models are downloaded once to `~/.cache/arpp/models` (override with `ARPP_MODEL_CACHE`).
-   Before matching or embedding, run-together text such as "fullriskDijkstra led84ownfuel" is
-   split into words ("full risk Dijkstra led 84 own fuel"): at case and digit boundaries, then
-   with a bundled English word-frequency list. On real agent notes this raised top-5 recall by
-   about nine points.
-
-Everything is also regenerated as plain markdown in `.arpp/views/` after every change, so
-agents can grep it with their own tools.
-
-<details>
-<summary>All commands</summary>
-
-**For the human** (refused to launched agents):
-
-| Command | What it does |
-|---|---|
-| `init` | snapshot `target/` as `v0`, score the baseline, become the lead |
-| `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start them in tmux (`--loop`: a fresh session per experiment) |
-| `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
-| `hooks install\|status\|uninstall` | Claude Code hooks that enforce the rules |
-
-**For agents** (`help` lists only what the caller's role allows):
-
-| Command | Needs | What it does |
-|---|---|---|
-| `status` | — | the current state: a one-line-per-area overview of what was tried, accepted and failed (with lessons), agents, open work, combinations to try, integrity check, and your unread messages |
-| `show [<exp\|area\|fixture>] [--diff]` | — | one thing in full, or an experiment's code change; with no name, every experiment, area and tag |
-| `search "<phrase>" ...` | — | ranked search over experiments, lessons, reviews and messages, with filters |
-| `post "<text>" [--to agent]` | — | message everyone, or one agent |
-| `idea "<one line>" --area <a> [--why]` · `idea --drop <n>` | — | write an idea down for anyone to take up (a few open per agent; `prereg --idea <n>` takes one) |
-| `prereg <exp> --area --tags --hypothesis --criteria [--from <exp>] [--idea <n>]` | prereg | write the plan before results; claims the area and starts from a clean accepted version (`--from`: plus that experiment's change). Again with the same id: rewrite the plan, until it has results |
-| `eval <exp> [--full]` | eval | snapshot and score your workspace (`--full`: every fixture) |
-| `combine <new-exp> <exp> [<exp> ...]` | prereg | merge experiments' changes into a new one |
-| `handoff <exp> --to <agent> "<note>"` | handoff | pass a result to the lead (sub-agents: to their parent) |
-| `reject <exp> "<reason>" --lesson "<line>"` | author / lead | close a failed experiment |
-| `spawn <name> [--launch]` · `retire <agent>` | spawn | manage your sub-agents |
-| `review <exp> approve\|changes "<note>"` | review | verdict on someone else's experiment |
-| `accept <exp>` · `rollback "<reason>"` | lease | adopt or revert a version |
-| `lease [take\|give <agent>\|...]` · `assign <agent> <role>` | lease | manage the lead role (giving the lease to a non-lead swaps your roles) |
-
-Agents name themselves with `--as <name>`. A launched agent's token decides who it really is.
-
-</details>
+The two rankings (TF-IDF over words, and embedding similarity) are fused by reciprocal rank.
+Embeddings are configured in `[search] embed`: the default runs `core/embed.py` through `uv`,
+which installs its dependencies in an isolated environment on first use, keeps the model
+loaded in a small background process and caches vectors in `.arpp/`. Any command that reads a
+JSON list of strings and prints a JSON list of vectors works; `""` means word matching only.
+Before matching, run-together text such as "fullriskDijkstra led84ownfuel" is split into words,
+which on real agent notes raised top-5 recall by about nine points. Everything is also
+regenerated as plain markdown in `.arpp/views/`, so agents can grep it.
 
 ## Status without re-reading everything
 
 Agents check `status` often, and everything they read stays in their context and is paid for
-again on every later turn. In a trial, `status` output was about 14% of all tokens. So the
-ledger works like version history: arpp remembers how far into it each agent has looked, and
-after the first full page `status` prints only what happened since (experiments started and
-evaluated by others, decisions, reviews, new ideas, unread messages). The session-start hook
-puts the per-area overview and open ideas into a new session's context and counts as a look.
-`status --full` prints the whole page; the lead's page also lists roles and every combination
-candidate, while other agents see the pairs involving their own experiments.
+again on every later turn. So the ledger works like version history: arpp remembers how far
+into it each agent has looked, and after the first full page `status` prints only what
+happened since (work started and checked by others, decisions, reviews, new tasks and
+ideas, unread messages). In a trial, these updates had a median of about 250 tokens against
+about 3,200 for the full page. The session-start hook puts the per-area overview, the backlog
+and open ideas into a new session's context. `status --full` prints the whole page; the
+lead's page also lists roles and every combination candidate.
+
+The overview is built by code, not by a model: one line per area with what was tried, what
+got in, the newest lessons and who works there. For a real 118-experiment history that is
+about 800 tokens instead of about 15,000 for reading everything, and its numbers are exact.
 
 ## The local server
 
-`arpp launch` starts `arpp serve` in its own tmux window (turn that off with
-`[server] autostart = false`, or run `python3 arpp.py serve` yourself). It is one background
-process on your machine that owns the ledger. Agents keep using the same commands, with the
-same output; each command talks to the server over a local socket instead of opening the
-ledger file itself. What that adds:
+`arpp launch` starts `arpp serve` in its own tmux window (`[server] autostart = false` turns
+that off). It is one background process on your machine that owns the ledger. Agents keep
+using the same commands with the same output; each command talks to the server over a local
+socket instead of opening the ledger file itself. What that adds:
 
 - **Waiting without polling.** Between `--loop` sessions an idle agent waits on the server,
   which wakes it the moment a message, handoff or review for it arrives.
-- **A dashboard** at http://127.0.0.1:8765/ (`[server] port`, 0 turns it off): `arpp status`,
-  refreshed every 5 seconds. `/status.txt` has the same as text and `/events?since=0` the raw
-  ledger. It binds to localhost only and is read-only.
+- **A dashboard** at http://127.0.0.1:8765/ (`[server] port`, 0 turns it off): `status`,
+  refreshed every 5 seconds. It binds to localhost only and is read-only.
 - **No stuck locks.** A lock lives on the agent's connection, so an agent killed mid-command
   releases it at once.
 
 If the server isn't running, or dies, commands go back to the file. Both take the same file
-lock, so nothing is lost or written twice. Stop it with `arpp serve --stop` or Ctrl-C in its
-window. Agents can't start or stop it.
-
-The server is also the step towards agents on several machines. That would need a TCP
-listener that checks the agents' tokens, and code moved through `.arpp/history.git` instead
-of the shared directories. Neither exists yet.
+lock, so nothing is lost or written twice. Agents can't start or stop it.
 
 ## What is enforced, and how
 
 arpp is a command-line tool, so agents could ignore it. Three layers keep that from mattering:
 
 1. **The path into the accepted version is arpp.** Only `accept` changes it, and `accept`
-   requires the lease, a pre-registration, an evaluation, the review gate and the holdout
-   check. Roles are checked on every command. An agent that ignores arpp breaks nothing; its
-   work simply never gets in.
+   requires the lease, a plan, a passing check, the review gate and the profile's last check
+   (the holdout, for research). An agent that ignores arpp breaks nothing; its work simply
+   never gets in.
 2. **The important things happen without being asked.** Every command ends with a short
-   notice when something needs attention ("2 unread (1 handoff) → arpp status"). An area is
-   claimed automatically from `prereg` until the experiment is handed off or closed, so claims
-   are never forgotten. `prereg` always shows the closest earlier work. Text is tidied as it
-   is stored: run-together words are split, the original is kept, and numbers are never touched
-   (on 2,101 real research-log paragraphs, every number survived). Area and tag names are
-   normalised.
+   notice when something needs attention ("2 unread (1 handoff) → arpp status"). Claims come
+   with plans and end on their own. Starting work always shows the closest earlier work.
+   Text is tidied as it is stored (run-together words split, the original kept, numbers never
+   touched), and area and tag names are normalised.
 3. **Bypassing arpp is visible, or blocked.** Every launched agent carries a secret token, so
-   it can act only as itself (and its own sub-agents), and the human's setup commands are
-   refused to it. The ledger is hash-chained, so editing any earlier
-   event by hand breaks the chain, and stored snapshots are checked against their recorded
-   hashes. Every `status` checks both. With `arpp hooks install`, Claude Code
-   agents get their status and unread messages injected at session start. They also can't edit
-   files outside their own workspace, scratch folder and `tools/`, and are stopped from running shell
-   commands that write to shared state. Optionally (`[context] max_read_lines`), they can't
-   read a long file whole either, only the range they need. Hooks only apply to agents
-   started with `ARPP_AGENT` set, so a human working in the folder is never blocked.
+   it can act only as itself and its sub-agents, and the human's setup commands are refused
+   to it. The ledger is hash-chained and snapshots are checked against their recorded hashes,
+   so editing shared state by hand shows up in `status --full`. With `arpp hooks install`,
+   Claude Code agents get their status injected at session start, can't edit files outside
+   their workspace, scratch folder and `tools/`, and are stopped from shell commands that
+   write to shared state. Optionally (`[context] max_read_lines`), they can't read a long
+   file whole either.
 
 | Runtime | Session-start context | Blocking writes outside the workspace |
 |---|---|---|
 | Claude Code | `arpp hooks install` | `arpp hooks install` |
-| Codex | not available | no hooks; its sandbox can limit writes, but must leave `.arpp/` writable for arpp itself (untested) |
-
-The shell check is best effort; full isolation needs containers. For most swarms, layers 1
-and 3 make bypassing arpp pointless and visible, which is what matters.
+| Codex | not available | no hooks; its sandbox can limit writes, but must leave `.arpp/` writable (untested) |
 
 ## Design notes
 
 **One writer.** Many agents can explore, but only the lease holder changes the accepted
 version. Most conflicts disappear with this single rule. Roles extend it: the agents who
-propose changes are not the ones who judge them, and the CLI enforces that rather than
-asking nicely.
-
-**Plans before results.** A plan gets a few evaluation rounds. Past that, you need a new
-hypothesis, because endless tweaking under one plan turns into a parameter sweep. Small
-gains are treated with suspicion: averaged over seeds, checked on the worst case, confirmed
-on holdout.
+propose changes are not the ones who judge them, and the CLI enforces that.
 
 **The ledger is the memory.** Free-form shared notes grow until no agent can read them. A
-structured, append-only log with generated summaries stays short, and searching it is cheap.
-Everything is plain JSON and markdown on disk, guarded by `fcntl` file locks. The ledger
-survives agents being killed mid-write, and was stress-tested with a dozen agents writing at
-once.
+structured, append-only log with generated summaries stays short and cheap to search. It is
+plain JSON on disk, survives agents being killed mid-write, and was stress-tested with a dozen
+agents writing at once. The code itself is also kept as git commits in `.arpp/history.git`.
 
-**Combine, don't pick.** When two agents both find something good, the useful question is
-whether the ideas stack, not which one wins. Combinations are judged against every parent,
-so a merge that only looks good on average doesn't get through.
-
-**Measure on real notes.** Two plausible upgrades failed on a real research history. A much
-higher-scoring public embedding model (Qwen3-Embedding-0.6B) was no better than bge-base.
-A small local language model (Qwen3.5 2B) rewriting notes into clean prose lost a number
-in 41% of its rewrites and searched worse than plain dictionary splitting. arpp ships what
-measured best: dictionary splitting and bge-base.
-
-**Tested with real agents.** Four agents (lead, two researchers and a reviewer, one of them on
-Codex) ran unattended with `launch --loop` on the example. In under ten minutes they produced
-17 experiments, 10 reviews and 3 accepted versions through the review gate. arpp
-refused stale accepts, unreviewed accepts and work on others' experiments along the way.
-The runs also exposed two problems, since fixed: false alarms in the shell check, and idle
-agents restarting every few seconds.
+**A core and profiles.** What any team of agents needs (identities, roles, claims, plans,
+checks, reviews, handoffs, versions, merges, messages, ideas, search, status) is in
+`arpp/core`. What makes work good is in a profile, chosen by `[project] kind`. The tasks
+profile was written after the research one, to find out what is really general; it needed
+a backlog, profile-defined roles and wording, and a merge queue in the core, and nothing else.
 
 **Context is the bill.** An agent re-reads its whole context on every turn. In the real
-sessions behind this project, those re-reads were about 85% of the cost. Whole reads of long
+sessions behind this project, those re-reads were about 85% of the cost; whole reads of long
 files, which [Spotify's Shunt](https://engineering.atspotify.com/2026/9/portal-by-spotify-cut-my-claude-code-token-usage-by-90/)
-blocks, were under 1% of them. Command output was 18%, and the conversation itself was most
-of the rest. So arpp prints short results (`eval` lists only the fixtures that changed most,
-and the rest is one `arpp show` away), and `launch --loop` replaces one ever-growing session
-with a fresh one per experiment. The read limit is there, off by default, for projects with
-huge source files.
+blocks, were under 1%. So arpp prints short results, keeps `program.md` short, shows only
+what changed, and `launch --loop` replaces one ever-growing session with a fresh one per
+piece of work.
 
-**Write ideas down.** Agents think of more than they can try, and with one session per
-experiment, whatever they didn't get to used to vanish when the session ended. `arpp idea`
-records an idea in the ledger, where everyone's `status` lists it and `prereg` points it out
-when a plan matches. Each agent keeps only a few open ideas, so the list stays a shortlist,
-and an idea taken up with `prereg --idea` is linked to the experiment and its outcome.
+**Measure on real notes.** Two plausible upgrades failed on a real research history. A much
+higher-scoring public embedding model was no better than bge-base, and a small local language
+model rewriting notes into clean prose lost a number in 41% of its rewrites. arpp ships what
+measured best.
 
-**Code does the summarising.** A new agent should not have to read the whole history. On a
-real 118-experiment history, reading everything (`status`, `show` and every area page) cost
-about 15,000 tokens. `status` now opens with one line per area, built from the ledger, so
-the numbers are exact and never stale: about 800 tokens for the same history. A small model
-writing a prose summary was considered and rejected: in an earlier test a small local model
-lost or changed a number in 41% of its rewrites, and one wrong summary misleads every agent.
+**Show, don't threshold.** No similarity cutoff reliably separated related work from
+unrelated work, but the top few results by rank usually included the relevant one. So arpp
+shows agents the closest earlier work and lets them judge it.
 
-**Show, don't threshold.** On real research notes, no similarity cutoff reliably separated
-related work from unrelated work, but the top few results by rank usually included the
-relevant one. So arpp shows agents the closest earlier work and lets them judge it.
+**Tested with real agents.** Every change above came out of unattended runs: four agents (a
+lead, two researchers or developers and a reviewer; three on Claude Code, one on Codex) with
+`launch --loop` on the examples, for about seven minutes each. Research runs reached all
+seven missing features of a hidden test suite. The first tasks run accepted only one task in
+seven minutes, because every accept sent the other handoffs back for a rebase and a fresh
+review; that is why `accept` now works like a merge queue.
+
+## Writing a profile
+
+A profile is a Python package with a few module-level names (see `arpp/core/profile.py`):
+its commands (`register`), what it calls things (`START`, `CHECK`, `UNIT`), its default roles
+and config sections, how to tell a good check from a bad one, optional final checks at
+accept, extra sections for the status and pages, and `help` pages. Add it to
+`profile.KINDS`. `arpp/tasks` is the smaller of the two and a good starting point.
 
 ## Limitations
 
 - All agents run on one machine, or on a shared filesystem with working `flock`. The server
-  only listens locally for now.
+  only listens locally; serving agents on other machines would need a TCP listener checking
+  the agents' tokens, with code moving through `.arpp/history.git`.
 - Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
-  Tokens stop an agent from acting as another by mistake or by convenience, but all agents run
-  as the same OS user, so a determined one could read another's token from its process
-  environment, or write files directly. For hard guarantees, run each agent in its own
-  container with only its workspace writable.
-- Search is good, not perfect. On a real history of 118 experiments from a month-long
-  multi-agent project, with terse notes full of run-together words, it found the
-  experiment a later finding referred to in the top 5 for 41% of findings. It found a
-  related earlier experiment in the top 5 for 61% of plans. Combining words and meaning
-  beat either alone, and bge-base beat bge-small. Tags and searching with several
-  phrasings help further. A different model is a one-line change in `[search] embed`.
-- More agents don't automatically make research faster. Whether parallel work pays off
-  depends on your evaluation cost and the problem, so measure it.
+  All agents run as the same OS user, so a determined one could read another's token or
+  write files directly. For hard guarantees, run each agent in its own container.
+- Search is good, not perfect. On a real history of 118 experiments with terse notes, it
+  found a related earlier experiment in the top 5 for 61% of plans.
+- More agents don't automatically make the work faster. Whether parallel work pays off
+  depends on how expensive checks are and how independent the work is, so measure it.
 
 ## Repository layout
 
 ```
-arpp.py          entry point: python3 arpp.py <command>
-arpp/            the coordinator, a stdlib-only package (start at arpp/__init__.py)
-program.md       short shared instructions for every agent  ← you edit this
-guide/           details agents read with `arpp help <topic>` ← and these
-roles/           one instruction file per role              ← and these
-research.toml    goal, metric, fixtures, budget, roles      ← and this
-evaluate.py      example evaluator (TSP)                    ← replace for your task
-target/          example code the agents improve            ← replace for your task
-tools/embed.py   local embedding model for semantic search (run via uv)
-tests/           end-to-end workflow tests
-docs/diagrams/   TikZ sources for the figures (./build.sh)
+arpp.py              entry point: python3 arpp.py <command> (or python3 -m arpp)
+arpp/core/           what any team of agents needs (start at arpp/__init__.py)
+arpp/research/       the research profile
+arpp/tasks/          the tasks profile
+examples/tsp/        a research project: evaluator, target, arpp.toml, program.md, roles/
+examples/markdown/   a tasks project: target with tests, arpp.toml, program.md, roles/, backlog.sh
+tests/               end-to-end tests: python3 -m unittest discover tests
+docs/diagrams/       TikZ sources for the figures (./build.sh)
 ```
 
-At runtime arpp creates `.arpp/` (ledger, immutable versions and candidates, cached scores
-and embeddings, generated views), `work/` (one private workspace per agent, a scratch folder
-each in `work/.scratch/`, `work/.auto/` for automatic re-checks). Both are git-ignored.
-Downloaded models live in `~/.cache/arpp/models`.
+In a project, arpp creates `.arpp/` (the ledger, immutable versions and candidates, check
+results, the embedding cache, generated views, and `history.git`) and `work/` (one workspace
+per agent and a scratch folder each in `work/.scratch/`). Downloaded models live in
+`~/.cache/arpp/models`.
 
-The code history is also kept as a git repository, `.arpp/history.git`: every accepted
-version is a commit on `main` (tagged `v0`, `v1`, ...), and every evaluated candidate is a
-commit on `refs/candidates/<exp>-r<n>` whose parent is the version it was built on. Browse it
-with ordinary git, or push it somewhere to share it:
+The history repository has every accepted version as a commit on `main` (tagged `v0`, `v1`,
+...) and every checked candidate on `refs/candidates/<id>-r<n>`, its parent being the version
+it was built on:
 
 ```bash
 git --git-dir .arpp/history.git log --oneline main
@@ -605,33 +542,39 @@ git --git-dir .arpp/history.git push <remote> main --tags
 ```
 
 <details>
-<summary>Code tour: the arpp package</summary>
+<summary>All commands</summary>
 
-arpp is a standard-library-only package of short modules, each doing one job. `python3 arpp.py`
-and `python3 -m arpp` are the same entry point.
+**For the human** (refused to launched agents):
 
-| Module | Responsibility |
+| Command | What it does |
 |---|---|
-| `paths`, `util`, `config` | where files live, small helpers, loading `research.toml` |
-| `ledger` | the append-only event log: locking, reading, appending, through the file or the server |
-| `state` | replays the log into the current state; experiment statuses and lineage |
-| `permissions` | identities, role capabilities, the lease, sub-agent rules |
-| `workspace` | snapshots, private workspaces, diffs and three-way merges |
-| `history` | versions and candidates as git commits in `.arpp/history.git` |
-| `server` | `arpp serve`: the local server that owns the ledger, and the dashboard |
-| `evaluation` | running the evaluator, verdicts, the evaluation budget |
-| `search` | word + meaning search, embeddings, tags |
-| `combine` | merging experiments, overlap and synergy checks, suggestions |
-| `experiments` | workflows shared by commands: register, combine, evaluate, automatic re-check |
-| `reports` | status, experiment pages, area and fixture pages, views, unread messages |
-| `onboarding` | agent prompts and launching runtimes |
-| `text` | splitting run-together words, for search and when text is stored |
-| `commands/` | the CLI commands, grouped by user (setup, research, lead, reading, hooks); each module declares its own arguments |
-| `cli` | argument parsing and dispatch |
+| `init` | snapshot the target as `v0`, check it, become the lead |
+| `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server and the agents in tmux |
+| `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
+| `serve [--port] [--stop]` | the local server and dashboard (`launch` starts it) |
+| `hooks install\|status\|uninstall` | Claude Code hooks that enforce the rules |
 
-Every state change is an event appended to the ledger, and `state.replay()` is the only
-place events are interpreted. A new feature is usually a new event kind in `state.py` plus
-one command.
+**For agents, in every project** (`help` lists only what the caller's role allows):
+
+| Command | Needs | What it does |
+|---|---|---|
+| `status [--full]` | — | the overview the first time, then only what changed; your unread messages |
+| `show [<id\|area\|page>] [--diff]` | — | one thing in full, or a piece of work's code change |
+| `search "<phrase>" ...` | — | ranked search over work, lessons, reviews, messages and ideas |
+| `post "<text>" [--to agent]` | — | message everyone, or one agent |
+| `idea "<one line>" --area <a> [--why]` · `idea --drop <n>` | — | write an idea down for anyone to take up |
+| `handoff <id> --to <agent> "<note>"` | handoff | pass checked work to the lead (sub-agents: to their parent) |
+| `reject <id> "<reason>" --lesson "<line>"` | author / lead | close failed work |
+| `review <id> approve\|changes "<note>"` | review | verdict on someone else's work |
+| `spawn <name> [--launch]` · `retire <agent>` | spawn | manage your sub-agents |
+| `accept <id>` · `rollback "<reason>"` | lease | adopt or revert a version |
+| `lease [take\|give <agent>\|...]` · `assign <agent> <role>` | lease | manage the lead role |
+
+**Research:** `prereg <id> --area --tags --hypothesis --criteria [--from] [--idea]`,
+`eval <id> [--full]`, `combine <new-id> <id> [<id> ...]`.
+
+**Tasks:** `task "<title>" --area [--details]`, `start <id> (--task <n> | --title --area)`,
+`check <id>`, `rebase <id>`.
 
 </details>
 

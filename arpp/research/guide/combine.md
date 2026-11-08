@@ -16,10 +16,12 @@ that fixture before handing anything off. Right after `combine`, a smoke check r
 evaluator once; if it fails, the merged changes break each other, so fix that first.
 When a version is accepted, every open experiment whose change it already contains (its
 parents, earlier re-checks, duplicates) becomes `superseded` and is closed automatically.
-So does a rival implementation: one the new version scores at least as well as on every
-fixture it improved, and that rewrote the same code. That is not a failure and needs no
-lesson; don't reject such experiments by hand. If yours merges cleanly instead, arpp asks you
-to re-check it on top, because two different improvements to one fixture often stack. If a new
+That is not a failure and needs no lesson; don't reject such experiments by hand. A rival
+implementation (the new version scores at least as well on every fixture it improved, and it
+rewrote the same code) is only proposed for closing: you and the lead are told, and the lead
+decides (`arpp reject <id> "<why>" --superseded-by <accepted id>`). If yours does something the
+fixtures don't measure, tell the lead. If yours merges cleanly instead, arpp asks you to
+re-check it on top, because two different improvements to one fixture often stack. If a new
 version is accepted while your result waits, re-check it on top with
 `arpp combine <exp>-on-<version> <exp>`.
 

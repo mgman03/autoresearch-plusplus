@@ -88,20 +88,21 @@ def cmd_accept(args, cfg):
         parents = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
         superseded = parents + [x for x in already_included(s, v, args.exp) if x not in parents]
         rivals, may_stack = prof.redundant(cfg, s, e, v)
-        cover = {x: f for x, f in rivals.items() if x not in superseded}
+        rivals = {x: f for x, f in rivals.items() if x not in superseded}
         may_stack = {x: f for x, f in may_stack.items() if x not in superseded}
         summary = next((e[k] for k in ("hypothesis", "title") if e.get(k)), "")
         commit = history.record_version(v, version_dir(v), f"accept {args.exp} by {e['agent']}: {summary}",
                                         agent, candidate=f"refs/candidates/{Path(last['candidate']).name}")
         append("accept", agent, exp=args.exp, version=v, hash=h, commit=commit, previous=base_v, author=e["agent"],
-               approvals=approvals, override=args.override, superseded=superseded + list(cover), covered=cover,
+               approvals=approvals, override=args.override, superseded=superseded, rivals=rivals,
                may_stack=may_stack, **data)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     if superseded:
         print(f"superseded (their changes are now part of {v}): {', '.join(superseded)}")
-    if cover:
-        print(f"superseded (rivals: {v} scores at least as well on every fixture they improved, and they change "
-              f"the same code; their authors are told): " + ", ".join(cover))
+    for x, fixtures in rivals.items():
+        print(f"proposal: {x} looks like a rival ({v} scores at least as well on {', '.join(fixtures)}, and it changes "
+              f"the same code; its author is told). To close it: "
+              f"arpp reject {x} \"rival of {args.exp}\" --superseded-by {args.exp}")
     if may_stack:
         print(f"{v} is as good on the fixtures these improved, but their changes merge cleanly, so they may "
               f"stack; their authors are asked to re-check or reject: " + ", ".join(may_stack))
@@ -187,7 +188,7 @@ def cmd_assign(args, cfg):
 
 
 def register(add):
-    p = add("accept", cmd_accept, "lease holder: gates + holdout check, then adopt as the next version")
+    p = add("accept", cmd_accept, "lease holder: final checks, then adopt as the next version")
     p.add_argument("exp")
     p.add_argument("--override", help="bypass verdict/review gates, recording why")
     p = add("rollback", cmd_rollback, "lease holder: return to an earlier version")

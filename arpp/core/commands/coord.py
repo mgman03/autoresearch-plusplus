@@ -104,9 +104,17 @@ def cmd_reject(args, cfg):
             raise Fail("only the author, its parent or the lease holder can reject")
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
-        text, raw = tidy_fields(cfg, {"reason": args.reason, "lesson": args.lesson})
-        append("reject", agent, exp=args.exp, **text, **({"raw": raw} if raw else {}))
-    print(f"rejected {args.exp}: recorded so nobody repeats it blindly")
+        by = args.superseded_by
+        if by and by not in s["experiments"]:
+            raise Fail(f"no work called {by}")
+        if not by and not args.lesson:
+            raise Fail("a failure needs --lesson \"<one line others should know>\" (or --superseded-by <id> when "
+                       "other work already does the job)")
+        text, raw = tidy_fields(cfg, {"reason": args.reason, "lesson": args.lesson or ""})
+        append("reject", agent, exp=args.exp, **text, **({"superseded_by": by} if by else {}),
+               **({"raw": raw} if raw else {}))
+    print(f"closed {args.exp} as superseded by {by} (not a failure)" if by
+          else f"rejected {args.exp}: recorded so nobody repeats it blindly")
 
 
 def cmd_post(args, cfg):
@@ -130,7 +138,8 @@ def register(add):
     p = add("reject", cmd_reject, "close a piece of work as failed, with the reason and the lesson")
     p.add_argument("exp")
     p.add_argument("reason", help="what happened")
-    p.add_argument("--lesson", required=True, help="one line others should know before trying something similar")
+    p.add_argument("--lesson", help="one line others should know before trying something similar")
+    p.add_argument("--superseded-by", metavar="ID", help="not a failure: this other work already does the job")
     p = add("idea", cmd_idea, "write an idea down for anyone to take up later (or --drop <n> one of yours)")
     p.add_argument("text", nargs="?")
     p.add_argument("--area")

@@ -169,7 +169,15 @@ def _accept(s, ev):
         parent = s["experiments"][p]
         if parent["status"] not in CLOSED:
             parent["status"], parent["superseded_by"] = "superseded", ev["exp"]
-    for p, fixtures in (ev.get("covered") or {}).items():
+    for p, fixtures in (ev.get("rivals") or {}).items():          # proposed only: the lead decides
+        x = s["experiments"][p]
+        x["rival_of"] = {"exp": ev["exp"], "fixtures": fixtures}
+        s["messages"].append({"ts": ev["ts"], "seq": ev["seq"], "kind": "msg", "agent": ev["agent"],
+                              "to": x["agent"], "exp": p, "text": f"{p} looks like a rival of {ev['exp']}, accepted as "
+                                      f"{ev['version']}: it scores at least as well on {', '.join(fixtures)} and changes "
+                                      f"the same code. The lead may close {p} as superseded; if it does something the "
+                                      f"fixtures don't measure, say so (arpp post --to {ev['agent']})"})
+    for p, fixtures in (ev.get("covered") or {}).items():          # older ledgers closed rivals at once
         x = s["experiments"][p]
         x["covered"] = fixtures
         s["messages"].append({"ts": ev["ts"], "seq": ev["seq"], "kind": "msg", "agent": ev["agent"],
@@ -187,7 +195,10 @@ def _accept(s, ev):
 
 def _reject(s, ev):
     e = s["experiments"][ev["exp"]]
-    e.update(status="rejected", reason=ev["reason"], lesson=ev.get("lesson", ""))
+    if ev.get("superseded_by"):                  # closed because other work does the job: not a failure
+        e.update(status="superseded", superseded_by=ev["superseded_by"], reason=ev["reason"])
+    else:
+        e.update(status="rejected", reason=ev["reason"], lesson=ev.get("lesson", ""))
     s["decisions"].append(ev)
 
 
@@ -276,6 +287,8 @@ def decision_text(d):
     if d["kind"] == "accept":
         dev = f" (dev {fmt(d['dev_improvement'], True)})" if d.get("dev_improvement") is not None else ""
         return f"ACCEPTED {d['exp']} as {d['version']}{dev}"
+    if d["kind"] == "reject" and d.get("superseded_by"):
+        return f"closed {d['exp']} as superseded by {d['superseded_by']}: {d['reason']}"
     if d["kind"] == "reject":
         return f"rejected {d['exp']}: {d['reason']}"
     return f"rolled back to {d['version']}: {d.get('reason', '')}"

@@ -143,24 +143,29 @@ class Combine(unittest.TestCase):
         self.assertNotIn("superseded", self.arpp("lead", "show", "E").split("**Status:**")[-1].split("\n")[0])
         self.assertNotIn("failed", self.arpp("lead", "show", "area-b2").lower().split("accepted")[0])
 
-    def test_accept_closes_rival_implementations_by_score(self):
+    def test_accept_proposes_closing_rival_implementations(self):
         self.experiment("alice", "A", "area-a", "a.txt")                                   # fa 1 -> 2
         self.experiment("bob", "R", "area-r", "a.txt", new="line2 also GOOD\n")            # rival: same line, fa 2
         self.experiment("bob", "R2", "area-r2", "a.txt", new="line2 GOOD GOOD\n")          # same line, fa 3: better
         self.experiment("bob", "S", "area-s", "a.txt", old="line10\n", new="line10 GOOD\n")  # elsewhere: may stack
         self.experiment("bob", "B", "area-b", "b.txt")                                     # fb: something else
         out = self.arpp("lead", "accept", "A")
-        self.assertIn("superseded (rivals: v1 scores at least as well on every fixture they improved, and they "
-                      "change the same code; their authors are told): R\n", out)
+        self.assertIn("proposal: R looks like a rival (v1 scores at least as well on fa, and it changes the same "
+                      "code; its author is told). To close it: arpp reject R \"rival of A\" --superseded-by A", out)
+        self.assertNotIn("R2 looks like", out)
         self.assertIn("their changes merge cleanly, so they may stack; their authors are asked to re-check or "
                       "reject: S", out)
-        self.assertIn("Superseded by:** A (the version accepted with it scores at least as well on fa)",
-                      self.arpp("lead", "show", "R"))
-        for still_open in ("R2", "S", "B"):
+        for still_open in ("R", "R2", "S", "B"):                                       # nothing is closed by itself
             self.assertNotIn("superseded", self.arpp("lead", "show", still_open).split("**Status:**")[1].split("\n")[0])
         inbox = self.arpp("bob", "status")
-        self.assertIn("closed R as superseded: v1 scores at least as well on fa", inbox)
+        self.assertIn("R looks like a rival of A, accepted as v1", inbox)
         self.assertIn("v1 is already as good as S on fa, but your change merges cleanly", inbox)
+        # the lead decides: closing as superseded needs no lesson and is not a failure
+        self.arpp("lead", "reject", "R", "no reason given", ok=False)                   # a plain reject needs a lesson
+        self.assertIn("closed R as superseded by A", self.arpp("lead", "reject", "R", "rival of A", "--superseded-by", "A"))
+        self.assertIn("**Status:** superseded", self.arpp("lead", "show", "R"))
+        self.assertNotIn("failed", self.arpp("lead", "show", "area-r").split("## Failed attempts")[1].split("##")[0]
+                         .replace("- none", ""))
 
     def test_status_shows_only_what_changed_since_the_last_look(self):
         first = self.arpp("bob", "status")
