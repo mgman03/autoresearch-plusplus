@@ -133,15 +133,37 @@ def changed_views_since(offset):
 SERVER_SIDE = False   # set in the `arpp serve` process, which uses the file directly
 
 
+def remote():
+    """(host, port) from ARPP_SERVER=host:port, for agents on another machine; else None."""
+    addr = os.environ.get("ARPP_SERVER", "")
+    if ":" not in addr:
+        return None
+    host, _, port = addr.rpartition(":")
+    try:
+        return host.strip("[]"), int(port)
+    except ValueError:
+        raise Fail(f"ARPP_SERVER={addr!r}: expected host:port") from None
+
+
 class Client:
-    """One connection to `arpp serve`: newline-delimited JSON requests and replies."""
+    """One connection to `arpp serve`: newline-delimited JSON requests and replies. Over TCP
+    (ARPP_SERVER=host:port) the first request presents the agent's ARPP_TOKEN."""
 
     def __init__(self, timeout=None):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(0.5)
-        self.sock.connect(str(SERVER_SOCK))
+        addr = remote()
+        if addr:
+            try:
+                self.sock = socket.create_connection(addr, timeout=5)
+            except OSError as e:
+                raise Fail(f"can't reach arpp serve at {addr[0]}:{addr[1]} (ARPP_SERVER): {e}") from None
+        else:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(0.5)
+            self.sock.connect(str(SERVER_SOCK))
         self.sock.settimeout(timeout)
         self.f = self.sock.makefile("rwb")
+        if addr:
+            self.call("hello", token=os.environ.get("ARPP_TOKEN", ""))
 
     def call(self, op, **args):
         try:
@@ -182,6 +204,8 @@ def via_server(op, fallback, **args):
     try:
         return c.call(op, **args)
     except ServerGone:
+        if remote():                    # the file may be on a filesystem whose locks can't be trusted
+            raise
         _client[:] = [None]
         return fallback()
 
@@ -190,6 +214,8 @@ def client():
     """The connection to a running server, or None to use the file."""
     if SERVER_SIDE or os.environ.get("ARPP_SERVER") == "off":
         return None
+    if not _client and remote():
+        _client.append(Client())        # no file fallback for a remote agent: fail loudly instead
     if not _client:
         c = None
         if SERVER_SOCK.exists():

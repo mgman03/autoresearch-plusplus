@@ -62,6 +62,51 @@ class ServerCombine(test_combine.Combine):
         return subprocess.run([sys.executable, "-c", "from arpp.core import ledger; print(ledger.file_verify_chain())"],
                               cwd=self.dir, capture_output=True, text=True, check=True).stdout.strip()
 
+    def test_agents_on_other_machines_connect_over_tcp_with_a_token(self):
+        self.server.send_signal(signal.SIGTERM)
+        self.server.wait(timeout=10)
+        self.log.close()
+        tcp = free_port()
+        self.log = open(self.dir / "server.log", "a")
+        self.server = subprocess.Popen([sys.executable, "arpp.py", "serve", "--port", "0", "--listen", f"127.0.0.1:{tcp}"],
+                                       cwd=self.dir, stdout=self.log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            if self.requests() is not None:
+                break
+            time.sleep(0.05)
+        out = subprocess.run([sys.executable, "arpp.py", "remote", "alice"], cwd=self.dir, capture_output=True,
+                             text=True, check=True, env={k: v for k, v in os.environ.items() if k != "ARPP_TOKEN"}).stdout
+        token = out.split("ARPP_TOKEN=")[1].split()[0]
+        far = {**os.environ, "ARPP_SERVER": f"127.0.0.1:{tcp}", "ARPP_TOKEN": token, "ARPP_AGENT": "alice"}
+        before = self.requests()
+        run = subprocess.run([sys.executable, "arpp.py", "post", "from afar"], cwd=self.dir, env=far,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.ledger_events()[-1]["text"], "from afar")
+        self.assertGreater(self.requests(), before + 2)
+
+        def ask(*reqs):
+            with socket.create_connection(("127.0.0.1", tcp)) as s, s.makefile("rw") as f:
+                out = []
+                for r in reqs:
+                    f.write(json.dumps(r) + "\n")
+                    f.flush()
+                    out.append(json.loads(f.readline()))
+                return out
+        self.assertIn("present your ARPP_TOKEN", ask({"op": "events"})[0]["error"])
+        self.assertIn("not valid", ask({"op": "hello", "token": "guess"})[0]["error"])
+        hello, as_bob, stop = ask({"op": "hello", "token": token},
+                                  {"op": "append", "kind": "msg", "agent": "bob", "data": {"text": "x"}},
+                                  {"op": "shutdown"})
+        self.assertEqual(hello["result"], {"agent": "alice"})
+        self.assertIn("you are alice", as_bob["error"])
+        self.assertIn("only be stopped from its own machine", stop["error"])
+        # an unreachable server is an error, never a silent switch to the (maybe unlockable) file
+        gone = subprocess.run([sys.executable, "arpp.py", "post", "lost"], cwd=self.dir, capture_output=True, text=True,
+                              env={**far, "ARPP_SERVER": f"127.0.0.1:{free_port()}"})
+        self.assertNotEqual(gone.returncode, 0)
+        self.assertIn("can't reach arpp serve", gone.stderr)
+
     def test_commands_go_through_the_server(self):
         before = self.requests()
         self.arpp("alice", "post", "hello")

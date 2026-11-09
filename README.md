@@ -461,6 +461,20 @@ socket instead of opening the ledger file itself. What that adds:
 If the server isn't running, or dies, commands go back to the file. Both take the same file
 lock, so nothing is lost or written twice. Agents can't start or stop it.
 
+**Agents on other machines.** If the project directory is shared over a network filesystem
+(NFS, SMB), agents elsewhere can join through the server, which then does every ledger write
+itself, so it doesn't matter that such filesystems' file locks can't be trusted:
+
+```bash
+arpp serve --listen 0.0.0.0:8766     # or [server] listen = "0.0.0.0:8766"
+arpp remote carol                    # prints the exports that start carol on the other machine
+```
+
+A TCP connection must first show an agent's token, can then act only as that agent (or its
+sub-agents) and can't stop the server. A remote agent never falls back to the file: if the
+server is unreachable, its commands fail. The connection isn't encrypted, so use a trusted
+network or an SSH tunnel. Without a shared directory this doesn't work yet (see Limitations).
+
 ## What is enforced, and how
 
 arpp is a command-line tool, so agents could ignore it. Three layers keep that from mattering:
@@ -561,9 +575,9 @@ accept, extra sections for the status and pages, and `help` pages. Add it to
 
 ## Limitations
 
-- All agents run on one machine, or on a shared filesystem with working `flock`. The server
-  only listens locally; serving agents on other machines would need a TCP listener checking
-  the agents' tokens, with code moving through `.arpp/history.git`.
+- All agents share one project directory: on one machine, or on several through a network
+  filesystem plus `arpp serve --listen`. Without a shared directory, workspaces and versions
+  would have to move through `.arpp/history.git`; that isn't built.
 - Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
   All agents run as the same OS user, so a determined one could read another's token or
   write files directly. For hard guarantees, run each agent in its own container.

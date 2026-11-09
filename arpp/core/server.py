@@ -10,9 +10,13 @@ The dashboard (http://127.0.0.1:<port>/, [server] port) shows `arpp status`, ref
 few seconds; /status.txt is the same as text and /events?since=<byte offset> the raw events.
 It binds to localhost only and changes nothing.
 
-Everything runs on one machine for now. Serving agents on other machines would need a TCP
-listener with the agents' tokens as authentication, and the code moved through
-.arpp/history.git instead of the shared directories.
+With --listen HOST:PORT ([server] listen) the server also takes TCP connections, for agents
+on other machines that share the project directory over a network filesystem (NFS, SMB) whose
+file locks can't be trusted: every ledger write then goes through this one process. Such a
+connection must first present an agent's token (`arpp remote NAME` issues one) and can then
+only append as that agent or its sub-agents, and can't stop the server. The traffic is not
+encrypted: use it on a trusted network or through an SSH tunnel. Without a shared filesystem,
+code would also have to move through .arpp/history.git; that isn't built.
 """
 import bisect
 import contextlib
@@ -84,16 +88,43 @@ class Ledger:
         return ledger.file_size()
 
 
+def check_remote(holder, req):
+    """What a TCP connection may do, once it presented the token of `holder`."""
+    op = req.get("op")
+    if holder is None:
+        if op != "hello":
+            raise Fail("present your ARPP_TOKEN first (set ARPP_TOKEN; `arpp remote NAME` issues one)")
+        from .permissions import tokens, _digest
+        import secrets
+        digest = _digest(req.get("token") or "")
+        name = next((n for n, d in tokens().items() if secrets.compare_digest(d, digest)), None)
+        if not name:
+            raise Fail("ARPP_TOKEN is not valid here (not issued by this project, or replaced since)")
+        return name
+    if op == "shutdown":
+        raise Fail("the server can only be stopped from its own machine")
+    if op == "append" and req.get("agent") != holder and not str(req.get("agent")).startswith(holder + "/"):
+        raise Fail(f"you are {holder}; you can't act as {req.get('agent')}")
+    return holder
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         lock_file = None
+        holder = None                      # over TCP: the agent whose token this connection showed
+        tcp = isinstance(self.server, RemoteServer)
         try:
             for line in self.rfile:
                 req = json.loads(line)
                 op = req.get("op")
                 self.server.state.requests += 1
                 try:
-                    if op == "lock":
+                    if tcp:
+                        known = holder
+                        holder = check_remote(holder, req)
+                    if tcp and known is None:
+                        result = {"agent": holder}
+                    elif op == "lock":
                         if lock_file is None:
                             STATE.mkdir(exist_ok=True)
                             lock_file = open(LOCK, "a")
@@ -127,7 +158,7 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         """A client that went away mid-request (killed, timed out) is normal, not an error."""
         if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
             return
-        super().handle_error(request, client_address)
+        socketserver.BaseServer.handle_error(self, request, client_address)
 
     def __init__(self, state):
         self.state = state
@@ -156,6 +187,27 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             threading.Thread(target=self.shutdown, daemon=True).start()
             return True
         raise Fail(f"unknown request {op!r}")
+
+
+class RemoteServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """The same requests over TCP, for agents on other machines; see the module docstring."""
+    daemon_threads = True
+    allow_reuse_address = True
+    handle_error = LedgerServer.handle_error
+
+    def __init__(self, state, addr):
+        self.state = state
+        super().__init__(addr, Handler)
+
+    op = LedgerServer.op
+
+
+def parse_listen(text):
+    host, _, port = text.rpartition(":")
+    try:
+        return host.strip("[]") or "0.0.0.0", int(port)
+    except ValueError:
+        raise Fail(f"--listen {text!r}: expected HOST:PORT, e.g. 0.0.0.0:8766") from None
 
 
 # ---------------------------------------------------------------- dashboard
@@ -244,7 +296,7 @@ def summarise_in_background(state, stop):
             print(f"arpp serve: background summary failed: {type(e).__name__}: {e}", flush=True)
 
 
-def serve(port):
+def serve(port, listen=None):
     ledger.SERVER_SIDE = True
     if running():
         raise Fail(f"arpp serve is already running ({SERVER_SOCK})")
@@ -259,10 +311,16 @@ def serve(port):
         web.daemon_threads = True
         web.state = state
         threading.Thread(target=web.serve_forever, daemon=True).start()
+    tcp = None
+    if listen:
+        tcp = RemoteServer(state, parse_listen(listen))
+        threading.Thread(target=tcp.serve_forever, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=summarise_in_background, args=(state, stop), daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     where = f"; dashboard on http://127.0.0.1:{web.server_address[1]}/" if web else ""
+    if tcp:
+        where += f"; agents with a token on {tcp.server_address[0]}:{tcp.server_address[1]}"
     print(f"arpp serve: ledger on {SERVER_SOCK}{where} (Ctrl-C stops it)", flush=True)
     try:
         srv.serve_forever()
@@ -273,6 +331,9 @@ def serve(port):
         srv.server_close()
         if web:
             web.shutdown()
+        if tcp:
+            tcp.shutdown()
+            tcp.server_close()
         with contextlib.suppress(FileNotFoundError):
             SERVER_SOCK.unlink()
     print("arpp serve: stopped")

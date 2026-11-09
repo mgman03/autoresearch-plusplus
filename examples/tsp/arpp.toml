@@ -166,6 +166,9 @@ manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool
 # and serves a read-only dashboard on http://127.0.0.1:<port>/ (0: no dashboard).
 autostart = true
 port = 8765
+# Agents on other machines sharing this directory (NFS, SMB) connect over TCP with a token
+# from `arpp remote NAME`; "" listens locally only.
+listen = ""
 
 # ---------------------------------------------------------------- search
 [search]

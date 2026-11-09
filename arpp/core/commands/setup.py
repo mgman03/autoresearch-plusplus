@@ -183,7 +183,28 @@ def cmd_serve(args, cfg):
         print("arpp serve: asked to stop")
         return
     port = cfg["server"]["port"] if args.port is None else args.port
-    server.serve(port or None)
+    server.serve(port or None, args.listen or cfg["server"]["listen"] or None)
+
+
+def cmd_remote(args, cfg):
+    """Issue a token for an agent that runs on another machine and print how to start it there."""
+    import os
+    if os.environ.get("ARPP_TOKEN"):
+        raise Fail("agents can't issue tokens; run `arpp remote` yourself, outside an agent session")
+    check_name(args.name)
+    require_init()
+    token = issue_token(args.name)
+    addr = cfg["server"]["listen"] or "<this-host>:<port>"
+    host = addr.rpartition(":")[0]
+    if host in ("", "0.0.0.0", "::"):
+        addr = "<this-host>:" + addr.rpartition(":")[2]
+    print(f"On the other machine, with this project at the same path on a shared filesystem, start "
+          f"{args.name} with:\n")
+    print(f"  export ARPP_ROOT={shlex.quote(str(ROOT))} ARPP_AGENT={args.name} ARPP_SERVER={addr}")
+    print(f"  export ARPP_TOKEN={token}")
+    print("\nand run `arpp serve --listen HOST:PORT` here (or set [server] listen). The token replaces any "
+          f"earlier one for {args.name}; keep it secret. The connection is not encrypted: use a trusted "
+          "network or an SSH tunnel (`ssh -L PORT:localhost:PORT here`, then ARPP_SERVER=localhost:PORT).")
 
 
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
@@ -239,6 +260,10 @@ def register(add):
     p = add("serve", cmd_serve, "run the local server that owns the ledger, with a dashboard (launch starts it)")
     p.add_argument("--port", type=int, help="dashboard port (default [server] port; 0: no dashboard)")
     p.add_argument("--stop", action="store_true", help="stop a running server")
+    p.add_argument("--listen", metavar="HOST:PORT",
+                   help="also take agents on other machines over TCP (they need a token: `arpp remote`)")
+    p = add("remote", cmd_remote, "issue a token for an agent on another machine sharing this directory")
+    p.add_argument("name")
     p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
     p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
     p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)
