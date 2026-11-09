@@ -193,7 +193,12 @@ def cmd_remote(args, cfg):
         raise Fail("agents can't issue tokens; run `arpp remote` yourself, outside an agent session")
     check_name(args.name)
     require_init()
-    token = issue_token(args.name)
+    with locked():                       # an agent with a token can't join by itself, so join it here
+        s = replay()
+        me = s["agents"].get(args.name)
+        if not me or me["retired"]:
+            print(f"{args.name} joined as {join_agent(cfg, s, args.name, args)}")
+        token = issue_token(args.name)
     addr = cfg["server"]["listen"] or "<this-host>:<port>"
     host = addr.rpartition(":")[0]
     if host in ("", "0.0.0.0", "::"):
@@ -204,7 +209,8 @@ def cmd_remote(args, cfg):
     print(f"  export ARPP_TOKEN={token}")
     print("\nand run `arpp serve --listen HOST:PORT` here (or set [server] listen). The token replaces any "
           f"earlier one for {args.name}; keep it secret. The connection is not encrypted: use a trusted "
-          "network or an SSH tunnel (`ssh -L PORT:localhost:PORT here`, then ARPP_SERVER=localhost:PORT).")
+          "network or an SSH tunnel (`ssh -L PORT:localhost:PORT here`, then ARPP_SERVER=localhost:PORT). "
+          f"Then start any agent there and have it begin with `arpp next`.")
 
 
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
@@ -264,6 +270,8 @@ def register(add):
                    help="also take agents on other machines over TCP (they need a token: `arpp remote`)")
     p = add("remote", cmd_remote, "issue a token for an agent on another machine sharing this directory")
     p.add_argument("name")
+    p.add_argument("--role", help="its role, if it hasn't joined yet (default: from [[agents]] or the profile)")
+    p.set_defaults(reset=False)
     p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
     p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
     p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

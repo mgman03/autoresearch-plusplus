@@ -106,6 +106,14 @@ class ServerCombine(test_combine.Combine):
                               env={**far, "ARPP_SERVER": f"127.0.0.1:{free_port()}"})
         self.assertNotEqual(gone.returncode, 0)
         self.assertIn("can't reach arpp serve", gone.stderr)
+        # a newcomer is joined by `remote`, since an agent holding a token can't join by itself
+        out = subprocess.run([sys.executable, "arpp.py", "remote", "carol"], cwd=self.dir, capture_output=True,
+                             text=True, env={k: v for k, v in os.environ.items() if k != "ARPP_TOKEN"})
+        self.assertIn("carol joined as", out.stdout, out.stderr)
+        carol = {**far, "ARPP_AGENT": "carol", "ARPP_TOKEN": out.stdout.split("ARPP_TOKEN=")[1].split()[0]}
+        run = subprocess.run([sys.executable, "arpp.py", "post", "hi from carol"], cwd=self.dir, env=carol,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_commands_go_through_the_server(self):
         before = self.requests()
