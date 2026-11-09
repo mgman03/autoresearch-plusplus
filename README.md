@@ -511,7 +511,9 @@ files, so nothing goes out by surprise; what was shared once stays in the git hi
 copy is at another commit, it is brought up to date before the command runs, so an agent
 always works with the newest config and checks. Versions are immutable and fetched by name
 when needed. Checks run where the agent is; the lead re-checks at accept on its own machine.
-A directory shared over NFS or SMB works too: export `ARPP_ROOT`, `ARPP_AGENT`, `ARPP_SERVER`
+Tested with a private GitHub repo over HTTPS (every push and fetch adds a few seconds to a
+check or an accept), with the lead's history over ssh, and with the agent in a Docker
+container. Both sides need git access to the remote. A directory shared over NFS or SMB works too: export `ARPP_ROOT`, `ARPP_AGENT`, `ARPP_SERVER`
 and `ARPP_TOKEN` there instead of connecting.
 
 **Agents in containers.** A container is just another machine. This ran in testing, with
