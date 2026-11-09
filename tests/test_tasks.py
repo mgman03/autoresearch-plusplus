@@ -196,6 +196,25 @@ class Tasks(unittest.TestCase):
         out = self.arpp("rita", "next", "--wait", "1")
         self.assertIn("Nothing for rita after waiting 1 s", out)
 
+    def test_a_loop_session_that_finished_its_piece_is_told_to_end(self):
+        import os
+        self.arpp("lead", "task", "sub() adds instead of subtracting", "--area", "arithmetic")
+        self.arpp("lead", "task", "add mul()", "--area", "features")
+        # launch --loop marks where the session began; `wait` moves the mark between sessions
+        (self.dir / ".arpp" / "wait-alice").write_text(str((self.dir / ".arpp" / "ledger.jsonl").stat().st_size))
+        loop = {**os.environ, "ARPP_LOOP": "1"}
+        run = lambda *a: subprocess.run([sys.executable, "arpp.py", "--as", "alice", *a], cwd=self.dir, env=loop,
+                                        capture_output=True, text=True).stdout
+        out = run("next", "--wait", "5")
+        exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
+        self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        run("check", exp)
+        run("handoff", exp, "--to", "lead", "fixed")
+        out = run("next", "--wait", "5")
+        self.assertIn(f"You finished a piece of work this session (handed off {exp})", out)
+        self.assertIn("- #2 features: add mul()", self.arpp("lead", "status"))   # task #2 is still free...
+        self.assertIn("task #2", self.arpp("alice", "next"))               # ...and outside a loop, next hands it out
+
     def test_next_waits_with_blocked_tasks_and_hands_out_reviews_first(self):
         (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")
         self.arpp("lead", "task", "escape link hrefs", "--area", "links")

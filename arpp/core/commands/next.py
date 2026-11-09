@@ -160,9 +160,32 @@ def waiting_on(s, agent):
             else "no unclaimed work fits your role right now")
 
 
+FINISHED = {"handoff": "handed off", "review": "reviewed", "accept": "accepted", "reject": "closed"}
+
+
+def finished_this_session(agent):
+    """In a `launch --loop` session: what the agent already finished since the session began.
+    One piece per session keeps every session's context small; the loop starts the next one."""
+    import os
+    from ..ledger import events_since
+    from ..paths import STATE
+    from ..util import slug
+    marker = STATE / f"wait-{slug(agent)}"
+    if not os.environ.get("ARPP_LOOP") or not marker.exists():
+        return None
+    done = [f"{FINISHED[e['kind']]} {e.get('exp', '')}".strip() for e in events_since(int(marker.read_text()))
+            if e.get("agent") == agent and e.get("kind") in FINISHED]
+    return ", ".join(done) or None
+
+
 def cmd_next(args, cfg):
     agent = require_agent(args)
     require_init()
+    done = finished_this_session(agent)
+    if done:
+        print(f"You finished a piece of work this session ({done}). End the session now: the next one starts "
+              f"with a fresh context, and `arpp next` there gives you the next piece.")
+        return
     deadline = time.time() + args.wait
     announced, races = False, 0
     while True:

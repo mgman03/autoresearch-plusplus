@@ -61,6 +61,8 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
                  f"under {QUICK_EXIT} s ($fails in a row): the runtime may be failing (crash, usage limit); waiting "
                  f"$pause s\"; sleep $pause; else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
+    if loop:
+        secret += " ARPP_LOOP=1"
     return (f"cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
             f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
 

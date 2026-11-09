@@ -140,6 +140,23 @@ def cmd_retire(args, cfg):
     print(f"retired {args.target}; its claims are released, its experiments stay in the ledger")
 
 
+def open_watch(session):
+    """A tmux window following the team (`arpp watch`), unless the session has one already."""
+    import subprocess
+    have = subprocess.run(["tmux", "list-windows", "-t", session, "-F", "#W"], capture_output=True, text=True).stdout
+    if "watch" not in have.split():
+        tmux_open(session, "watch", f"cd {shlex.quote(str(ROOT))} && {ARPP} watch")
+
+
+def mark_session_start(names, loop):
+    """Where each loop session begins in the ledger (`wait` moves it on between sessions), so `next`
+    can tell an agent that finished its piece to end the session instead of taking more."""
+    if loop:
+        here = size()
+        for name in names:
+            (STATE / f"wait-{slug(name)}").write_text(str(here))
+
+
 def cmd_launch(args, cfg):
     require_init()
     if remote.connected():                # a machine set up by `arpp connect`: start its one agent
@@ -152,9 +169,11 @@ def cmd_launch(args, cfg):
         if args.print:
             print(f"# {me}\n{c}\n")
             return
+        mark_session_start([me], args.loop)
         tmux_open(args.session, me, c)
-        print(f"launched {me} in tmux session '{args.session}': tmux attach -t {args.session}; "
-              "follow along with `arpp watch`")
+        open_watch(args.session)
+        print(f"launched {me} in tmux session '{args.session}' (window 'watch' follows the team): "
+              f"tmux attach -t {args.session}")
         return
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
@@ -183,10 +202,12 @@ def cmd_launch(args, cfg):
             time.sleep(0.1)
         port = cfg["server"]["port"]
         print("started arpp serve" + (f"; dashboard on http://127.0.0.1:{port}/" if port else ""))
+    mark_session_start([name for name, _ in cmds], args.loop)
     for name, c in cmds:
         tmux_open(args.session, name, c)
-    print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}; "
-          "follow along with `arpp watch`")
+    open_watch(args.session)
+    print(f"launched {len(cmds)} agents in tmux session '{args.session}' (window 'watch' follows the team): "
+          f"tmux attach -t {args.session}")
     claude_settings = ROOT / ".claude" / "settings.json"
     if any(a.get("runtime") == "claude" for a in roster) and (
             not claude_settings.exists() or "hook session-start" not in claude_settings.read_text()):
