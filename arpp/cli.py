@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __doc__ as package_doc
-from .core import ledger, profile
+from .core import ledger, profile, remote
 from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup
 from .core.config import load_config
 from .core.paths import ROOT
@@ -92,7 +92,7 @@ HUMAN = {"init", "join", "launch", "hooks", "serve", "remote"}   # set the proje
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote"}   # commands whose output is the notice, or machine-read
+QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):
@@ -144,9 +144,15 @@ def main(argv=None):
     asks_help = bool({"help", "-h", "--help"} & set(argv))
     args = build_parser(commands_for(argv) if asks_help else None).parse_args(argv)
     try:
+        if args.cmd == "connect":                 # sets a project up, so it can't need one
+            remote.cmd_connect(args)
+            return 0
+        remote.load_env()
         holder = token_holder()
-        if holder and args.cmd in HUMAN:
+        if holder and args.cmd in HUMAN and not (args.cmd == "launch" and remote.connected()):
             raise Fail(f"`{args.cmd}` is for the human running the project, not for agents ({holder})")
+        if holder and remote.connected():
+            remote.sync({**ledger.client().info, "agent": holder})
         cfg = load_config()
         if holder and ledger.remote():
             ensure_remote_workspace(holder)

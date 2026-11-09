@@ -123,7 +123,8 @@ class Handler(socketserver.StreamRequestHandler):
                         known = holder
                         holder = check_remote(holder, req)
                     if tcp and known is None:
-                        result = {"agent": holder}
+                        from .remote import hello_info
+                        result = {"agent": holder, **hello_info(load_config())}
                     elif op == "lock":
                         if lock_file is None:
                             STATE.mkdir(exist_ok=True)

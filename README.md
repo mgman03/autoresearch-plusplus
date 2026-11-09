@@ -188,11 +188,12 @@ Whatever the profile, a piece of work goes through the same steps:
 1. **Plan** (`start` / `prereg`): what you will do, in which area. This claims the area and
    resets your workspace to a clean copy of the accepted version, so leftovers never leak in.
 2. **Change** the code in `work/<you>/`.
-3. **Check** (`check` / `eval`): the workspace is snapshotted (immutable, and committed to the
-   git history) and checked. The verdict comes from the check, not from the agent.
+3. **Check** (`check` / `eval`): the workspace is committed to the experiment's git branch
+   and checked. The verdict comes from the check, not from the agent.
 4. **Hand off** good work to the lead, with a note. A reviewer approves or requests changes;
    with `[review] required`, nothing is accepted without an approval.
-5. **Accept or reject.** `accept` makes the snapshot the next version. `reject` closes the
+5. **Accept or reject.** `accept` merges the work into `main` (a git merge; work based on an
+   older version is merged onto the newest and checked again first). `reject` closes the
    work with a lesson that later shows up in `search`, `show` and the status overview.
 
 When something is accepted, other open work is based on an older version. In the tasks
@@ -461,28 +462,38 @@ socket instead of opening the ledger file itself. What that adds:
 If the server isn't running, or dies, commands go back to the file. Both take the same file
 lock, so nothing is lost or written twice. Agents can't start or stop it.
 
-**Agents on other machines.** The ledger goes through the server over TCP; the code goes
-through a git remote you already have (GitHub, a bare repo over ssh, any URL git can push to):
+**Agents on other machines.** One command on the lead's machine per agent, one on the other
+machine. The ledger goes through the server over TCP, the code through git:
 
 ```toml
 [server]
-listen = "0.0.0.0:8766"          # agents elsewhere connect here
+listen = "0.0.0.0:8766"    # agents elsewhere connect here
 [git]
-remote = "git@github.com:you/project-arpp.git"   # an empty repo, used only by arpp
+remote = ""                # optional: a git URL both sides can reach (GitHub, a bare repo, ...)
 ```
 
 ```bash
-arpp serve                       # (launch starts it too)
-arpp remote carol                # joins carol, prints the exports that start her elsewhere
+# the lead's machine (arpp serve running; launch starts it)
+arpp remote carol
+#  -> arpp connect lead-host:8766 <token> --git you@lead-host:/path/to/project/.arpp/history.git
+
+# the other machine, in an empty directory (arpp installed)
+arpp connect lead-host:8766 <token> --git you@lead-host:/path/to/project/.arpp/history.git
 ```
 
-On the other machine, put a copy of the project there (`arpp.toml`, the checks and their data;
-not `.arpp/` or `work/`), set the printed variables, and start any agent. Every candidate and
-version is a commit (see `.arpp/history.git`); it is pushed before the ledger mentions it, and
-a machine that lacks one fetches it when it first needs it. Checks run where the agent is; the
-lead re-checks at accept on its own machine, as always. Instead of a git remote, a directory
-shared over NFS or SMB also works: since only the server writes the ledger, it doesn't matter
-that such filesystems' file locks can't be trusted.
+`connect` saves the address and token in `.arpp/remote.json` (later commands there need no
+exports), fetches the project files, makes carol's workspace and starts her (`--runtime`
+picks the runtime, `--no-launch` only sets up). Without `[git] remote`, the lead's own
+`.arpp/history.git` over ssh is the git remote, so no other host is needed.
+
+There is no handshake beyond the token. The server's first reply to every command carries
+the commit of the current project files (`arpp.toml`, the checks and their data: everything
+but `.arpp/` and `work/`, minus what `.gitignore` leaves out) and of `main`. If the connected
+copy is at another commit, it is brought up to date before the command runs, so an agent
+always works with the newest config and checks. Versions are immutable and fetched by name
+when needed. Checks run where the agent is; the lead re-checks at accept on its own machine.
+A directory shared over NFS or SMB works too: export `ARPP_ROOT`, `ARPP_AGENT`, `ARPP_SERVER`
+and `ARPP_TOKEN` there instead of connecting.
 
 A TCP connection must first show an agent's token, can then act only as that agent (or its
 sub-agents) and can't stop the server. A remote agent never falls back to the file: if the
@@ -530,7 +541,13 @@ propose changes are not the ones who judge them, and the CLI enforces that.
 **The ledger is the memory.** Free-form shared notes grow until no agent can read them. A
 structured, append-only log with generated summaries stays short and cheap to search. It is
 plain JSON on disk, survives agents being killed mid-write, and was stress-tested with a dozen
-agents writing at once. The code itself is also kept as git commits in `.arpp/history.git`.
+agents writing at once.
+
+**Git holds the code.** Every experiment is a branch, every check a commit on it, every
+accepted version a merge commit on `main`, and merges are git's own. Agents never run git:
+they work in plain folders and arpp commits for them, so they spend no tokens on git and
+can't merge their own work. The ledger is not in git, because it needs fast appends and to
+wake waiting agents at once.
 
 **A core and profiles.** What any team of agents needs (identities, roles, claims, plans,
 checks, reviews, handoffs, versions, merges, messages, ideas, search, status) is in
@@ -612,19 +629,20 @@ tests/               end-to-end tests: python3 tests/run.py (parallel) or python
 docs/diagrams/       TikZ sources for the figures (./build.sh)
 ```
 
-In a project, arpp creates `.arpp/` (the ledger, immutable versions and candidates, check
-results, the embedding cache, generated views, and `history.git`) and `work/` (one workspace
+In a project, arpp creates `.arpp/` (the ledger, `history.git` with the code, a cache of
+unpacked versions and candidates, check results, the embedding cache and generated views)
+and `work/` (one workspace
 per agent and a scratch folder each in `work/.scratch/`). Downloaded models live in
 `~/.cache/arpp/models`.
 
-The history repository has every accepted version as a commit on `main` (tagged `v0`, `v1`,
-...) and every checked candidate on `refs/candidates/<id>-r<n>`, its parent being the version
-it was built on:
+`.arpp/history.git` has every accepted version as a merge commit on `main` (tagged `v0`,
+`v1`, ...), every experiment as a branch `exp/<id>` with one commit per checked revision (also
+`refs/candidates/<id>-r<n>`), and the project files on `arpp/project` for connected machines:
 
 ```bash
-git --git-dir .arpp/history.git log --oneline main
-git --git-dir .arpp/history.git diff v1 refs/candidates/alice-2opt-r1
-git --git-dir .arpp/history.git push <remote> main --tags
+git --git-dir .arpp/history.git log --oneline --graph main
+git --git-dir .arpp/history.git log --first-parent exp/alice-2opt
+git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 ```
 
 <details>
@@ -637,7 +655,9 @@ git --git-dir .arpp/history.git push <remote> main --tags
 | `init` | snapshot the target as `v0`, check it, become the lead |
 | `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server and the agents in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
-| `serve [--port] [--stop]` | the local server and dashboard (`launch` starts it) |
+| `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
+| `remote <name> [--role R]` | join an agent that runs on another machine; prints its `connect` line |
+| `connect HOST:PORT <token> [--git URL] [--runtime R] [--no-launch]` | on the other machine: fetch the project and start the agent |
 | `hooks install\|status\|uninstall` | Claude Code hooks that enforce the rules |
 
 **For agents, in every project** (`help` lists only what the caller's role allows):

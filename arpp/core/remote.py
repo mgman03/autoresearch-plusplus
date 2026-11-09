@@ -1,0 +1,190 @@
+"""Agents on other machines: `arpp remote NAME` on the lead's machine, `arpp connect` on the other.
+
+    lead's machine:   arpp remote carol
+                      -> arpp connect lead-host:8766 <token> [--git URL]
+    other machine:    mkdir proj && cd proj && arpp connect lead-host:8766 <token>
+
+`connect` saves the address and token in .arpp/remote.json, so later commands there need no
+exports, then fetches the project and starts the agent (`arpp launch` for one agent).
+
+There is no handshake beyond the token. On every command the server's first reply carries the
+commit of the current project files (branch arpp/project: arpp.toml, the checks, their data;
+everything but .arpp/ and work/, minus what .gitignore leaves out) and of `main`. If the local
+copy is at another commit, it is brought up to date before the command runs: the lead's
+machine is the truth, so the agent always works on the newest config and checks. Code moves
+through git: [git] remote on the lead's side, or `--git` here (for example the lead's own
+.arpp/history.git over ssh, then no other git host is needed).
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from . import history
+from .paths import HISTORY, ROOT, STATE, TOOL
+from .util import Fail
+
+REMOTE = STATE / "remote.json"
+PROJECT_MARK = STATE / "project"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def load_env():
+    """Take server, token, agent and git URL from .arpp/remote.json (written by connect)."""
+    if not REMOTE.exists():
+        return
+    r = json.loads(REMOTE.read_text())
+    for key, env in (("server", "ARPP_SERVER"), ("token", "ARPP_TOKEN"), ("agent", "ARPP_AGENT"),
+                     ("git", "ARPP_GIT_REMOTE")):
+        if r.get(key):
+            os.environ.setdefault(env, r[key])
+
+
+# ---------------------------------------------------------------- the lead's side
+
+_project = {"sig": None, "commit": None}
+_project_lock = threading.Lock()
+
+
+def _signature():
+    """Cheap fingerprint of the project files: paths, sizes and times, so the tree is only
+    rebuilt when something changed."""
+    items = []
+    for d, dirs, files in os.walk(ROOT):
+        rel = os.path.relpath(d, ROOT)
+        dirs[:] = sorted(x for x in dirs if x not in (".git", "__pycache__")
+                         and not (rel == "." and x in (".arpp", "work")))
+        for f in sorted(files):
+            try:
+                st = os.stat(os.path.join(d, f))
+            except OSError:
+                continue
+            items.append(f"{rel}/{f}:{st.st_size}:{st.st_mtime_ns}")
+    return hash("\n".join(items))
+
+
+def project_commit():
+    """The commit of the current project files on arpp/project, made (and pushed) if they changed."""
+    sig = _signature()
+    with _project_lock:
+        if sig == _project["sig"]:
+            return _project["commit"]
+        history.ensure_repo()
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            index = os.path.join(tmp, "index")
+            history.git("add", "--all", "--", ".", ":(exclude).arpp", ":(exclude)work", tree=ROOT, index=index)
+            tree = history.git("write-tree", tree=ROOT, index=index)
+        head = history.resolve("refs/heads/arpp/project")
+        if not head or history.git("rev-parse", f"{head}^{{tree}}") != tree:
+            head = history.git("commit-tree", tree, *(["-p", head] if head else []), "-m", "project files")
+            history.git("update-ref", "refs/heads/arpp/project", head)
+            history.publish("refs/heads/arpp/project")
+        _project.update(sig=sig, commit=head)
+        return head
+
+
+def hello_info(cfg):
+    """What a connecting agent learns first: where the code is and which commits are current."""
+    try:
+        project = project_commit()
+    except Fail:
+        project = None
+    return {"project": project, "main": history.resolve("refs/heads/main"),
+            "git": cfg["git"]["remote"].strip() or None}
+
+
+# ---------------------------------------------------------------- the other machine
+
+def connected():
+    return REMOTE.exists()
+
+
+def sync(info):
+    """Before a command on a connected machine: same project files and versions as the lead."""
+    r = json.loads(REMOTE.read_text())
+    changed = False
+    for key, value in (("agent", info.get("agent")), ("git", r.get("git") or info.get("git"))):
+        if value and r.get(key) != value:
+            r[key] = value
+            changed = True
+    if changed:
+        REMOTE.write_text(json.dumps(r, indent=1))
+    if r.get("git"):
+        os.environ["ARPP_GIT_REMOTE"] = r["git"]
+    if not history.remote():
+        raise Fail("this machine has no way to get the code: reconnect with `arpp connect ... --git URL` "
+                   "(e.g. the lead's .arpp/history.git over ssh), or set [git] remote on the lead's machine")
+    want = info.get("project")
+    if info.get("main") and history.resolve("refs/heads/main") != info["main"] or (
+            want and not history.resolve(want)):
+        history.sync(force=True)
+    have = PROJECT_MARK.read_text().strip() if PROJECT_MARK.exists() else None
+    if not want or want == have:
+        return
+    if not history.resolve(want):
+        raise Fail(f"the project files ({want[:10]}) are not at {history.remote()}; is it the lead's git remote?")
+    old = history.git("rev-parse", f"{have}^{{tree}}") if have and history.resolve(have) else EMPTY_TREE
+    out = history.git("diff-tree", "-r", "--no-renames", "--raw", "-z", old, f"{want}^{{tree}}")
+    parts = [x for x in out.split("\0") if x]
+    n = 0
+    for meta, rel in zip(parts[::2], parts[1::2]):
+        mode, status = meta.split()[1], meta.split()[4]
+        dest = ROOT / rel
+        if status == "D":
+            dest.unlink(missing_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.exists():
+                dest.chmod(0o644)
+            dest.write_bytes(history.blob(want, rel))
+            dest.chmod(0o755 if mode == "100755" else 0o644)
+        n += 1
+    PROJECT_MARK.write_text(want)
+    print(f"── arpp: {'got' if not have else 'updated'} {n} project file{'s' if n != 1 else ''} from the lead "
+          f"({want[:8]})", file=sys.stderr)
+
+
+def arpp_command():
+    exe = TOOL / "arpp.py"
+    return [sys.executable, str(exe)] if exe.exists() else [shutil.which("arpp") or "arpp"]
+
+
+def cmd_connect(args):
+    """Set this directory up as a connected copy of the lead's project and start the agent."""
+    d = Path(args.dir or os.getcwd()).resolve()
+    (d / ".arpp").mkdir(parents=True, exist_ok=True)
+    r = {"server": args.address, "token": args.token}
+    if args.git:
+        r["git"] = args.git
+    path = d / ".arpp" / "remote.json"
+    path.write_text(json.dumps(r, indent=1))
+    path.chmod(0o600)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")} | {"ARPP_ROOT": str(d)}
+    p = subprocess.run([*arpp_command(), "status"], env=env, capture_output=True, text=True, cwd=d)
+    if p.returncode:
+        raise Fail(f"connected, but setting up failed:\n{p.stderr.strip()}")
+    agent = json.loads(path.read_text()).get("agent")
+    print(f"connected {d} to {args.address} as {agent}; the project and {agent}'s workspace are here")
+    if args.no_launch:
+        print(f"start an agent in {d} yourself (it needs no exports there), beginning with `arpp next`, "
+              f"or run `arpp launch --loop` in {d}")
+        return
+    launch = [*arpp_command(), "launch", "--loop"] + (["--runtime", args.runtime] if args.runtime else [])
+    p = subprocess.run(launch, env=env, cwd=d)
+    if p.returncode:
+        raise Fail("launching failed (see above); fix it and run `arpp launch --loop` there")
+
+
+def connect_line(cfg, token):
+    """What `arpp remote` prints for the other machine."""
+    listen = cfg["server"]["listen"] or "<this-host>:<listen-port>"
+    host, _, port = listen.rpartition(":")
+    if host in ("", "0.0.0.0", "::", "[::]"):
+        host = socket.gethostname()
+    git = "" if cfg["git"]["remote"].strip() else f" --git {os.environ.get('USER', 'you')}@{host}:{HISTORY}"
+    return f"arpp connect {host}:{port} {token}{git}"

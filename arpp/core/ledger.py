@@ -162,9 +162,10 @@ class Client:
             self.sock.connect(str(SERVER_SOCK))
         self.sock.settimeout(timeout)
         self.f = self.sock.makefile("rwb")
-        self.agent = None
+        self.agent, self.info = None, {}
         if addr:
-            self.agent = self.call("hello", token=os.environ.get("ARPP_TOKEN", ""))["agent"]
+            self.info = self.call("hello", token=os.environ.get("ARPP_TOKEN", ""))
+            self.agent = self.info["agent"]
 
     def call(self, op, **args):
         try:

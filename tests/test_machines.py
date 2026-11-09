@@ -1,5 +1,6 @@
-"""Agents on two "machines" that share nothing but a git remote and the server's TCP port: the
-ledger goes through `arpp serve --listen`, the code through [git] remote.
+"""Agents on two "machines" that share nothing but the server's TCP port and git: `arpp remote`
+on the lead's side prints one `arpp connect` line, which sets the other directory up. The
+ledger goes through the server, the code and the project files through git.
 
 Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
@@ -26,21 +27,27 @@ def free_port():
 class TwoMachines(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
-        self.remote = self.tmp / "code.git"
-        subprocess.run(["git", "init", "--bare", "--quiet", str(self.remote)], check=True)
-        self.a, self.b = self.tmp / "a", self.tmp / "b"            # the lead's machine and carol's
+        self.a, self.b = self.tmp / "a", self.tmp / "b"            # the lead's machine and carol's (empty)
+        self.b.mkdir()
         self.port = free_port()
-        config = CONFIG + f'[git]\nremote = "{self.remote}"\n[server]\nlisten = "127.0.0.1:{self.port}"\n'
-        for d in (self.a, self.b):
-            d.mkdir()
-            shutil.copy(REPO / "arpp.py", d)
-            shutil.copytree(REPO / "arpp", d / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
-            (d / "arpp.toml").write_text(config)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")}
+        self.server = None
+
+    def start(self, git_remote):
+        """The lead's machine: a project, `arpp serve` taking TCP, and carol's connect line."""
+        config = CONFIG + f'[server]\nlisten = "127.0.0.1:{self.port}"\n'
+        if git_remote:
+            remote = self.tmp / "code.git"
+            subprocess.run(["git", "init", "--bare", "--quiet", str(remote)], check=True)
+            config += f'[git]\nremote = "{remote}"\n'
+        self.a.mkdir()
+        shutil.copy(REPO / "arpp.py", self.a)
+        shutil.copytree(REPO / "arpp", self.a / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
+        (self.a / "arpp.toml").write_text(config)
         (self.a / "src").mkdir()
         (self.a / "src" / "calc.py").write_text(CALC)
         (self.a / "src" / "test_calc.py").write_text(TESTS)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")}
-        self.run_in(self.a, "--as", "lead", "init")
+        self.lead("init")
         self.log = open(self.tmp / "server.log", "w")
         self.server = subprocess.Popen([sys.executable, "arpp.py", "serve", "--port", "0"], cwd=self.a, env=self.env,
                                        stdout=self.log, stderr=subprocess.STDOUT)
@@ -50,46 +57,77 @@ class TwoMachines(unittest.TestCase):
                     break
             time.sleep(0.05)
         out = self.run_in(self.a, "remote", "carol", "--role", "developer")
-        self.carol = {**self.env, "ARPP_ROOT": str(self.b), "ARPP_AGENT": "carol",
-                      "ARPP_SERVER": f"127.0.0.1:{self.port}", "ARPP_TOKEN": out.split("ARPP_TOKEN=")[1].split()[0]}
+        line = next(l.strip() for l in out.splitlines() if l.strip().startswith("arpp connect"))
+        return line.split()[2:]                                     # HOST:PORT TOKEN [--git URL]
 
     def tearDown(self):
-        self.server.send_signal(signal.SIGTERM)
-        self.server.wait(timeout=10)
-        self.log.close()
+        if self.server:
+            self.server.send_signal(signal.SIGTERM)
+            self.server.wait(timeout=10)
+            self.log.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_in(self, where, *args, env=None, ok=True):
-        p = subprocess.run([sys.executable, "arpp.py", *args], cwd=where, env=env or self.env,
+    def run_in(self, where, *args, ok=True):
+        p = subprocess.run([sys.executable, str(REPO / "arpp.py"), *args], cwd=where, env=self.env,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
-    def carol_does(self, *args, ok=True):
-        return self.run_in(self.b, *args, env=self.carol, ok=ok)
+    def lead(self, *args, ok=True):
+        return self.run_in(self.a, "--as", "lead", *args, ok=ok)
+
+    def carol(self, *args, ok=True):                                # no exports: connect saved them
+        return self.run_in(self.b, *args, ok=ok)
+
+    def connect(self, address, token, *extra):
+        out = self.run_in(self.b, "connect", f"127.0.0.1:{self.port}", token, *extra, "--no-launch")
+        self.assertIn("as carol", out)
+        return out
+
+    def fix_sub(self, exp):
+        self.carol("start", exp, "--title", "fix sub", "--area", "arithmetic")
+        calc = self.b / "work" / "carol" / "calc.py"                # her workspace, made here via git
+        calc.write_text(calc.read_text().replace("def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b"))
+        self.assertIn("passing", self.carol("check", exp))         # the check runs on her machine
+        self.carol("handoff", exp, "--to", "lead", "sub subtracts")
 
     def test_code_moves_through_git_and_the_ledger_through_the_server(self):
-        self.assertFalse((self.b / ".arpp").exists())
-        self.carol_does("start", "carol-sub", "--title", "fix sub", "--area", "arithmetic")
-        calc = self.b / "work" / "carol" / "calc.py"                  # her workspace, made here from v0 via git
-        calc.write_text(calc.read_text().replace("return a + b\n", "return a - b\n").replace(
-            "def add(a, b):\n    return a - b", "def add(a, b):\n    return a + b"))
-        self.assertIn("passing", self.carol_does("check", "carol-sub"))          # the check ran on her machine
+        address, token = self.start(git_remote=True)
+        self.connect(address, token)
+        self.assertTrue((self.b / "arpp.toml").exists())            # the project files came over
+        self.assertTrue((self.b / "src" / "calc.py").exists())
+        cmd = self.carol("launch", "--print", "--runtime", "manual")    # how connect starts her agent
+        self.assertIn("ARPP_AGENT=carol", cmd)
+        self.assertIn(f"cd {self.b.resolve()}", cmd)
+        self.assertNotIn("serve", cmd)                               # the server is the lead's
+        self.fix_sub("carol-sub")
         self.assertFalse((self.a / ".arpp" / "candidates" / "carol-sub-r1").exists())
-        self.carol_does("handoff", "carol-sub", "--to", "lead", "sub subtracts")
-        self.assertIn("ACCEPTED carol-sub as v1", self.run_in(self.a, "--as", "lead", "accept", "carol-sub"))
+        self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
         self.assertIn("return a - b", (self.a / ".arpp" / "versions" / "v1" / "calc.py").read_text())
-        # and the new version reaches her machine the same way
-        self.assertIn("v1", self.carol_does("status"))
-        self.carol_does("start", "carol-mul", "--title", "add mul", "--area", "features")
+        # the new version reaches her machine the same way
+        self.carol("start", "carol-mul", "--title", "add mul", "--area", "features")
         self.assertIn("return a - b", (self.b / ".arpp" / "versions" / "v1" / "calc.py").read_text())
-        tags = subprocess.run(["git", "--git-dir", str(self.remote), "tag"], capture_output=True, text=True).stdout
-        self.assertEqual(tags.split(), ["v0", "v1"])
+        # the lead changes the project files: her next command brings her copy up to date first
+        (self.a / "notes.md").write_text("checks run with python3\n")
+        self.assertIn("updated 1 project file from the lead", self.carol("status"))
+        self.assertTrue((self.b / "notes.md").exists())
+        (self.a / "notes.md").unlink()
+        self.carol("status")
+        self.assertFalse((self.b / "notes.md").exists())
+        self.assertNotIn("project file", self.carol("status"))      # nothing changed: nothing to do
 
-    def test_an_agent_without_the_code_is_told_how_to_get_it(self):
-        (self.b / "arpp.toml").write_text((self.b / "arpp.toml").read_text().replace(f'remote = "{self.remote}"',
-                                                                                      'remote = ""'))
-        self.assertIn("set [git] remote", self.carol_does("status", ok=False))
+    def test_the_leads_own_history_can_be_the_git_remote(self):
+        address, token, flag, url = self.start(git_remote=False)
+        self.assertEqual(flag, "--git")                              # suggested: the lead's history over ssh
+        self.assertTrue(url.endswith(str(self.a / ".arpp" / "history.git")))
+        self.connect(address, token, "--git", str(self.a / ".arpp" / "history.git"))   # a local path here
+        self.fix_sub("carol-sub")
+        self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
+
+    def test_without_a_way_to_the_code_connect_says_what_to_do(self):
+        address, token, *_ = self.start(git_remote=False)
+        out = self.run_in(self.b, "connect", address, token, "--no-launch", ok=False)
+        self.assertIn("--git URL", out)
 
 
 if __name__ == "__main__":

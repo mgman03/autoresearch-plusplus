@@ -3,12 +3,14 @@ import argparse
 import shlex
 import time
 
-from .. import history, profile, server
+import os
+
+from .. import history, profile, remote, server
 from ..config import roster_role
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
-from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token
+from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token, token_holder
 from ..reports import inbox_lines
 from ..state import lease_holder, replay, role_seats
 from ..util import Fail, slug
@@ -140,6 +142,19 @@ def cmd_retire(args, cfg):
 
 def cmd_launch(args, cfg):
     require_init()
+    if remote.connected():                # a machine set up by `arpp connect`: start its one agent
+        me = token_holder()
+        entry = next((a for a in cfg["agents"] if a["name"] == me), {})
+        runtime = args.runtime or entry.get("runtime")
+        if not runtime:
+            raise Fail(f"{me} has no runtime in [[agents]]; pass --runtime (one of {', '.join(cfg['runtimes'])})")
+        c = launch_command(cfg, replay(), me, runtime, args.loop, token=os.environ.get("ARPP_TOKEN"))
+        if args.print:
+            print(f"# {me}\n{c}\n")
+            return
+        tmux_open(args.session, me, c)
+        print(f"launched {me} in tmux session '{args.session}': tmux attach -t {args.session}")
+        return
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
         raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to arpp.toml")
@@ -188,7 +203,6 @@ def cmd_serve(args, cfg):
 
 def cmd_remote(args, cfg):
     """Issue a token for an agent that runs on another machine and print how to start it there."""
-    import os
     if os.environ.get("ARPP_TOKEN"):
         raise Fail("agents can't issue tokens; run `arpp remote` yourself, outside an agent session")
     check_name(args.name)
@@ -200,23 +214,13 @@ def cmd_remote(args, cfg):
             print(f"{args.name} joined as {join_agent(cfg, s, args.name, args)}")
         token = issue_token(args.name)
     history.publish_all()
-    addr = cfg["server"]["listen"] or "<this-host>:<port>"
-    host = addr.rpartition(":")[0]
-    if host in ("", "0.0.0.0", "::"):
-        addr = "<this-host>:" + addr.rpartition(":")[2]
-    if history.remote():
-        print(f"On the other machine, put a copy of the project there (arpp.toml with the same [git] remote, the "
-              f"checks and their data; not .arpp/ or work/), and start {args.name} in it with:\n")
-        print(f"  export ARPP_ROOT=<that copy> ARPP_AGENT={args.name} ARPP_SERVER={addr}")
-    else:
-        print(f"On the other machine, with this project at the same path on a shared filesystem (or set "
-              f"[git] remote to move code through git instead), start {args.name} with:\n")
-        print(f"  export ARPP_ROOT={shlex.quote(str(ROOT))} ARPP_AGENT={args.name} ARPP_SERVER={addr}")
-    print(f"  export ARPP_TOKEN={token}")
-    print("\nand run `arpp serve --listen HOST:PORT` here (or set [server] listen). The token replaces any "
-          f"earlier one for {args.name}; keep it secret. The connection is not encrypted: use a trusted "
-          "network or an SSH tunnel (`ssh -L PORT:localhost:PORT here`, then ARPP_SERVER=localhost:PORT). "
-          f"Then start any agent there and have it begin with `arpp next`.")
+    print(f"On the other machine (arpp installed, git able to reach the code), in an empty directory:\n\n"
+          f"  {remote.connect_line(cfg, token)}\n\n"
+          f"It fetches the project, makes {args.name}'s workspace and starts it (--runtime R picks the runtime, "
+          f"--no-launch only sets up). The token replaces any earlier one for {args.name}; keep it secret. The "
+          f"server connection is not encrypted: use a trusted network or an SSH tunnel. (With this directory "
+          f"shared over NFS/SMB instead, export ARPP_ROOT, ARPP_AGENT={args.name}, ARPP_SERVER and ARPP_TOKEN "
+          f"there.)")
 
 
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
@@ -269,6 +273,7 @@ def register(add):
     p.add_argument("--loop", action="store_true",
                    help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
     p.add_argument("--session", default="arpp")
+    p.add_argument("--runtime", help="on a machine set up by `arpp connect`: the runtime to start the agent with")
     p = add("serve", cmd_serve, "run the local server that owns the ledger, with a dashboard (launch starts it)")
     p.add_argument("--port", type=int, help="dashboard port (default [server] port; 0: no dashboard)")
     p.add_argument("--stop", action="store_true", help="stop a running server")
@@ -278,6 +283,13 @@ def register(add):
     p.add_argument("name")
     p.add_argument("--role", help="its role, if it hasn't joined yet (default: from [[agents]] or the profile)")
     p.set_defaults(reset=False)
+    p = add("connect", None, "on another machine: connect this directory to the lead's server and start the agent")
+    p.add_argument("address", metavar="HOST:PORT")
+    p.add_argument("token")
+    p.add_argument("--dir", help="where to put the project (default: here)")
+    p.add_argument("--git", metavar="URL", help="where the code is, if the lead's [git] remote isn't set")
+    p.add_argument("--runtime", help="the runtime to start the agent with (default: its [[agents]] entry)")
+    p.add_argument("--no-launch", action="store_true", help="set up only; start the agent yourself")
     p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
     p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
     p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

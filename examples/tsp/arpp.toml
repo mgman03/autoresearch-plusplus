@@ -172,8 +172,8 @@ listen = ""
 
 # ---------------------------------------------------------------- git
 [git]
-# How code reaches agents on other machines: a git URL (an empty repo arpp alone pushes to).
-# Every candidate and version is pushed there; "" when everyone shares this directory.
+# Where agents on other machines get the code: a git URL both sides reach (an empty repo arpp
+# alone pushes to). "" uses .arpp/history.git itself (over ssh: `arpp remote NAME` says how).
 remote = ""
 
 # ---------------------------------------------------------------- search

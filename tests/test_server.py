@@ -76,7 +76,7 @@ class ServerCombine(test_combine.Combine):
             time.sleep(0.05)
         out = subprocess.run([sys.executable, "arpp.py", "remote", "alice"], cwd=self.dir, capture_output=True,
                              text=True, check=True, env={k: v for k, v in os.environ.items() if k != "ARPP_TOKEN"}).stdout
-        token = out.split("ARPP_TOKEN=")[1].split()[0]
+        token = out.split("arpp connect ")[1].split()[1]
         far = {**os.environ, "ARPP_SERVER": f"127.0.0.1:{tcp}", "ARPP_TOKEN": token, "ARPP_AGENT": "alice"}
         before = self.requests()
         run = subprocess.run([sys.executable, "arpp.py", "post", "from afar"], cwd=self.dir, env=far,
@@ -98,7 +98,7 @@ class ServerCombine(test_combine.Combine):
         hello, as_bob, stop = ask({"op": "hello", "token": token},
                                   {"op": "append", "kind": "msg", "agent": "bob", "data": {"text": "x"}},
                                   {"op": "shutdown"})
-        self.assertEqual(hello["result"], {"agent": "alice"})
+        self.assertEqual(hello["result"]["agent"], "alice")
         self.assertIn("you are alice", as_bob["error"])
         self.assertIn("only be stopped from its own machine", stop["error"])
         # an unreachable server is an error, never a silent switch to the (maybe unlockable) file
@@ -110,7 +110,7 @@ class ServerCombine(test_combine.Combine):
         out = subprocess.run([sys.executable, "arpp.py", "remote", "carol"], cwd=self.dir, capture_output=True,
                              text=True, env={k: v for k, v in os.environ.items() if k != "ARPP_TOKEN"})
         self.assertIn("carol joined as", out.stdout, out.stderr)
-        carol = {**far, "ARPP_AGENT": "carol", "ARPP_TOKEN": out.stdout.split("ARPP_TOKEN=")[1].split()[0]}
+        carol = {**far, "ARPP_AGENT": "carol", "ARPP_TOKEN": out.stdout.split("arpp connect ")[1].split()[1]}
         run = subprocess.run([sys.executable, "arpp.py", "post", "hi from carol"], cwd=self.dir, env=carol,
                              capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
