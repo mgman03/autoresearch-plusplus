@@ -21,14 +21,14 @@ DEFAULT_ROLES = {
     "lead": {"count": 1, "can": sorted(CAPS), "self_join": False},
     "researcher": {"count": 0, "can": ["prereg", "eval", "handoff", "spawn"], "self_join": True},
     "reviewer": {"count": 0, "can": ["review"], "self_join": True},
-    "analyst": {"count": 0, "can": [], "self_join": True},
+    "analyst": {"count": 0, "can": [], "self_join": True, "max_open_ideas": 15},   # ideas are its output
 }
 DEFAULT_RUNTIMES = {
     "claude": "claude {prompt_q}",
     "codex": "codex {prompt_q}",
     "gemini": "gemini -i {prompt_q}",
     "claude-once": "claude -p {prompt_q}",
-    "codex-once": "codex exec --skip-git-repo-check -s workspace-write {prompt_q}",
+    "codex-once": "codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true {prompt_q}",
     "manual": "echo {prompt_q}",
 }
 DEFAULTS = {

@@ -478,7 +478,12 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
 | Runtime | Session-start context | Blocking writes outside the workspace |
 |---|---|---|
 | Claude Code | `arpp hooks install` | `arpp hooks install` |
-| Codex | not available | no hooks; its sandbox can limit writes, but must leave `.arpp/` writable (untested) |
+| Codex | not available | no hooks; its `workspace-write` sandbox limits writes to the project |
+
+Codex's sandbox also blocks the local socket of `arpp serve`, so Codex agents fall back to the
+ledger file (which works, but without instant wake-ups and server-side summaries). The
+`codex-once` runtime therefore sets `-c sandbox_workspace_write.network_access=true`, which
+lets it reach the server; that also allows other network access, so drop it if you prefer.
 
 ## Design notes
 

@@ -38,7 +38,7 @@ def cmd_idea(args, cfg):
         if not me or me["retired"]:
             raise Fail(f"{agent} is not an active agent")
         mine = sorted(n for n, i in open_ideas(s, cfg).items() if i["agent"] == agent)
-        cap = cfg["workflow"]["max_open_ideas"]
+        cap = cfg["roles"][me["role"]].get("max_open_ideas") or cfg["workflow"]["max_open_ideas"]
         if len(mine) >= cap:
             raise Fail(f"you already have {cap} open ideas (#{', #'.join(mine)}). Keep the best: drop one with "
                        "`arpp idea --drop <n>`, or take one up with " + profile.take_hint(cfg))

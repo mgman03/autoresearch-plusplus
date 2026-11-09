@@ -101,7 +101,7 @@ class Workflow(unittest.TestCase):
         # The next command anyone runs tells them, without having to check
         note = self.arpp("bob", "show")
         self.assertIn("── arpp: 1 unread (1 decision)", note)
-        self.assertIn("bob-y is based on v0, accepted is v1", note)
+        self.assertNotIn("bob-y is based on v0", note)        # it merges cleanly onto v1: nothing for bob to do
         self.assertNotIn("── arpp", self.arpp("bob", "show", "alice-2opt", "--json"))   # machine-readable output stays clean
 
         # status shows unread items and marks them read.

@@ -10,7 +10,7 @@ from . import history, profile
 from .ledger import append, locked
 from .paths import CANDIDATES, ROOT
 from .permissions import require
-from .state import CLOSED, family, last_eval, lease_holder, live_claims, replay
+from .state import CLOSED, family, last_eval, lease_holder, live_claims, replay, result_text
 from .text import learn, run_together, tidy
 from .util import Fail, now, parse_iso
 from .workspace import (fresh_workspace, merge_change, rel_path, snapshot, tree_hash, unresolved_conflicts,
@@ -254,11 +254,12 @@ def refresh(cfg, agent, e, version):
                                           f"{version}", agent)
         append("eval_start", agent, exp=e["id"], rev=rev, commit=commit)
     print(f"{e['id']} is based on {last['base']}; merged it onto {version} cleanly as r{rev}, checking ...")
-    data = prof.check_tree(cfg, snap, f"{e['id']}-r{rev}")
+    data = prof.check_tree(cfg, snap, f"{e['id']}-r{rev}", version)
     with locked():
         append("eval_done", agent, exp=e["id"], rev=rev, candidate=str(rel_path(snap)), hash=h, base=version,
                refreshed_from=last["rev"], **data)
     if data["class"] != "good":
-        raise Fail(f"merged onto {version}, {e['id']} fails its check ({data['result']}); its author must fix it: "
+        raise Fail(f"merged onto {version}, {e['id']} fails its check ({data['verdict']} {result_text(data)}); its "
+                   f"author must fix it: "
                    + prof.stale_hint(e["id"], version))
-    print(f"r{rev}: {data['verdict']} ({data['result']})")
+    print(f"r{rev}: {data['verdict']} ({result_text(data)})")

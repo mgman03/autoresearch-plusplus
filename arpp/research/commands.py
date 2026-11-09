@@ -1,5 +1,7 @@
 """The research loop: prereg (which also claims the area), eval, combine, handoff, review,
 reject and post."""
+import argparse
+
 from ..core.ledger import require_init
 from ..core.permissions import require_agent
 from ..core.reports import clip
@@ -115,6 +117,13 @@ def smoke_check(cfg, ws):
         print(f"✓ smoke check: runs cleanly on {fixture} ({out['scores'][fixture]:.6g})")
 
 
+class JoinTags(argparse.Action):
+    """--tags a, b c: accept the tags split over several words."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, ",".join(values))
+
+
 def register(add):
     p = add("prereg", cmd_prereg, "write the plan BEFORE seeing results")
     p.add_argument("exp", help="short unique id, e.g. alice-2opt")
@@ -124,7 +133,7 @@ def register(add):
     p.add_argument("--change", default="", help="what you will change")
     p.add_argument("--criteria", required=True, help="what result counts as success / failure")
     p.add_argument("--risks", default="")
-    p.add_argument("--tags", required=True, help="the techniques, comma-separated, e.g. 'simulated-annealing,2-opt'")
+    p.add_argument("--tags", nargs="*", type=str, action=JoinTags, required=True, help="the techniques, comma-separated, e.g. 'simulated-annealing,2-opt'")
     p.add_argument("--idea", type=int, metavar="N", help="this plan takes up open idea #N (its author is told)")
     p.add_argument("--from", dest="start_from", metavar="EXP",
                    help="build on an evaluated experiment: start from the accepted version plus its change")
@@ -137,4 +146,4 @@ def register(add):
     p.add_argument("--area", help="default: the parents' area, or 'combination'")
     p.add_argument("--hypothesis", help="default: why the parents should stack")
     p.add_argument("--criteria", help="default: beat the accepted version and every parent")
-    p.add_argument("--tags", default="", help="added to the parents' tags")
+    p.add_argument("--tags", nargs="*", type=str, action=JoinTags, default="", help="added to the parents' tags")

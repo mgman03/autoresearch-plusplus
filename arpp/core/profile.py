@@ -42,7 +42,7 @@ class Profile:
     def next_observe(cfg, s, agent): return None  # the same for roles that can't start work (analysts)
     @staticmethod
     def next_plan(cfg, s, agent): return None     # the same for an idle lead: plan more work
-    check_tree = None                         # (cfg, tree, name) -> eval_done data; if set, accept merges
+    check_tree = None                         # (cfg, tree, name, base version) -> eval_done data; if set, accept merges
                                               # stale work onto the accepted version and re-checks it
 
     @staticmethod

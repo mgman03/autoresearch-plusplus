@@ -14,7 +14,7 @@ from .experiments import auto_recheck
 from .reports import area_sections, pages, search_keep, show, status_now, status_sections, task_sections
 from .evaluation import evaluate, score_table
 
-__all__ = ["accept_check", "redundant", "register", "next_start", "next_observe", "area_sections", "pages", "search_keep", "show", "status_now",
+__all__ = ["check_tree", "accept_check", "redundant", "register", "next_start", "next_observe", "area_sections", "pages", "search_keep", "show", "status_now",
            "status_sections", "task_sections"]   # the profile hooks the core calls (see core/profile.py)
 
 NAME = "research"
@@ -47,7 +47,20 @@ def validate(cfg):
 
 
 def stale_hint(exp_id, accepted):
-    return f"Re-check it on top: `arpp combine {exp_id}-on-{accepted} {exp_id}`."
+    return (f"It conflicts with {accepted}: re-implement it on top, or `arpp combine {exp_id}-on-{accepted} {exp_id}` "
+            f"and resolve the markers (accept merges and re-scores work that merges cleanly by itself).")
+
+
+def check_tree(cfg, tree, name, base):
+    """accept's merge queue for research: score a stale result merged onto the accepted version
+    against that version, as eval does. Only a promising verdict lets the accept go on."""
+    from .evaluation import compare
+    fx, seeds = cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"]
+    b, c = evaluate(cfg, version_dir(base), fx, seeds), evaluate(cfg, tree, fx, seeds)
+    verdict, imp, worst = compare(cfg, c, b)
+    print(score_table(fx, [(base, b), ("merged", c)]))
+    return {"verdict": verdict, "class": verdict_class(verdict), "improvement": imp, "worst_fixture": worst,
+            "scores": c["scores"], "base_scores": b["scores"], "errors": c["errors"]}
 
 
 def verdict_class(verdict):

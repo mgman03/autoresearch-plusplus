@@ -199,6 +199,16 @@ class Combine(unittest.TestCase):
         self.assertIn("find out why v0 fails where it is weakest", out)
         self.assertIn("arpp idea", out)
 
+    def test_accept_merges_and_rescores_stale_results(self):
+        self.experiment("alice", "A", "area-a", "a.txt")
+        self.experiment("bob", "B", "area-b", "b.txt")
+        self.experiment("alice", "C", "area-c", "a.txt", new="line2 GOOD GOOD\n")   # good, but conflicts with A
+        self.arpp("lead", "accept", "A")
+        out = self.arpp("lead", "accept", "B")                       # measured on v0; merged onto v1 and re-scored
+        self.assertIn("merged it onto v1 cleanly as r2", out)
+        self.assertIn("ACCEPTED B as v2", out)
+        self.assertIn("conflicts with v2", self.arpp("lead", "accept", "C", ok=False))
+
     def test_history_is_kept_as_git_commits(self):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.arpp("lead", "accept", "A")
@@ -286,8 +296,7 @@ class Combine(unittest.TestCase):
         self.experiment("alice", "A", "area-a", "a.txt")
         self.experiment("bob", "B", "area-b", "b.txt")
         self.arpp("lead", "accept", "A")
-        self.assertIn("stale", self.arpp("lead", "accept", "B", ok=False))
-        self.assertIn("re-check B on v1", self.arpp("lead", "status"))
+        self.assertIn("re-check B on v1", self.arpp("lead", "status"))       # suggested; accept would also do it
         self.arpp("bob", "combine", "B-on-v1", "B")
         self.assertIn("verdict: promising", self.arpp("bob", "eval", "B-on-v1"))
 

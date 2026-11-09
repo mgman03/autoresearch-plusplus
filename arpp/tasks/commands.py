@@ -1,4 +1,5 @@
 """The tasks loop: task (file one), start (which claims its area), check (run the tests), rebase."""
+import argparse
 import shlex
 import shutil
 import subprocess
@@ -38,7 +39,7 @@ def run_check(cfg, tree):
     return p.returncode == 0, result if p.returncode == 0 else f"exit {p.returncode}: {result}", out
 
 
-def check_tree(cfg, tree, name):
+def check_tree(cfg, tree, name, base=None):
     """Run the check on a snapshot and save its output. Returns the data for the eval_done event."""
     ok, result, out = run_check(cfg, tree)
     log = RESULTS / f"check-{name}.txt"
@@ -167,12 +168,19 @@ def cmd_rebase(args, cfg):
           + f". Then `arpp check {args.id}`.")
 
 
+class JoinTags(argparse.Action):
+    """--tags a, b c: accept the tags split over several words."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, ",".join(values))
+
+
 def register(add):
     p = add("task", cmd_task, "file a task on the backlog for anyone to take up")
     p.add_argument("title", nargs="?", help="what needs doing, in one line")
     p.add_argument("--area", help="which part of the code it concerns")
     p.add_argument("--details", help="context, the failing case, or how to tell it is done")
-    p.add_argument("--tags", default="", help="optional labels, comma-separated")
+    p.add_argument("--tags", nargs="*", type=str, action=JoinTags, default="", help="optional labels, comma-separated")
     p.add_argument("--drop", type=int, metavar="N", help="close backlog task #N (not needed, or done elsewhere)")
     p.add_argument("--by", metavar="ID", help="with --drop: the work that already does it")
     p = add("start", cmd_start, "take a task: write what you will do (claims its area, resets your workspace)")
@@ -183,7 +191,7 @@ def register(add):
     p.add_argument("--details", help="how you will do it")
     p.add_argument("--acceptance", help="how a reviewer can tell it is done")
     p.add_argument("--from", dest="start_from", metavar="ID", help="build on another checked task's change")
-    p.add_argument("--tags", default="", help="optional labels, comma-separated")
+    p.add_argument("--tags", nargs="*", type=str, action=JoinTags, default="", help="optional labels, comma-separated")
     p = add("check", cmd_check, "snapshot your workspace and run the project's check command on it")
     p.add_argument("id")
     p = add("rebase", cmd_rebase, "move your task's changes onto the newly accepted version")
