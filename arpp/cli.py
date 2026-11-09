@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __doc__ as package_doc
 from .core import ledger, profile, remote
-from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup, watch
+from .core.commands import console, coord, hooks, lead, next as next_cmd, reading, setup, watch
 from .core.config import load_config
 from .core.paths import ROOT
 from .core.permissions import caps_of, token_holder
@@ -16,7 +16,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console]
 
 
 def current_profile():
@@ -87,12 +87,12 @@ def build_parser(visible=None):
     return ap
 
 
-INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch"}   # set the project up; refused to launched agents
+INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
+HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch"}   # commands whose output is the notice, or machine-read
+QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):
@@ -114,7 +114,8 @@ def commands_for(argv):
 def show_notices(args, cfg):
     """Push what needs attention instead of relying on agents to check (unread, stale, rotate)."""
     agent = getattr(args, "agent", None) or os.environ.get("ARPP_AGENT")
-    if not agent or args.cmd in QUIET or getattr(args, "json", False) or not ledger.exists():
+    if not agent or args.cmd in QUIET or getattr(args, "json", False) or os.environ.get("ARPP_CONSOLE") \
+            or not ledger.exists():
         return
     lines = notices(cfg, replay(), agent)
     if lines:

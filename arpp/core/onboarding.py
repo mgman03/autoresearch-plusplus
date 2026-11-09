@@ -44,6 +44,7 @@ def subagent_prompt(cfg, s, name, a):
 
 
 QUICK_EXIT = 20     # seconds: a session shorter than this did no work, the runtime probably failed
+MANUAL_AFTER = 3    # quick failures in a row before the loop stops retrying blindly (`arpp stalled`)
 
 
 def launch_command(cfg, s, name, runtime, loop=False, token=None):
@@ -57,9 +58,11 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     if loop:
         inner = (f"fails=0; while :; do start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
                  f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ]; then fails=$((fails + 1)); "
-                 f"pause=$((fails * fails * 10)); [ $pause -gt 600 ] && pause=600; echo \"arpp: that session lasted "
-                 f"under {QUICK_EXIT} s ($fails in a row): the runtime may be failing (crash, usage limit); waiting "
-                 f"$pause s\"; sleep $pause; else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
+                 f"if [ $fails -ge {MANUAL_AFTER} ]; then {ARPP} --as {shlex.quote(name)} stalled --fails $fails; "
+                 f"fails=0; continue; fi; "
+                 f"pause=$((fails * fails * 10)); echo \"arpp: that session lasted under {QUICK_EXIT} s ($fails in a "
+                 f"row): the runtime may be failing (crash, usage limit); waiting $pause s\"; sleep $pause; "
+                 f"else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop:
         secret += " ARPP_LOOP=1"

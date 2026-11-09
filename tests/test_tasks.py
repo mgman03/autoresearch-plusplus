@@ -215,6 +215,46 @@ class Tasks(unittest.TestCase):
         self.assertIn("- #2 features: add mul()", self.arpp("lead", "status"))   # task #2 is still free...
         self.assertIn("task #2", self.arpp("alice", "next"))               # ...and outside a loop, next hands it out
 
+    def console(self, agent, *args, keys=""):
+        p = subprocess.run([sys.executable, "arpp.py", "--as", agent, *args], cwd=self.dir, input=keys,
+                           capture_output=True, text=True)
+        return p.stdout + p.stderr
+
+    def test_a_human_can_play_the_lead(self):
+        for exp, fix in (("alice-sub", ("def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")),
+                         ("bob-mul", ("def sub(a, b):", "def mul(a, b):\n    return a * a\n\n\ndef sub(a, b):"))):
+            agent = exp.split("-")[0]
+            self.arpp(agent, "start", exp, "--title", exp, "--area", exp)
+            self.edit(agent, "calc.py", *fix)
+            self.arpp(agent, "check", exp)
+            self.arpp(agent, "handoff", exp, "--to", "lead", f"{exp} done")
+        out = self.console("lead", "lead", keys="d 2\nr 2\nmul squares a\nreturn a * b\na 1\nt\nadd div()\nfeatures\nq\n")
+        self.assertIn("2 waiting for you", out)
+        self.assertIn("[1] alice-sub by alice · passing", out)
+        self.assertIn("calc.py: +1 -1 · changed sub()", out)
+        self.assertIn("+    return a * a", out)                                  # d 2: the diff
+        self.assertIn("rejected bob-mul", out)                                    # r 2, with reason and lesson
+        self.assertNotIn("unread", out)                                           # no notices inside the console
+        self.assertIn("ACCEPTED alice-sub as v1", out)                           # a 1
+        self.assertIn("filed", out)                                               # t: a task
+        status = self.arpp("lead", "status", "--full")
+        self.assertIn("add div()", status)
+        self.assertIn("return a * b", self.arpp("lead", "show", "bob-mul"))
+        self.assertIn("doesn't hold the lease", self.console("alice", "lead", keys="q\n"))
+
+    def test_an_agent_that_keeps_failing_switches_to_manual_mode(self):
+        cmd = self.arpp("lead", "launch", "--print", "--loop", "--only", "alice", ok=False) or ""
+        out = self.console("alice", "stalled", "--fails", "3", "--idle", "1")       # nobody answers: retried
+        self.assertIn("alice: the runtime failed 3 sessions in a row", out)
+        self.assertIn("press Enter", out)
+        out = self.console("lead", "stalled", "--fails", "3", keys="restart\n")     # the lead: the console opens
+        self.assertIn("Meanwhile you are the lead", out)
+        self.assertIn("restarting the agent", out)
+        feed = self.arpp("lead", "watch", "--no-follow")
+        self.assertIn("alice     ⚠ stopped: its runtime failed 3 sessions in a row; manual mode", feed)
+        self.assertIn("alice     ↻ restarted after manual mode", feed)
+        del cmd
+
     def test_next_waits_with_blocked_tasks_and_hands_out_reviews_first(self):
         (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")
         self.arpp("lead", "task", "escape link hrefs", "--area", "links")

@@ -247,7 +247,7 @@ def cmd_remote(args, cfg):
           f"there.)")
 
 
-NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
+NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase", "stalled", "resumed", "connected"}
 
 
 def cmd_wait(args, cfg):

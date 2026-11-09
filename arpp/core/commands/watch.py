@@ -46,6 +46,10 @@ def describe(ev, p):
         return "+", 2, f"joined as {ev['role']}"
     if k == "connected":
         return "⇄", 36, f"connected from {ev.get('host', 'another machine')}"
+    if k == "stalled":
+        return "⚠", 31, p(f"stopped: its runtime failed {ev.get('fails', '?')} sessions in a row; manual mode", 31, 1)
+    if k == "resumed":
+        return "↻", 32, "restarted after manual mode"
     if k == "prereg":
         plan = ev.get("plan") or {}
         what = plan.get("title") or plan.get("hypothesis") or ""
