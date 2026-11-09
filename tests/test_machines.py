@@ -127,6 +127,27 @@ class TwoMachines(unittest.TestCase):
         self.assertFalse((self.b / "notes.md").exists())
         self.assertNotIn("project file", self.carol("status"))      # nothing changed: nothing to do
 
+    def test_watch_shows_the_same_story_on_both_sides(self):
+        address, token = self.start(git_remote=True)
+        follow = subprocess.Popen([sys.executable, str(REPO / "arpp.py"), "watch", "--last", "0", "--minutes", "0.25"],
+                                  cwd=self.a, env=self.env, stdout=subprocess.PIPE, text=True)
+        time.sleep(1)
+        self.connect(address, token)
+        self.fix_sub("carol-sub")
+        self.lead("accept", "carol-sub", "--override", "test")
+        here, there = self.run_in(self.a, "watch", "--no-follow"), self.carol("watch", "--no-follow")
+        for out in (here, there):
+            self.assertIn("carol     developer", out)
+            self.assertIn("⇄ connected from", out)
+            self.assertIn("▶ started carol-sub (arithmetic): fix sub", out)
+            self.assertIn("✓ carol-sub r1 passing", out)
+            self.assertIn("→ handed carol-sub to lead: sub subtracts", out)
+            self.assertIn("★ ACCEPTED carol-sub by carol as v1", out)
+        self.assertEqual(here.split("────")[-1], there.split("────")[-1])
+        live = follow.communicate(timeout=60)[0]                  # followed as it happened
+        for bit in ("⇄ connected", "▶ started carol-sub", "✓ carol-sub r1 passing", "★ ACCEPTED", "── v1 · 1 accepted"):
+            self.assertIn(bit, live)
+
     def test_a_branch_moved_elsewhere_doesnt_block_a_check(self):
         address, token = self.start(git_remote=True)
         self.connect(address, token)

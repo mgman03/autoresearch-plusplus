@@ -153,7 +153,8 @@ def cmd_launch(args, cfg):
             print(f"# {me}\n{c}\n")
             return
         tmux_open(args.session, me, c)
-        print(f"launched {me} in tmux session '{args.session}': tmux attach -t {args.session}")
+        print(f"launched {me} in tmux session '{args.session}': tmux attach -t {args.session}; "
+              "follow along with `arpp watch`")
         return
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
@@ -184,7 +185,8 @@ def cmd_launch(args, cfg):
         print("started arpp serve" + (f"; dashboard on http://127.0.0.1:{port}/" if port else ""))
     for name, c in cmds:
         tmux_open(args.session, name, c)
-    print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
+    print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}; "
+          "follow along with `arpp watch`")
     claude_settings = ROOT / ".claude" / "settings.json"
     if any(a.get("runtime") == "claude" for a in roster) and (
             not claude_settings.exists() or "hook session-start" not in claude_settings.read_text()):

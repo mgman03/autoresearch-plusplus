@@ -146,6 +146,9 @@ def sync(info):
             dest.chmod(0o755 if mode == "100755" else 0o644)
         n += 1
     PROJECT_MARK.write_text(want)
+    if not have:                          # the first time: the lead sees the agent arrive
+        from .ledger import append
+        append("connected", r.get("agent") or info.get("agent"), host=socket.gethostname(), root=str(ROOT))
     print(f"── arpp: {'got' if not have else 'updated'} {n} project file{'s' if n != 1 else ''} from the lead "
           f"({want[:8]})", file=sys.stderr)
 
@@ -170,7 +173,8 @@ def cmd_connect(args):
     if p.returncode:
         raise Fail(f"connected, but setting up failed:\n{p.stderr.strip()}")
     agent = json.loads(path.read_text()).get("agent")
-    print(f"connected {d} to {args.address} as {agent}; the project and {agent}'s workspace are here")
+    print(f"connected {d} to {args.address} as {agent}; the project and {agent}'s workspace are here. "
+          f"Follow the team from here with `arpp watch`.")
     if args.no_launch:
         print(f"start an agent in {d} yourself (it needs no exports there), beginning with `arpp next`, "
               f"or run `arpp launch --loop` in {d}")

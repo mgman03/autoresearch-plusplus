@@ -454,6 +454,21 @@ socket instead of opening the ledger file itself. What that adds:
 
 - **Waiting without polling.** Between `--loop` sessions an idle agent waits on the server,
   which wakes it the moment a message, handoff or review for it arrives.
+- **A live feed**: `arpp watch` prints who is doing what, then one line per event as it
+  happens, the same on the lead's machine and on connected ones:
+
+  ```
+  arpp watch  ·  Implement target/SPEC.md in target/md.py, a small Markdown to HTML re…
+  version v1  ·  lead lead  ·  1 accepted · 1 in progress · 6 on the backlog
+    carol     developer  carol-ordered-lists (registered)  on Mac.fritz.box
+  ────────────────────────────────────────────────────────────────────────
+  21:44:23  carol     ⇄ connected from Mac.fritz.box
+  21:44:25  carol     ▶ started carol-ordered-lists (lists): ordered lists
+  21:44:41  carol     ✓ carol-ordered-lists r1 passing (OK)
+  21:44:44  carol     → handed carol-ordered-lists to lead: Ordered lists, with tests
+  21:45:16  lead      ★ ACCEPTED carol-ordered-lists by carol as v2
+  ── v2 · 2 accepted · 1 in progress · 5 on the backlog ──────────────────
+  ```
 - **A dashboard** at http://127.0.0.1:8765/ (`[server] port`, 0 turns it off): `status`,
   refreshed every 5 seconds. It binds to localhost only and is read-only.
 - **No stuck locks.** A lock lives on the agent's connection, so an agent killed mid-command
@@ -658,6 +673,7 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server and the agents in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
 | `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
+| `watch [--last N] [--no-follow]` | follow the team live, on the lead's machine or a connected one |
 | `remote <name> [--role R]` | join an agent that runs on another machine; prints its `connect` line |
 | `connect HOST:PORT <token> [--git URL] [--runtime R] [--no-launch]` | on the other machine: fetch the project and start the agent |
 | `hooks install\|status\|uninstall` | Claude Code hooks that enforce the rules |

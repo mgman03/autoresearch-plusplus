@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __doc__ as package_doc
 from .core import ledger, profile, remote
-from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup
+from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup, watch
 from .core.config import load_config
 from .core.paths import ROOT
 from .core.permissions import caps_of, token_holder
@@ -16,7 +16,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, next_cmd, coord, lead, reading, hooks]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch]
 
 
 def current_profile():
@@ -88,11 +88,11 @@ def build_parser(visible=None):
 
 
 INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks", "serve", "remote"}   # set the project up; refused to launched agents
+HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect"}   # commands whose output is the notice, or machine-read
+QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):
@@ -149,7 +149,7 @@ def main(argv=None):
             return 0
         remote.load_env()
         holder = token_holder()
-        if holder and args.cmd in HUMAN and not (args.cmd == "launch" and remote.connected()):
+        if holder and args.cmd in HUMAN and not (args.cmd in ("launch", "watch") and remote.connected()):
             raise Fail(f"`{args.cmd}` is for the human running the project, not for agents ({holder})")
         if holder and remote.connected():
             remote.sync({**ledger.client().info, "agent": holder})
