@@ -525,6 +525,14 @@ scored afterwards with hidden tests the agents never saw:
 | 2: merge queue, reviews survive unchanged rebases | 3 | 52% | agents still rebased on their own (16 times) |
 | 3: `arpp next` | 2 | 40% | blocked tasks were handed out again and again; one reviewer was the bottleneck |
 | 4: blocked tasks wait for a new version, developers review each other | 4 | 58% | 10 reviews by three agents, the merge queue used twice, no blocked rejections |
+| 5: 15 minutes, five agents, after fixing what varied runs showed (below) | 12 | 92% | one task started and rejected five times: it was covered by open work |
+| 6: covered tasks are asked about, rebase re-checks don't use up revisions | 9 | **100%** | the whole spec in 11 minutes; 47 reviews by four agents |
+
+Varied runs (research with `arpp next`, six agents with an empty backlog, the server killed
+mid-run, a usage-limited runtime) turned up the rest: messages to a role that reached nobody,
+agents whose shell left the project, an idle lead with an empty backlog, conflicting work
+offered to the lead again and again, a failing runtime restarted endlessly, and agents looking
+for their instructions in arpp's own folder. Each is fixed and has a test.
 
 Between runs 2 and 4, what agents read from arpp commands per session fell from about 5,000
 to 4,000 tokens, with `status` and `show` together from 36,000 to 7,500 tokens per run; reading
