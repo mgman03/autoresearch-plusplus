@@ -102,7 +102,15 @@ python3 -m unittest discover ../../tests   # optional: the test suite, about 2 m
 
 arpp finds the project the way git finds a repository: from the current directory upwards,
 the first folder with an `arpp.toml`. It can live anywhere; the examples write
-`python3 ../../arpp.py`, and below it is shortened to `arpp`.
+`python3 ../../arpp.py`, and below it is shortened to `arpp`. To get exactly that command,
+install it (standard library only, nothing else is pulled in):
+
+```bash
+pip install .            # in the clone; or: pipx install .
+arpp --as lead init      # in any project folder
+```
+
+When arpp is installed, it tells agents and hooks to run `arpp` too.
 
 `launch` registers each agent in the `[[agents]]` roster, gives it a workspace and a secret
 token (so no agent can act under another's name), starts the local server and the agents.

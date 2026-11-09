@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arpp"
+version = "0.2.0"
+description = "A shared work ledger for teams of AI coding agents, with research and task workflows"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []                 # standard library only; git must be installed
+
+[project.scripts]
+arpp = "arpp.cli:cli"
+
+[tool.setuptools.packages.find]
+include = ["arpp*"]
+
+[tool.setuptools.package-data]
+"arpp.core" = ["data/*", "guide/*.md"]
+"arpp.research" = ["guide/*.md"]
+"arpp.tasks" = ["guide/*.md"]

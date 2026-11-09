@@ -1,0 +1,150 @@
+"""Command-line entry point: `python3 arpp.py <command>` or `python3 -m arpp <command>`."""
+import argparse
+import os
+import sys
+
+from pathlib import Path
+
+from . import __doc__ as package_doc
+from .core import ledger, profile
+from .core.commands import coord, hooks, lead, next as next_cmd, reading, setup
+from .core.config import load_config
+from .core.paths import ROOT
+from .core.permissions import caps_of, token_holder
+from .core.reports import notices, refresh_views
+from .core.state import replay
+from .core.util import Fail
+
+CORE_GUIDE = Path(__file__).parent / "core" / "guide"
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks]
+
+
+def current_profile():
+    """The project's profile, or None outside a project (help still works there)."""
+    try:
+        return profile.get(load_config())
+    except Fail:
+        return None
+
+
+def guide_topics(prof):
+    """{topic: page}; the profile's pages win over the core's of the same name."""
+    dirs = [CORE_GUIDE] + ([prof.GUIDE] if prof and prof.GUIDE else [])
+    return {p.stem: p for d in dirs for p in sorted(Path(d).glob("*.md"))}
+
+
+class HintingParser(argparse.ArgumentParser):
+    """Usage errors say where the right syntax is: agents often guess flags."""
+
+    def error(self, message):
+        cmd = self.prog.split()[-1] if " " in self.prog else next(
+            (a for a in sys.argv[1:] if a in getattr(self, "commands", ())), "")
+        hint = f"see `arpp help {cmd}` for its options" if cmd else "see `arpp help` for the commands"
+        self.exit(2, f"{self.prog}: error: {message}\n  {hint}\n")
+
+
+def build_parser(visible=None):
+    """`visible`: the command names `help` lists (None: all)."""
+    ap = HintingParser(prog="arpp", description=package_doc.split("\n\n")[0],
+                       epilog="Identify yourself with --as <name> or ARPP_AGENT=<name>.")
+    ap.add_argument("--as", dest="agent", help="agent name (default: $ARPP_AGENT)")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
+
+    def add(name, fn, help_):
+        hidden = name in INTERNAL or (visible is not None and name not in visible)
+        listed = {} if hidden else {"help": help_}                 # without help=, argparse doesn't list it
+        p = sub.add_parser(name, description=help_, **listed)
+        p.add_argument("--as", dest="agent", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        p.set_defaults(fn=fn)
+        return p
+
+    prof = current_profile()
+    for module in GROUPS + ([prof] if prof else []):
+        module.register(add)
+
+    def show_help(args, cfg):
+        pages = guide_topics(prof)
+        topics = sorted(pages)
+        if not args.topic:
+            ap.print_help()
+            if topics:
+                print(f"\nIn depth: arpp help <topic>, one of: {', '.join(topics)}")
+        elif args.topic in pages:
+            print(pages[args.topic].read_text().rstrip())
+        elif args.topic in sub.choices:                        # agents also ask about a command
+            sub.choices[args.topic].print_help()
+        elif args.topic in ("program", "program.md") and (ROOT / "program.md").exists():
+            print((ROOT / "program.md").read_text().rstrip())
+        elif args.topic in cfg["roles"] and (ROOT / cfg["roles"][args.topic]["prompt"]).exists():
+            print((ROOT / cfg["roles"][args.topic]["prompt"]).read_text().rstrip())   # and about a role
+        else:
+            raise Fail(f"no help topic {args.topic!r}; topics: {', '.join(topics) or 'none'}; also a command, a role "
+                       f"({', '.join(cfg['roles'])}) or `program`")
+
+    add("help", show_help, "list the commands you may run; `help <topic>` explains one thing in depth") \
+        .add_argument("topic", nargs="?")
+    ap.commands = set(sub.choices)
+    return ap
+
+
+INTERNAL = {"hook", "wait"}   # called by the runtime hooks and by launch --loop, not by people or agents
+HUMAN = {"init", "join", "launch", "hooks", "serve"}   # set the project up; refused to launched agents
+EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
+NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
+         "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
+QUIET = {"status", "launch", "hook", "wait", "help", "serve"}   # commands whose output is the notice, or machine-read
+
+
+def commands_for(argv):
+    """What `help` lists for the caller: everything for a human, the commands its role allows for an agent."""
+    flag = argv[argv.index("--as") + 1] if "--as" in argv[:-1] else None
+    name = flag or os.environ.get("ARPP_AGENT")
+    try:
+        s = replay() if name and ledger.exists() else None
+        if not s or name not in s["agents"]:
+            return None
+        caps = caps_of(s, load_config(), name)
+    except Fail:
+        return None
+    prof = current_profile()
+    needs = {**NEEDS, **(prof.NEEDS if prof else {})}
+    return EVERYONE | (prof.OPEN if prof else set()) | {c for c, need in needs.items() if need & caps}
+
+
+def show_notices(args, cfg):
+    """Push what needs attention instead of relying on agents to check (unread, stale, rotate)."""
+    agent = getattr(args, "agent", None) or os.environ.get("ARPP_AGENT")
+    if not agent or args.cmd in QUIET or getattr(args, "json", False) or not ledger.exists():
+        return
+    lines = notices(cfg, replay(), agent)
+    if lines:
+        print("── arpp: " + " · ".join(lines))
+
+
+def cli():
+    """The `arpp` command installed by pip."""
+    sys.exit(main())
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    asks_help = bool({"help", "-h", "--help"} & set(argv))
+    args = build_parser(commands_for(argv) if asks_help else None).parse_args(argv)
+    try:
+        holder = token_holder()
+        if holder and args.cmd in HUMAN:
+            raise Fail(f"`{args.cmd}` is for the human running the project, not for agents ({holder})")
+        cfg = load_config()
+        before = ledger.size()
+        try:
+            args.fn(args, cfg)
+            show_notices(args, cfg)
+        finally:
+            # Keep .arpp/views/ in step with the ledger whenever a command changed what they show.
+            if ledger.size() != before and ledger.changed_views_since(before):
+                with ledger.locked():
+                    refresh_views(cfg, replay())
+    except Fail as e:
+        print(f"arpp: {e}", file=sys.stderr)
+        return 1
+    return 0

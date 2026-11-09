@@ -1,0 +1,244 @@
+"""Starting a project and managing agents: init, join, launch, spawn, retire, and wait (for launch --loop)."""
+import argparse
+import shlex
+import time
+
+from .. import history, profile, server
+from ..config import roster_role
+from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
+from ..onboarding import launch_command, onboarding, tmux_open
+from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
+from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token
+from ..reports import inbox_lines
+from ..state import lease_holder, replay, role_seats
+from ..util import Fail, slug
+from ..workspace import fresh_workspace, rel_path, scratch, snapshot, version_dir, workspace, writable_copy
+
+
+def cmd_init(args, cfg):
+    agent = require_agent(args)
+    role = roster_role(cfg, agent) or args.role
+    if role not in cfg["roles"] or "accept" not in cfg["roles"][role]["can"]:
+        raise Fail(f"init needs a role with 'accept' (the lead); got {role!r}")
+    target = ROOT / cfg["goal"]["target"]
+    if not target.is_dir():
+        raise Fail(f"target directory {target} not found")
+    with locked():
+        if exists():
+            raise Fail("already initialised (delete .arpp/ and work/ to start over)")
+        VERSIONS.mkdir(parents=True)
+        h = snapshot(target, version_dir("v0"))
+        commit = history.record_version("v0", version_dir("v0"), f"initial {cfg['goal']['target']}/", agent)
+        append("init", agent, version="v0", hash=h, commit=commit, role=role, goal=cfg["goal"]["statement"].strip())
+        WORK.mkdir(exist_ok=True)
+        writable_copy(version_dir("v0"), workspace(agent))
+    print(f"initialised: v0 = {cfg['goal']['target']}/ ({h}); {agent} is {role} and holds the lease")
+    profile.get(cfg).on_init(cfg, "v0")
+
+
+def join_role(cfg, s, agent, args):
+    """The role an agent (re)joins with, enforcing the roster, self_join and seat limits."""
+    a = s["agents"].get(agent)
+    if a and a["parent"]:
+        if a["retired"]:
+            raise Fail(f"{agent} was retired; {a['parent']} can `arpp spawn` it again")
+        if not args.reset:
+            raise Fail(f"{agent} is a sub-agent; its workspace already exists (use --reset to refresh it)")
+        return a["role"]
+    if a and not a["retired"]:
+        if args.role and args.role != a["role"]:
+            raise Fail(f"{agent} is already '{a['role']}'; only the lead can change roles (`arpp assign`)")
+        return a["role"]
+    pinned = roster_role(cfg, agent)
+    role = pinned or args.role or cfg["workflow"]["default_role"]
+    if pinned and args.role and args.role != pinned:
+        raise Fail(f"the roster in arpp.toml makes {agent} a '{pinned}'")
+    r = cfg["roles"].get(role)
+    if not r:
+        raise Fail(f"unknown role {role!r}; roles: {', '.join(cfg['roles'])}")
+    if not pinned and not r["self_join"]:
+        raise Fail(f"role '{role}' cannot be self-selected; ask the lead to `arpp assign {agent} {role}`")
+    if r["count"] and role_seats(s, role) >= r["count"]:
+        raise Fail(f"role '{role}' is full ({r['count']} seats)")
+    return role
+
+
+def cmd_join(args, cfg):
+    """Add an agent by hand (`launch` joins the roster itself)."""
+    agent = require_agent(args)
+    require_init()
+    ws = workspace(agent)
+    with locked():
+        s = replay()
+        a = s["agents"].get(agent)
+        if ws.exists() and not args.reset and a and not a["retired"]:
+            raise Fail(f"{rel_path(ws)} exists; use --reset to replace it with the accepted version")
+        role = join_agent(cfg, s, agent, args)
+    print(f"{agent} ({role}): workspace {rel_path(ws)}/ = {s['accepted']}. Edit files there only; "
+          f"put notes, logs and scripts in {rel_path(scratch(agent))}/.")
+
+
+def join_agent(cfg, s, agent, args):
+    """Register `agent` with a fresh workspace and scratch folder. Call with the lock held."""
+    role = join_role(cfg, s, agent, args)
+    fresh_workspace(workspace(agent), s["accepted"])
+    scratch(agent).mkdir(parents=True, exist_ok=True)
+    append("join", agent, version=s["accepted"], role=role)
+    return role
+
+
+def cmd_spawn(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    child = f"{agent}/{args.name}"
+    with locked():
+        s = replay()
+        if s["agents"].get(agent, {}).get("parent"):
+            raise Fail("sub-agents cannot spawn sub-agents")
+        require(s, cfg, agent, "spawn")
+        check_name(child)
+        if child in s["agents"] and not s["agents"][child]["retired"]:
+            raise Fail(f"{child} already exists")
+        live = [n for n, a in s["agents"].items() if a["parent"] == agent and not a["retired"]]
+        if len(live) >= cfg["workflow"]["max_subagents"]:
+            raise Fail(f"{agent} already has {len(live)} sub-agents (max {cfg['workflow']['max_subagents']}); retire one")
+        ws = workspace(child)
+        fresh_workspace(ws, s["accepted"])
+        scratch(child).mkdir(parents=True, exist_ok=True)
+        append("spawn", agent, child=child, version=s["accepted"], evals_per_hour=args.evals, task=args.task)
+    s = replay()
+    print(f"spawned {child} (workspace {rel_path(ws)}/, caps: {', '.join(sorted(caps_of(s, cfg, child)))})")
+    if args.launch:
+        runtime = args.runtime or next((a.get("runtime") for a in cfg["agents"] if a.get("name") == agent), None)
+        if not runtime:
+            raise Fail("no runtime: pass --runtime or give the parent a runtime in the roster")
+        with locked():
+            token = issue_token(child)
+        tmux_open(args.session, child.replace("/", "--"), launch_command(cfg, s, child, runtime, token=token))
+        print(f"launched in tmux session '{args.session}'")
+    else:
+        print("give this prompt to the sub-agent (a native subagent of your runtime, or a new process):\n")
+        print(onboarding(cfg, s, child))
+
+
+def cmd_retire(args, cfg):
+    agent = require_agent(args)
+    require_init()
+    with locked():
+        s = replay()
+        t = s["agents"].get(args.target)
+        if not t or t["retired"]:
+            raise Fail(f"no active agent {args.target}")
+        if t["parent"] != agent and lease_holder(s, cfg) != agent:
+            raise Fail("only the parent or the lease holder can retire an agent")
+        if lease_holder(s, cfg) == args.target:
+            raise Fail("hand the lease over first")
+        append("retire", agent, target=args.target)
+        revoke_token(args.target)
+    print(f"retired {args.target}; its claims are released, its experiments stay in the ledger")
+
+
+def cmd_launch(args, cfg):
+    require_init()
+    roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
+    if not roster:
+        raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to arpp.toml")
+    with locked():                       # join whoever isn't yet, and give everyone a fresh token
+        s = replay()
+        for a in roster:
+            me = s["agents"].get(a["name"])
+            if not me or me["retired"]:
+                join_agent(cfg, s, a["name"], argparse.Namespace(role=None, reset=False))
+        s = replay()
+        cmds = [(a["name"], launch_command(cfg, s, a["name"], a.get("runtime", "manual"), args.loop,
+                                           token=issue_token(a["name"]))) for a in roster]
+    serve = None
+    if cfg["server"]["autostart"] and not server.running():
+        serve = ("server", f"cd {shlex.quote(str(ROOT))} && {ARPP} serve")
+    if args.print:
+        for name, c in ([serve] if serve else []) + cmds:
+            print(f"# {name}\n{c}\n")
+        return
+    if serve:
+        tmux_open(args.session, *serve)
+        for _ in range(50):                                   # agents should find it from the start
+            if server.running():
+                break
+            time.sleep(0.1)
+        port = cfg["server"]["port"]
+        print("started arpp serve" + (f"; dashboard on http://127.0.0.1:{port}/" if port else ""))
+    for name, c in cmds:
+        tmux_open(args.session, name, c)
+    print(f"launched {len(cmds)} agents in tmux session '{args.session}': tmux attach -t {args.session}")
+    claude_settings = ROOT / ".claude" / "settings.json"
+    if any(a.get("runtime") == "claude" for a in roster) and (
+            not claude_settings.exists() or "hook session-start" not in claude_settings.read_text()):
+        print("tip: `arpp hooks install` makes Claude Code agents see their status at start and stops them "
+              "editing outside their own workspace")
+
+
+def cmd_serve(args, cfg):
+    if args.stop:
+        server.stop()
+        print("arpp serve: asked to stop")
+        return
+    port = cfg["server"]["port"] if args.port is None else args.port
+    server.serve(port or None)
+
+
+NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase"}
+
+
+def cmd_wait(args, cfg):
+    """Between `launch --loop` sessions. If the last session got something done, return at once.
+    Otherwise wait until something new arrives for this agent (a message, handoff, review or
+    decision) or --max seconds pass: an idle agent restarting every few seconds only re-reads
+    the same state and asks the same questions. Only items that arrive during the wait count:
+    sessions see unread items at start without marking them read, so old ones would end every wait."""
+    agent = require_agent(args)
+    require_init()
+    marker = STATE / f"wait-{slug(agent)}"
+    since = int(marker.read_text()) if marker.exists() else 0
+    progress = any(e.get("agent") == agent and e.get("kind") not in NOT_PROGRESS for e in events_since(since))
+    deadline, seen, unread = time.time() + args.max, -1, None
+    if not progress:
+        print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {args.max} s)",
+              flush=True)
+    while not progress and time.time() < deadline:
+        if size() != seen:                                    # replay only when the ledger grew
+            seen = size()
+            n = len(inbox_lines(replay(), agent))           # only grows while the agent is away
+            if unread is not None and n > unread:
+                break
+            unread = n
+        wait_change(seen, max(0.0, min(deadline - time.time(), 60 if client() else args.poll)))
+    marker.write_text(str(size()))
+
+
+def register(add):
+    p = add("init", cmd_init, "snapshot the target as v0 (and check it); you become the lead")
+    p.add_argument("--role", default="lead")
+    p = add("join", cmd_join, "register and create your workspace from the accepted version")
+    p.add_argument("--role", help="role to take (roster entries in arpp.toml win)")
+    p.add_argument("--reset", action="store_true", help="replace your workspace with the accepted version")
+    p = add("spawn", cmd_spawn, "create a sub-agent <you>/<name> with its own workspace and budget")
+    p.add_argument("name")
+    p.add_argument("--task", default="", help="what the sub-agent should do")
+    p.add_argument("--evals", type=int, default=0, help="its evals per hour (counted against your budget too)")
+    p.add_argument("--launch", action="store_true", help="start it in tmux with your runtime")
+    p.add_argument("--runtime", help="runtime from [runtimes] (default: your roster runtime)")
+    p.add_argument("--session", default="arpp")
+    p = add("retire", cmd_retire, "stop a sub-agent (parent) or any agent (lease holder)")
+    p.add_argument("target")
+    p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")
+    p.add_argument("--only", nargs="*", help="launch only these names")
+    p.add_argument("--print", action="store_true", help="print the commands instead of running them")
+    p.add_argument("--loop", action="store_true",
+                   help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
+    p.add_argument("--session", default="arpp")
+    p = add("serve", cmd_serve, "run the local server that owns the ledger, with a dashboard (launch starts it)")
+    p.add_argument("--port", type=int, help="dashboard port (default [server] port; 0: no dashboard)")
+    p.add_argument("--stop", action="store_true", help="stop a running server")
+    p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
+    p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
+    p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

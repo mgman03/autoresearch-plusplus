@@ -121,6 +121,11 @@ def show_notices(args, cfg):
         print("── arpp: " + " · ".join(lines))
 
 
+def cli():
+    """The `arpp` command installed by pip."""
+    sys.exit(main())
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     asks_help = bool({"help", "-h", "--help"} & set(argv))

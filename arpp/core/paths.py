@@ -6,6 +6,8 @@ So arpp can live next to the project or anywhere else, as git finds its reposito
 import hashlib
 import os
 import shlex
+import shutil
+import sys
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parent.parent.parent       # the directory holding arpp.py
@@ -24,9 +26,15 @@ def find_root():
 
 ROOT = find_root()
 CONFIG = next((ROOT / n for n in CONFIG_NAMES if (ROOT / n).is_file()), ROOT / CONFIG_NAMES[0])
-# How agents and hooks run arpp: `python3 arpp.py` when it sits in the project, else its full path.
-ARPP = "python3 arpp.py" if (ROOT / "arpp.py").resolve() == (TOOL / "arpp.py") else \
-    f"python3 {shlex.quote(str(TOOL / 'arpp.py'))}"
+# How agents and hooks run arpp: `python3 arpp.py` when it sits in the project, `arpp` when this
+# copy is installed as a command (pip install), else the full path to arpp.py.
+def _installed():
+    exe = shutil.which("arpp")
+    return bool(exe) and Path(sys.argv[0]).name == "arpp" or bool(exe) and not (TOOL / "arpp.py").exists()
+
+
+ARPP = ("python3 arpp.py" if (ROOT / "arpp.py").resolve() == (TOOL / "arpp.py")
+        else "arpp" if _installed() else f"python3 {shlex.quote(str(TOOL / 'arpp.py'))}")
 STATE = ROOT / ".arpp"
 LEDGER = STATE / "ledger.jsonl"
 LOCK = STATE / "lock"
