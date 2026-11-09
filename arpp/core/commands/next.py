@@ -18,12 +18,11 @@ import time
 from .. import profile
 from ..changes import change_summary, model_summary
 from ..ledger import client, require_init, size, wait_change
-from ..paths import ROOT
 from ..permissions import caps_of, require_agent, review_state
 from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
 from ..util import Fail
-from ..workspace import tree_diff, version_dir, workspace
+from ..workspace import candidate_dir, tree_diff, version_dir, workspace
 
 DIFF_LINES = 400     # review and accept packets include the diff itself up to this size
 
@@ -42,7 +41,7 @@ def lesson_lines(s, area, skip=()):
 
 def change_block(cfg, e, with_diff=False):
     last = last_eval(e)
-    base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+    base, cand = version_dir(last["base"]), candidate_dir(last["candidate"])
     patch = tree_diff(base, cand)
     L = [f"Change (r{last['rev']} on {last['base']}; check: {last['verdict']} {result_text(last)}):"]
     L += [f"  {x}" for x in change_summary(base, cand, patch)]

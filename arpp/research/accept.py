@@ -1,12 +1,11 @@
 """What accepting means for research: the holdout check, and closing experiments the new
 version makes redundant by score."""
 from ..core.ledger import append, locked
-from ..core.paths import ROOT
 from ..core.state import CLOSED, last_eval, replay
 from ..core.profile import Reject
 from ..core.util import fmt
 from ..core.work import budget_check
-from ..core.workspace import merge_change, version_dir
+from ..core.workspace import candidate_dir, merge_change, version_dir
 from .evaluation import compare, evaluate, rel, score_table
 
 
@@ -41,7 +40,7 @@ def covered(cfg, s, version, new_scores, skip):
         base, scores = last.get("base_scores") or {}, last.get("scores") or {}
         improved = [f for f in scores if f in base and rel(cfg, scores[f], base[f]) > 0]
         if improved and all(f in new_scores and rel(cfg, new_scores[f], scores[f]) >= 0 for f in improved):
-            _, conflicts = merge_change(version_dir(version), version_dir(last["base"]), ROOT / last["candidate"],
+            _, conflicts = merge_change(version_dir(version), version_dir(last["base"]), candidate_dir(last["candidate"]),
                                         e["id"], dry_run=True)
             (rivals if conflicts else may_stack)[e["id"]] = improved
     return rivals, may_stack
@@ -54,7 +53,7 @@ def accept_check(cfg, agent, e, base_v):
         budget_check(replay(), cfg, agent)
         append("eval_start", agent, exp=e["id"], holdout=True)
     last = last_eval(e)
-    hold, hold_scores = holdout_check(cfg, e["id"], ROOT / last["candidate"], base_v)
+    hold, hold_scores = holdout_check(cfg, e["id"], candidate_dir(last["candidate"]), base_v)
     if hold and (hold["errors"] or hold["improvement"] < -cfg["metric"]["holdout_tolerance"]):
         reason = "holdout errors" if hold["errors"] else f"holdout regressed {fmt(hold['improvement'], True)}"
         raise Reject(reason, "dev gain did not generalise to the holdout fixtures", {"holdout": hold})

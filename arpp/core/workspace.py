@@ -23,7 +23,21 @@ def scratch(name):
 
 
 def version_dir(v):
-    return VERSIONS / v
+    """The snapshot of version v; fetched through [git] remote if this machine doesn't have it."""
+    d = VERSIONS / v
+    if not d.exists():
+        from . import history
+        history.materialize(f"refs/tags/{v}", d)
+    return d
+
+
+def candidate_dir(rel):
+    """A checked candidate's snapshot, from the path the ledger records (fetched if need be)."""
+    d = ROOT / rel
+    if not d.exists():
+        from . import history
+        history.materialize(f"refs/candidates/{d.name}", d)
+    return d
 
 
 def rel_path(p):

@@ -13,7 +13,7 @@ from .permissions import require
 from .state import CLOSED, family, last_eval, lease_holder, live_claims, replay, result_text
 from .text import learn, run_together, tidy
 from .util import Fail, now, parse_iso
-from .workspace import (fresh_workspace, merge_change, rel_path, snapshot, tree_hash, unresolved_conflicts,
+from .workspace import (candidate_dir, fresh_workspace, merge_change, rel_path, snapshot, tree_hash, unresolved_conflicts,
                         version_dir, workspace)
 
 MAX_PARENTS = 4      # pieces of work merged into one
@@ -171,7 +171,7 @@ def check_parents(s, ids):
 def merge_parent(ws, e):
     """Merge experiment e's change into ws. Returns the files left with conflict markers."""
     last = last_eval(e)
-    return merge_change(ws, version_dir(last["base"]), ROOT / last["candidate"], e["id"])[1]
+    return merge_change(ws, version_dir(last["base"]), candidate_dir(last["candidate"]), e["id"])[1]
 
 
 def build_workspace(ws, version, parents):
@@ -244,7 +244,7 @@ def refresh(cfg, agent, e, version):
             shutil.copytree(version_dir(version), tree)
             for p in tree.rglob("*"):
                 p.chmod(p.stat().st_mode | 0o200)
-            _, conflicts = merge_change(tree, version_dir(last["base"]), ROOT / last["candidate"], e["id"])
+            _, conflicts = merge_change(tree, version_dir(last["base"]), candidate_dir(last["candidate"]), e["id"])
             if conflicts:
                 raise Fail(f"{e['id']} conflicts with {version} in {', '.join(conflicts)}, so it can't be brought up "
                            f"to date automatically; its author must: " + prof.stale_hint(e["id"], version))

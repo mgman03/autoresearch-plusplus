@@ -1,12 +1,12 @@
 """Workflows on experiments shared by several commands: registering, combining, evaluating,
 and the lead's automatic re-checks after an accept."""
 from ..core.ledger import append, locked
-from ..core.paths import AUTO_WORK, ROOT
+from ..core.paths import AUTO_WORK
 from ..core.permissions import require
 from ..core.state import last_eval, lease_holder, replay
 from ..core.util import Fail, fmt, slug
 from ..core.work import build_workspace, check_exp_id, check_parents, register, start_check
-from ..core.workspace import rel_path, version_dir, workspace
+from ..core.workspace import candidate_dir, rel_path, version_dir, workspace
 from . import combine
 from .combine import COMBINABLE
 from .evaluation import compare, evaluate, notable_fixtures, score_table
@@ -52,7 +52,7 @@ def evaluate_experiment(cfg, agent, exp_id, full=False):
     verdict, imp, worst = compare(cfg, cand, base)
     extra, lines = {}, []
     if parents:
-        pres = {p["id"]: evaluate(cfg, ROOT / last_eval(p)["candidate"], fx, seeds) for p in parents}
+        pres = {p["id"]: evaluate(cfg, candidate_dir(last_eval(p)["candidate"]), fx, seeds) for p in parents}
         pres = {k: v for k, v in pres.items() if v["mean"] is not None}
         if pres and cand["mean"] is not None:
             best_id, best_mean, gain = combine.synergy(cfg, cand, pres)

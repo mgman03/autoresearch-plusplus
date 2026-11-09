@@ -199,13 +199,19 @@ def cmd_remote(args, cfg):
         if not me or me["retired"]:
             print(f"{args.name} joined as {join_agent(cfg, s, args.name, args)}")
         token = issue_token(args.name)
+    history.publish_all()
     addr = cfg["server"]["listen"] or "<this-host>:<port>"
     host = addr.rpartition(":")[0]
     if host in ("", "0.0.0.0", "::"):
         addr = "<this-host>:" + addr.rpartition(":")[2]
-    print(f"On the other machine, with this project at the same path on a shared filesystem, start "
-          f"{args.name} with:\n")
-    print(f"  export ARPP_ROOT={shlex.quote(str(ROOT))} ARPP_AGENT={args.name} ARPP_SERVER={addr}")
+    if history.remote():
+        print(f"On the other machine, put a copy of the project there (arpp.toml with the same [git] remote, the "
+              f"checks and their data; not .arpp/ or work/), and start {args.name} in it with:\n")
+        print(f"  export ARPP_ROOT=<that copy> ARPP_AGENT={args.name} ARPP_SERVER={addr}")
+    else:
+        print(f"On the other machine, with this project at the same path on a shared filesystem (or set "
+              f"[git] remote to move code through git instead), start {args.name} with:\n")
+        print(f"  export ARPP_ROOT={shlex.quote(str(ROOT))} ARPP_AGENT={args.name} ARPP_SERVER={addr}")
     print(f"  export ARPP_TOKEN={token}")
     print("\nand run `arpp serve --listen HOST:PORT` here (or set [server] listen). The token replaces any "
           f"earlier one for {args.name}; keep it secret. The connection is not encrypted: use a trusted "

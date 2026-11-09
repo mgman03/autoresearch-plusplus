@@ -11,12 +11,12 @@ few seconds; /status.txt is the same as text and /events?since=<byte offset> the
 It binds to localhost only and changes nothing.
 
 With --listen HOST:PORT ([server] listen) the server also takes TCP connections, for agents
-on other machines that share the project directory over a network filesystem (NFS, SMB) whose
-file locks can't be trusted: every ledger write then goes through this one process. Such a
-connection must first present an agent's token (`arpp remote NAME` issues one) and can then
-only append as that agent or its sub-agents, and can't stop the server. The traffic is not
-encrypted: use it on a trusted network or through an SSH tunnel. Without a shared filesystem,
-code would also have to move through .arpp/history.git; that isn't built.
+on other machines: every ledger write then goes through this one process. Their code moves
+either through a shared directory (NFS, SMB: no flock needed, since only the server writes the
+ledger) or through a git remote ([git] remote, see history.py). Such a connection must first
+present an agent's token (`arpp remote NAME` issues one) and can then only append as that agent
+or its sub-agents, and can't stop the server. The traffic is not encrypted: use it on a trusted
+network or through an SSH tunnel.
 """
 import bisect
 import contextlib
@@ -277,8 +277,7 @@ def summarise_in_background(state, stop):
     """Write the [summary] of every newly checked change ahead of time, so agents whose sandbox
     can't run the model (or reach the server) still find it in the cache."""
     from .changes import model_summary
-    from .workspace import tree_diff, version_dir
-    from .paths import ROOT
+    from .workspace import candidate_dir, tree_diff, version_dir
     done = set()
     while not stop.wait(5):
         try:
@@ -289,7 +288,7 @@ def summarise_in_background(state, stop):
                 if ev["kind"] != "eval_done" or ev.get("candidate") in done or not ev.get("candidate"):
                     continue
                 done.add(ev["candidate"])
-                cand = ROOT / ev["candidate"]
+                cand = candidate_dir(ev["candidate"])
                 if cand.exists() and version_dir(ev["base"]).exists():
                     model_summary(cfg, tree_diff(version_dir(ev["base"]), cand))
         except Exception as e:           # never take the server down for a summary

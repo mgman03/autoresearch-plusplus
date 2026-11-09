@@ -166,9 +166,15 @@ manual = "echo {prompt_q}"   # just prints the prompt; paste it into any tool
 # and serves a read-only dashboard on http://127.0.0.1:<port>/ (0: no dashboard).
 autostart = true
 port = 8765
-# Agents on other machines sharing this directory (NFS, SMB) connect over TCP with a token
-# from `arpp remote NAME`; "" listens locally only.
+# Agents on other machines connect over TCP with a token from `arpp remote NAME`, e.g.
+# "0.0.0.0:8766"; "" listens locally only.
 listen = ""
+
+# ---------------------------------------------------------------- git
+[git]
+# How code reaches agents on other machines: a git URL (an empty repo arpp alone pushes to).
+# Every candidate and version is pushed there; "" when everyone shares this directory.
+remote = ""
 
 # ---------------------------------------------------------------- search
 [search]

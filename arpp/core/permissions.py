@@ -16,7 +16,7 @@ from .config import CAPS, SUB_CAPS
 from .paths import ROOT, TOKENS
 from .state import family, lease_holder
 from .util import Fail
-from .workspace import merge_change, tree_hash, version_dir, writable_copy
+from .workspace import candidate_dir, merge_change, tree_hash, version_dir, writable_copy
 
 
 def require_agent(args):
@@ -58,6 +58,9 @@ def token_holder():
     token = os.environ.get("ARPP_TOKEN")
     if not token:
         return None
+    from . import ledger
+    if ledger.remote():                     # on another machine: the server knows the tokens
+        return ledger.client().agent
     if not TOKENS.exists():
         raise Fail(f"no arpp project here ({ROOT}): run arpp from inside the project, or set ARPP_ROOT to it")
     holder = next((n for n, d in tokens().items() if secrets.compare_digest(d, _digest(token))), None)
@@ -128,7 +131,7 @@ def same_change(e, old_rev, new_rev):
         with tempfile.TemporaryDirectory() as tmp:
             tree = Path(tmp) / "tree"
             writable_copy(version_dir(b["base"]), tree)
-            _, conflicts = merge_change(tree, version_dir(a["base"]), ROOT / a["candidate"], e["id"])
+            _, conflicts = merge_change(tree, version_dir(a["base"]), candidate_dir(a["candidate"]), e["id"])
             _same[key] = not conflicts and tree_hash(tree) == b["hash"]
     return _same[key]
 

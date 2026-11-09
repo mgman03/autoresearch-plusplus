@@ -121,6 +121,19 @@ def show_notices(args, cfg):
         print("── arpp: " + " · ".join(lines))
 
 
+def ensure_remote_workspace(agent):
+    """An agent on another machine gets its workspace there, from its base version via git."""
+    from .core.workspace import fresh_workspace, version_dir, workspace
+    if workspace(agent).exists() or not ledger.exists():
+        return
+    s = replay()
+    if agent in s["agents"]:
+        if not version_dir(s["agents"][agent]["base"]).exists():
+            raise Fail(f"can't get {s['agents'][agent]['base']} here: set [git] remote in arpp.toml (the same as on "
+                       "the server's machine), or share the project directory")
+        fresh_workspace(workspace(agent), s["agents"][agent]["base"])
+
+
 def cli():
     """The `arpp` command installed by pip."""
     sys.exit(main())
@@ -135,6 +148,8 @@ def main(argv=None):
         if holder and args.cmd in HUMAN:
             raise Fail(f"`{args.cmd}` is for the human running the project, not for agents ({holder})")
         cfg = load_config()
+        if holder and ledger.remote():
+            ensure_remote_workspace(holder)
         before = ledger.size()
         try:
             args.fn(args, cfg)

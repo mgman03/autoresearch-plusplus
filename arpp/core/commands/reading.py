@@ -5,13 +5,13 @@ import os
 from .. import profile
 from ..changes import change_summary, model_summary
 from ..ledger import append, events_since, locked, require_init, size, verify_chain
-from ..paths import ROOT, STATE
+from ..paths import STATE
 from ..reports import brief_md, build_changes, build_status, experiment_md
 from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay, result_text, summary
 from ..permissions import require_agent
 from ..util import Fail, iso, name_key, slug
-from ..workspace import tree_diff, tree_hash, version_dir
+from ..workspace import candidate_dir, tree_diff, tree_hash, version_dir
 
 
 def integrity_problems(s):
@@ -23,7 +23,7 @@ def integrity_problems(s):
             problems.append(f"version {v['id']} was modified after it was recorded")
     for e in s["experiments"].values():
         for ev in e["evals"]:
-            snap = ROOT / ev["candidate"]
+            snap = candidate_dir(ev["candidate"])
             if snap.exists() and tree_hash(snap) != ev["hash"]:
                 problems.append(f"candidate {ev['candidate']} ({e['id']}) was modified after it was evaluated")
     return problems
@@ -96,7 +96,7 @@ def cmd_show(args, cfg):
         if not e["evals"]:
             raise Fail(f"{name} has no checked candidate yet")
         last = last_eval(e)
-        base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+        base, cand = version_dir(last["base"]), candidate_dir(last["candidate"])
         patch = tree_diff(base, cand)
         print(f"{name} r{last['rev']} against {last['base']}:\n  " + "\n  ".join(change_summary(base, cand, patch)))
         said = model_summary(cfg, patch)

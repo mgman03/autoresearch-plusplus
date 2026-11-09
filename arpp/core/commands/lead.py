@@ -4,12 +4,11 @@ from pathlib import Path
 
 from .. import history, profile
 from ..ledger import append, locked, require_init
-from ..paths import ROOT
 from ..permissions import caps_of, require, require_agent, require_lease, review_state
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail
 from ..work import refresh
-from ..workspace import contains_change, snapshot, tree_hash, version_dir
+from ..workspace import candidate_dir, contains_change, snapshot, tree_hash, version_dir
 
 
 def acceptance_gates(cfg, s, e, override, allow_stale=False):
@@ -45,7 +44,7 @@ def already_included(s, version, skip):
         last = last_eval(e)
         if e["id"] == skip or e["status"] in CLOSED or not last:
             continue
-        base, cand = version_dir(last["base"]), ROOT / last["candidate"]
+        base, cand = version_dir(last["base"]), candidate_dir(last["candidate"])
         if tree_hash(base) != tree_hash(cand) and contains_change(version_dir(version), base, cand):
             out.append(e["id"])
     return out
@@ -87,7 +86,7 @@ def cmd_accept(args, cfg):
         v = f"v{len(s['versions'])}"
         if version_dir(v).exists():  # left behind by an accept that was killed mid-snapshot
             shutil.rmtree(version_dir(v))
-        h = snapshot(ROOT / last["candidate"], version_dir(v))
+        h = snapshot(candidate_dir(last["candidate"]), version_dir(v))
         parents = [p for p in e.get("parents") or [] if s["experiments"][p]["status"] not in CLOSED]
         superseded = parents + [x for x in already_included(s, v, args.exp) if x not in parents]
         rivals, may_stack = prof.redundant(cfg, s, e, v)

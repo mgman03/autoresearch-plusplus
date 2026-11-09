@@ -5,13 +5,13 @@ import shutil
 from collections import Counter
 
 from . import profile
-from .paths import ROOT, STATE, VIEWS
+from .paths import STATE, VIEWS
 from .permissions import review_state
 from .search import similar_areas, token_set
 from .state import (CLOSED, decision_text, open_backlog, failed, result_text, summary, known_areas, known_tags, last_eval, lease_holder, live_claims,
                     open_ideas, outcome, role_seats)
 from .util import iso, now, parse_iso, slug
-from .workspace import merge_change, version_dir, workspace
+from .workspace import candidate_dir, merge_change, version_dir, workspace
 
 
 def experiment_md(cfg, s, e):
@@ -361,7 +361,7 @@ def stale_conflicts(s, e, agent):
     with the accepted version?"""
     last = last_eval(e)
     if last:
-        base, theirs = version_dir(last["base"]), ROOT / last["candidate"]
+        base, theirs = version_dir(last["base"]), candidate_dir(last["candidate"])
     else:
         base, theirs = version_dir(s["agents"][agent]["base"]), workspace(agent)
     if not theirs.exists():

@@ -9,11 +9,20 @@ repository (.arpp/history.git) is a record written by arpp, not a place to work:
     git --git-dir .arpp/history.git diff v1 refs/candidates/alice-2opt-r1
     git --git-dir .arpp/history.git push <remote> main --tags
 
-The snapshot directories under .arpp/ stay the source of truth; this is a second view of them.
+With [git] remote set (any URL git can push to: GitHub, a bare repo over ssh, a local path),
+this is also how code moves between machines. Every new candidate and version is pushed there
+before the ledger mentions it, and a machine that lacks a snapshot directory fetches the commit
+and unpacks it (see workspace.version_dir and candidate_dir). The ledger itself still goes
+through `arpp serve`; only code goes through git.
 """
+import io
 import os
+import shutil
+import stat
 import subprocess
+import tarfile
 import tempfile
+from pathlib import Path
 
 from .paths import HISTORY
 from .util import Fail
@@ -65,16 +74,92 @@ def commit_tree(tree_dir, ref, message, parents=(), agent="arpp"):
 
 def record_version(version, tree_dir, message, agent="arpp", candidate=None):
     """A new accepted version on main; `candidate` (its candidate's ref) becomes a second parent."""
+    sync(force=True)                        # main may have moved on another machine (another lead)
     parents = [resolve("refs/heads/main"), resolve(candidate) if candidate else None]
     commit = commit_tree(tree_dir, "refs/heads/main", f"{version}: {message}", parents, agent)
     git("update-ref", f"refs/tags/{version}", commit)
+    publish("refs/heads/main", f"refs/tags/{version}")
     return commit
 
 
 def record_rollback(version, tree_dir, message, agent="arpp"):
-    return commit_tree(tree_dir, "refs/heads/main", f"rollback to {version}: {message}",
-                       [resolve("refs/heads/main")], agent)
+    sync(force=True)
+    commit = commit_tree(tree_dir, "refs/heads/main", f"rollback to {version}: {message}",
+                         [resolve("refs/heads/main")], agent)
+    publish("refs/heads/main")
+    return commit
 
 
 def record_candidate(name, tree_dir, base_version, message, agent="arpp"):
-    return commit_tree(tree_dir, f"refs/candidates/{name}", message, [resolve(f"refs/tags/{base_version}")], agent)
+    if not resolve(f"refs/tags/{base_version}"):
+        sync()
+    commit = commit_tree(tree_dir, f"refs/candidates/{name}", message, [resolve(f"refs/tags/{base_version}")], agent)
+    publish(f"refs/candidates/{name}")
+    return commit
+
+
+# ---------------------------------------------------------------- moving code through a git remote
+
+def remote():
+    """The [git] remote URL, or None when everything is on one machine (or a shared directory)."""
+    if "ARPP_GIT_REMOTE" in os.environ:
+        return os.environ["ARPP_GIT_REMOTE"] or None
+    from .config import load_config
+    try:
+        return load_config()["git"]["remote"].strip() or None
+    except Fail:
+        return None
+
+
+def publish(*refs):
+    """Push refs to the remote before the ledger points at them, so nobody looks for missing code."""
+    url = remote()
+    if url:
+        git("push", "--quiet", url, *(f"{r}:{r}" for r in refs))
+
+
+def publish_all():
+    """Push everything recorded so far (when [git] remote is set after the project started)."""
+    if remote() and HISTORY.exists():
+        git("push", "--quiet", remote(), "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*",
+            "refs/candidates/*:refs/candidates/*")
+
+
+_synced = []
+
+
+def sync(force=False):
+    """Fetch every version and candidate from the remote (once per command unless forced)."""
+    url = remote()
+    if not url or (_synced and not force):
+        return
+    ensure_repo()
+    git("fetch", "--quiet", url, "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*",
+        "+refs/candidates/*:refs/candidates/*")
+    _synced.append(True)
+
+
+def materialize(ref, dest):
+    """Unpack the commit at `ref` into the snapshot directory `dest` (read-only, like snapshot()).
+    Returns dest, or None if the ref exists nowhere."""
+    dest = Path(dest)
+    if dest.exists() or not remote():
+        return dest if dest.exists() else None
+    if not resolve(ref):
+        sync(force=bool(_synced))
+    if not resolve(ref):
+        return None
+    data = subprocess.run(["git", "archive", "--format=tar", ref], env={**os.environ, "GIT_DIR": str(HISTORY)},
+                          capture_output=True, check=True).stdout
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{dest.name}-", dir=dest.parent))
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        tar.extractall(tmp, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+    for p in tmp.rglob("*"):
+        if p.is_file():
+            p.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    try:
+        tmp.rename(dest)                    # atomic: another process may unpack the same one
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return dest

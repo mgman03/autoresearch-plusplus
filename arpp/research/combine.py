@@ -7,12 +7,11 @@ parent on its own; otherwise the verdict is `no-synergy` and the lesson is recor
 """
 from itertools import combinations
 
-from ..core.paths import ROOT
 from ..core.search import norm_area
 from ..core.state import last_eval
 from ..core.util import fmt
 from ..core.changes import changed_lines, functions_touched
-from ..core.workspace import tree_diff, version_dir
+from ..core.workspace import candidate_dir, tree_diff, version_dir
 from .evaluation import rel
 
 COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combining
@@ -20,7 +19,7 @@ COMBINABLE = {"promising", "mixed", "handed-off"}   # open results worth combini
 
 def parent_patch(e):
     last = last_eval(e)
-    return tree_diff(version_dir(last["base"]), ROOT / last["candidate"])
+    return tree_diff(version_dir(last["base"]), candidate_dir(last["candidate"]))
 
 
 def combination_plan(cfg, s, parents, area=None, hypothesis=None, criteria=None, tags=()):

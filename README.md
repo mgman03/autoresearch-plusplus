@@ -461,19 +461,33 @@ socket instead of opening the ledger file itself. What that adds:
 If the server isn't running, or dies, commands go back to the file. Both take the same file
 lock, so nothing is lost or written twice. Agents can't start or stop it.
 
-**Agents on other machines.** If the project directory is shared over a network filesystem
-(NFS, SMB), agents elsewhere can join through the server, which then does every ledger write
-itself, so it doesn't matter that such filesystems' file locks can't be trusted:
+**Agents on other machines.** The ledger goes through the server over TCP; the code goes
+through a git remote you already have (GitHub, a bare repo over ssh, any URL git can push to):
+
+```toml
+[server]
+listen = "0.0.0.0:8766"          # agents elsewhere connect here
+[git]
+remote = "git@github.com:you/project-arpp.git"   # an empty repo, used only by arpp
+```
 
 ```bash
-arpp serve --listen 0.0.0.0:8766     # or [server] listen = "0.0.0.0:8766"
-arpp remote carol                    # prints the exports that start carol on the other machine
+arpp serve                       # (launch starts it too)
+arpp remote carol                # joins carol, prints the exports that start her elsewhere
 ```
+
+On the other machine, put a copy of the project there (`arpp.toml`, the checks and their data;
+not `.arpp/` or `work/`), set the printed variables, and start any agent. Every candidate and
+version is a commit (see `.arpp/history.git`); it is pushed before the ledger mentions it, and
+a machine that lacks one fetches it when it first needs it. Checks run where the agent is; the
+lead re-checks at accept on its own machine, as always. Instead of a git remote, a directory
+shared over NFS or SMB also works: since only the server writes the ledger, it doesn't matter
+that such filesystems' file locks can't be trusted.
 
 A TCP connection must first show an agent's token, can then act only as that agent (or its
 sub-agents) and can't stop the server. A remote agent never falls back to the file: if the
 server is unreachable, its commands fail. The connection isn't encrypted, so use a trusted
-network or an SSH tunnel. Without a shared directory this doesn't work yet (see Limitations).
+network or an SSH tunnel; git brings its own authentication and encryption.
 
 ## What is enforced, and how
 
@@ -575,9 +589,8 @@ accept, extra sections for the status and pages, and `help` pages. Add it to
 
 ## Limitations
 
-- All agents share one project directory: on one machine, or on several through a network
-  filesystem plus `arpp serve --listen`. Without a shared directory, workspaces and versions
-  would have to move through `.arpp/history.git`; that isn't built.
+- One server holds the ledger, and agents elsewhere need to reach it. If its machine goes
+  away, local agents fall back to the file, but remote ones stop until it is back.
 - Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
   All agents run as the same OS user, so a determined one could read another's token or
   write files directly. For hard guarantees, run each agent in its own container.
