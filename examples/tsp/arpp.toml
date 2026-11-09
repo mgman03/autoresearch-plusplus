@@ -175,6 +175,8 @@ listen = ""
 # Where agents on other machines get the code: a git URL both sides reach (an empty repo arpp
 # alone pushes to). "" uses .arpp/history.git itself (over ssh: `arpp remote NAME` says how).
 remote = ""
+# Project files connected machines never get (besides .gitignore'd ones), as globs:
+exclude = [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".claude/settings.local.json"]
 
 # ---------------------------------------------------------------- search
 [search]

@@ -488,7 +488,9 @@ picks the runtime, `--no-launch` only sets up). Without `[git] remote`, the lead
 
 There is no handshake beyond the token. The server's first reply to every command carries
 the commit of the current project files (`arpp.toml`, the checks and their data: everything
-but `.arpp/` and `work/`, minus what `.gitignore` leaves out) and of `main`. If the connected
+but `.arpp/` and `work/`, minus what `.gitignore` and `[git] exclude` leave out; by default
+`.env` files and keys) and of `main`. `arpp remote` lists how much is shared and the largest
+files, so nothing goes out by surprise; what was shared once stays in the git history. If the connected
 copy is at another commit, it is brought up to date before the command runs, so an agent
 always works with the newest config and checks. Versions are immutable and fetched by name
 when needed. Checks run where the agent is; the lead re-checks at accept on its own machine.

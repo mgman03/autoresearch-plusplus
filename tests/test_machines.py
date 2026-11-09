@@ -47,6 +47,7 @@ class TwoMachines(unittest.TestCase):
         (self.a / "src").mkdir()
         (self.a / "src" / "calc.py").write_text(CALC)
         (self.a / "src" / "test_calc.py").write_text(TESTS)
+        (self.a / ".env").write_text("API_KEY=secret\n")                # never leaves this machine
         self.lead("init")
         self.log = open(self.tmp / "server.log", "w")
         self.server = subprocess.Popen([sys.executable, "arpp.py", "serve", "--port", "0"], cwd=self.a, env=self.env,
@@ -57,6 +58,7 @@ class TwoMachines(unittest.TestCase):
                     break
             time.sleep(0.05)
         out = self.run_in(self.a, "remote", "carol", "--role", "developer")
+        self.assertIn("Shared with connected machines:", out)
         line = next(l.strip() for l in out.splitlines() if l.strip().startswith("arpp connect"))
         return line.split()[2:]                                     # HOST:PORT TOKEN [--git URL]
 
@@ -96,6 +98,7 @@ class TwoMachines(unittest.TestCase):
         self.connect(address, token)
         self.assertTrue((self.b / "arpp.toml").exists())            # the project files came over
         self.assertTrue((self.b / "src" / "calc.py").exists())
+        self.assertFalse((self.b / ".env").exists())
         cmd = self.carol("launch", "--print", "--runtime", "manual")    # how connect starts her agent
         self.assertIn("ARPP_AGENT=carol", cmd)
         self.assertIn(f"cd {self.b.resolve()}", cmd)

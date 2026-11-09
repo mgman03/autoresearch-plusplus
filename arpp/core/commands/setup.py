@@ -214,6 +214,7 @@ def cmd_remote(args, cfg):
             print(f"{args.name} joined as {join_agent(cfg, s, args.name, args)}")
         token = issue_token(args.name)
     history.publish_all()
+    print(remote.shared_summary(cfg) + "\n")
     print(f"On the other machine (arpp installed, git able to reach the code), in an empty directory:\n\n"
           f"  {remote.connect_line(cfg, token)}\n\n"
           f"It fetches the project, makes {args.name}'s workspace and starts it (--runtime R picks the runtime, "

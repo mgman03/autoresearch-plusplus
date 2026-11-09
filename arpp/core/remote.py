@@ -67,9 +67,9 @@ def _signature():
     return hash("\n".join(items))
 
 
-def project_commit():
+def project_commit(cfg):
     """The commit of the current project files on arpp/project, made (and pushed) if they changed."""
-    sig = _signature()
+    sig = (_signature(), tuple(cfg["git"]["exclude"]))
     with _project_lock:
         if sig == _project["sig"]:
             return _project["commit"]
@@ -77,7 +77,8 @@ def project_commit():
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             index = os.path.join(tmp, "index")
-            history.git("add", "--all", "--", ".", ":(exclude).arpp", ":(exclude)work", tree=ROOT, index=index)
+            history.git("add", "--all", "--", ".", ":(exclude).arpp", ":(exclude)work",
+                        *(f":(exclude,glob)**/{p}" for p in cfg["git"]["exclude"]), tree=ROOT, index=index)
             tree = history.git("write-tree", tree=ROOT, index=index)
         head = history.resolve("refs/heads/arpp/project")
         if not head or history.git("rev-parse", f"{head}^{{tree}}") != tree:
@@ -91,7 +92,7 @@ def project_commit():
 def hello_info(cfg):
     """What a connecting agent learns first: where the code is and which commits are current."""
     try:
-        project = project_commit()
+        project = project_commit(cfg)
     except Fail:
         project = None
     return {"project": project, "main": history.resolve("refs/heads/main"),
@@ -174,10 +175,22 @@ def cmd_connect(args):
         print(f"start an agent in {d} yourself (it needs no exports there), beginning with `arpp next`, "
               f"or run `arpp launch --loop` in {d}")
         return
-    launch = [*arpp_command(), "launch", "--loop"] + (["--runtime", args.runtime] if args.runtime else [])
+    launch = [*arpp_command(), "launch", "--loop", "--session", f"arpp-{agent}"] + (
+        ["--runtime", args.runtime] if args.runtime else [])
     p = subprocess.run(launch, env=env, cwd=d)
     if p.returncode:
         raise Fail("launching failed (see above); fix it and run `arpp launch --loop` there")
+
+
+def shared_summary(cfg):
+    """One line on what other machines get, so nothing is shared by surprise."""
+    commit = project_commit(cfg)
+    rows = [r.split(None, 4) for r in history.git("ls-tree", "-r", "-l", commit).splitlines()]
+    size = sum(int(r[3]) for r in rows if r[3].isdigit())
+    big = sorted(rows, key=lambda r: -int(r[3]) if r[3].isdigit() else 0)[:3]
+    return (f"Shared with connected machines: {len(rows)} project files, {size / 1e6:.1f} MB (largest: "
+            + ", ".join(f"{r[4]} {int(r[3]) / 1e6:.1f} MB" for r in big) + "). Everything but .arpp/ and work/, "
+            "minus .gitignore and [git] exclude (default: .env files and keys); check nothing secret is in it.")
 
 
 def connect_line(cfg, token):
