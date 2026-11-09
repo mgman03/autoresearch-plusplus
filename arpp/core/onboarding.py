@@ -8,7 +8,7 @@ from . import profile
 from .paths import ARPP, ROOT
 from .permissions import caps_of
 from .util import Fail
-from .workspace import rel_path, workspace
+from .workspace import workspace
 
 
 def onboarding(cfg, s, name, loop=False):
@@ -19,10 +19,11 @@ def onboarding(cfg, s, name, loop=False):
     r = cfg["roles"][role]
     arpp = f"{ARPP} --as {name}"
     prof = profile.get(cfg)
-    prompt = f" and {r['prompt']}" if (ROOT / r["prompt"]).exists() else ""
-    return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. "
-            f"Run every coordination command as `{arpp} ...`. Read program.md{prompt} and follow them "
-            f"(`{arpp} help <topic>` has the details when you need them). Your permissions: "
+    files = [ROOT / "program.md"] + ([ROOT / r["prompt"]] if (ROOT / r["prompt"]).exists() else [])
+    return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. The project is "
+            f"{ROOT}; your workspace is {workspace(name)}. Run every coordination command as `{arpp} ...`. "
+            f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
+            f"when you need it. Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}. "
             + (prof.SESSION if loop else "Keep going until the human stops you."))
 
@@ -33,10 +34,10 @@ def subagent_prompt(cfg, s, name, a):
     prof = profile.get(cfg)
     task = a.get("task") or f"ask {a['parent']} (`arpp post --to {a['parent']}`)"
     return (f"You are sub-agent {name}, working for {a['parent']} in {profile.get(cfg).ORG} "
-            f"coordinated by arpp (see program.md). Your task: {task}. ALWAYS identify yourself explicitly: run every "
+            f"coordinated by arpp (see {ROOT / 'program.md'}). Your task: {task}. ALWAYS identify yourself explicitly: run every "
             f"command as `{arpp} ...` (your environment may still carry your parent's ARPP_AGENT). Your "
-            f"workspace is {rel_path(workspace(name))}/ and you may only edit files there. Your permissions: "
-            f"{caps}. Read program.md and `{arpp} help subagents`, then work: {prof.START}, {prof.CHECK}, "
+            f"workspace is {workspace(name)}/ and you may only edit files there. Your permissions: "
+            f"{caps}. Read {ROOT / 'program.md'} and `{arpp} help subagents`, then work: {prof.START}, {prof.CHECK}, "
             f"and hand promising results to {a['parent']} with `{arpp} handoff <exp> --to {a['parent']} "
             f"\"...\"`. Report findings to {a['parent']} with `{arpp} post --to {a['parent']} \"...\"`. "
             f"Stop when your task is done.")

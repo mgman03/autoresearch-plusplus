@@ -203,7 +203,7 @@ def next_start(cfg, s, agent):
         earlier = lesson_lines(s, item["area"])
         if earlier:
             L += ["Earlier work in this area:"] + earlier
-        return "\n".join(L + ["", f"Do: work in {rel_path(workspace(agent))}/ (code and tests), then "
+        return "\n".join(L + ["", f"Do: work in {workspace(agent)}/ (code and tests), then "
                                   f"`arpp check {exp_id}`; when it passes, hand it off. If you get stuck, "
                                   f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back."])
     return None

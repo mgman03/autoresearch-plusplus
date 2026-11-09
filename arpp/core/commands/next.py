@@ -23,7 +23,7 @@ from ..permissions import caps_of, require_agent, review_state
 from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
 from ..util import Fail
-from ..workspace import tree_diff, version_dir
+from ..workspace import tree_diff, version_dir, workspace
 
 DIFF_LINES = 150     # a review packet includes the diff itself up to this size
 
@@ -109,7 +109,7 @@ def pick(cfg, s, agent):
             return "\n".join([f"NEXT for {agent}: accept or reject {e['id']} by {e['agent']}.",
                               *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}",
                               f"  approved by: {', '.join(ok) or 'nobody (review is optional)'}", "",
-                              *change_block(cfg, e), "",
+                              *change_block(cfg, e, with_diff=True), "",
                               f"Do: `arpp accept {e['id']}` (work based on an older version is merged and re-checked "
                               f"for you), or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
 
@@ -136,7 +136,7 @@ def pick(cfg, s, agent):
             continue
         if not e["evals"]:
             return "\n".join([f"NEXT for {agent}: keep working on {e['id']} (not checked yet).", *plan_lines(cfg, e),
-                              "", f"Do: change your workspace (work/{agent}/), then `arpp {prof.CHECK} {e['id']}`."])
+                              "", f"Do: change your workspace ({workspace(agent)}/), then `arpp {prof.CHECK} {e['id']}`."])
         to = s["agents"][agent]["parent"] or lease_holder(s, cfg) or "<lead>"
         return "\n".join([f"NEXT for {agent}: {e['id']} passes its check; hand it off.", *plan_lines(cfg, e), "",
                           *change_block(cfg, e), "",
