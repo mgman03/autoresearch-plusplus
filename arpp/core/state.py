@@ -47,7 +47,7 @@ def replay(evs=None):
     s["claims"] = derived_claims(s)
     for i in s["ideas"].values():                             # a taken idea is tried once its work closes
         e = s["experiments"].get(i.get("exp"))
-        if not e:
+        if not e or i.get("by"):                              # closed by hand as done elsewhere: stays done
             continue
         if not i.get("backlog"):
             i["status"] = "tried" if e["status"] in CLOSED else "taken"
@@ -227,7 +227,8 @@ APPLY = {
     "idea": lambda s, ev: s["ideas"].update({str(ev["n"]): {
         "n": ev["n"], "agent": ev["agent"], "area": ev["area"], "text": ev["text"], "why": ev.get("why", ""),
         "ts": ev["ts"], "status": "open", "exp": None, "backlog": ev.get("backlog", False)}}),
-    "idea_drop": lambda s, ev: s["ideas"][str(ev["n"])].update(status="dropped"),
+    "idea_drop": lambda s, ev: s["ideas"][str(ev["n"])].update(status="done" if ev.get("by") else "dropped",
+                                                                 **({"exp": ev["by"], "by": ev["by"]} if ev.get("by") else {})),
     "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["seq"]}),   # everything before it was shown
     "accept": _accept,
     "reject": _reject,

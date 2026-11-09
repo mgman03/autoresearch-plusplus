@@ -49,9 +49,22 @@ def check_tree(cfg, tree, name):
 
 
 def cmd_task(args, cfg):
-    """File a task on the backlog, for anyone to take up."""
+    """File a task on the backlog, for anyone to take up (or close one: --drop)."""
     agent = require_agent(args)
     require_init()
+    if args.drop is not None:
+        with locked():
+            s = replay()
+            i = s["ideas"].get(str(args.drop))
+            if not i or not i.get("backlog") or i["status"] != "open":
+                raise Fail(f"no open task #{args.drop}")
+            if args.by and args.by not in s["experiments"]:
+                raise Fail(f"no work called {args.by}")
+            append("idea_drop", agent, n=args.drop, **({"by": args.by} if args.by else {}))
+        print(f"closed task #{args.drop}" + (f": done by {args.by}" if args.by else ""))
+        return
+    if not args.title or not args.area:
+        raise Fail('usage: arpp task "<one line>" --area <area> [--details "..."]   (or --drop <n> [--by <id>])')
     text, raw = tidy_fields(cfg, {"text": args.title, "why": args.details or ""})
     area = norm_area(args.area)
     with locked():
@@ -156,10 +169,12 @@ def cmd_rebase(args, cfg):
 
 def register(add):
     p = add("task", cmd_task, "file a task on the backlog for anyone to take up")
-    p.add_argument("title", help="what needs doing, in one line")
-    p.add_argument("--area", required=True, help="which part of the code it concerns")
+    p.add_argument("title", nargs="?", help="what needs doing, in one line")
+    p.add_argument("--area", help="which part of the code it concerns")
     p.add_argument("--details", help="context, the failing case, or how to tell it is done")
     p.add_argument("--tags", default="", help="optional labels, comma-separated")
+    p.add_argument("--drop", type=int, metavar="N", help="close backlog task #N (not needed, or done elsewhere)")
+    p.add_argument("--by", metavar="ID", help="with --drop: the work that already does it")
     p = add("start", cmd_start, "take a task: write what you will do (claims its area, resets your workspace)")
     p.add_argument("id", help="short unique id, e.g. alice-lists")
     p.add_argument("--task", type=int, metavar="N", help="take task #N from the backlog")
@@ -188,6 +203,15 @@ def next_start(cfg, s, agent):
             continue
         if any(s["experiments"].get(x, {}).get("closed_on") == s["accepted"] for x in item.get("tried", [])):
             continue        # given up on this very version: nothing has changed that could unblock it
+        cover = [h["doc"]["exp"] for h in closest_experiments(cfg, s, f"{item['area']}. {item['text']}. {item['why']}")
+                 if h["very_similar"] and h["doc"]["exp"]["status"] not in CLOSED and h["doc"]["agent"] != agent][:1]
+        if cover and not item.get("checked_cover"):
+            c = cover[0]
+            return "\n".join([f"NEXT for {agent}: task #{item['n']} ({item['area']}) may already be covered by {c['id']} "
+                              f"({c['agent']}, {c['status']}).", f"  task: {item['text']}",
+                              f"  {c['id']}: {clip(c.get('title', ''), 150)}", "",
+                              f"Do: if {c['id']} does this task, close it: `arpp task --drop {item['n']} --by {c['id']}`. "
+                              f"If not, take it: `arpp start {agent}-<what> --task {item['n']}`."])
         base = f"{agent.replace('/', '-')}-{slug(item['text'].lower())[:28].strip('_-')}".replace("_", "-")
         exp_id, k = base, 2
         while exp_id in s["experiments"]:
@@ -205,7 +229,9 @@ def next_start(cfg, s, agent):
             L += ["Earlier work in this area:"] + earlier
         return "\n".join(L + ["", f"Do: work in {workspace(agent)}/ (code and tests), then "
                                   f"`arpp check {exp_id}`; when it passes, hand it off. If you get stuck, "
-                                  f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back."])
+                                  f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back; if other "
+                                  f"work already does it, `arpp reject {exp_id} \"<why>\" --superseded-by <that id>` "
+                                  f"closes the task as done."])
     return None
 
 

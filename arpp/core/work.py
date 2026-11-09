@@ -182,6 +182,15 @@ def build_workspace(ws, version, parents):
 
 
 
+def revisions_used(e):
+    """Checks that changed the work. Re-checking the same change on a newer version (after a
+    rebase, or by accept's merge queue) doesn't use up a revision."""
+    from .permissions import same_change
+    evs = e["evals"]
+    return sum(1 for i, ev in enumerate(evs) if not ev.get("refreshed_from")
+               and not (i and same_change(e, evs[i - 1]["rev"], ev["rev"])))
+
+
 def start_check(cfg, agent, exp_id, revise="start a new piece of work"):
     """Everything before a profile checks a piece of work: it must be the caller's and open,
     within its revisions and the budget, with no merge conflicts left. The workspace is
@@ -197,7 +206,7 @@ def start_check(cfg, agent, exp_id, revise="start a new piece of work"):
             raise Fail(f"{exp_id} belongs to {e['agent']}")
         if e["status"] in CLOSED:
             raise Fail(f"{exp_id} is closed ({e['status']}); start a new one")
-        if len(e["evals"]) >= cfg["budget"]["evals_per_experiment"]:
+        if revisions_used(e) >= cfg["budget"]["evals_per_experiment"]:
             raise Fail(f"{exp_id} used its {cfg['budget']['evals_per_experiment']} revisions. Reject it or {revise}.")
         ws = ROOT / e["workspace"] if e.get("workspace") else workspace(agent)
         if not ws.exists():

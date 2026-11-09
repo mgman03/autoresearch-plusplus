@@ -53,6 +53,8 @@ class Tasks(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def arpp(self, agent, *args, ok=True):
+        if args and args[0] == "next" and "--wait" not in args:
+            args += ("--wait", "5")                                    # a wrong expectation fails, doesn't hang
         p = subprocess.run([sys.executable, "arpp.py", "--as", agent, *args], cwd=self.dir,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
@@ -181,6 +183,7 @@ class Tasks(unittest.TestCase):
         self.assertIn("Nothing for rita after waiting 1 s", out)
 
     def test_next_waits_with_blocked_tasks_and_hands_out_reviews_first(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")
         self.arpp("lead", "task", "escape link hrefs", "--area", "links")
         out = self.arpp("alice", "next")
         exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
@@ -220,6 +223,31 @@ class Tasks(unittest.TestCase):
         # a broken config says what is wrong instead of a traceback
         (self.dir / "arpp.toml").write_text(CONFIG + "[goal]\n")
         self.assertIn("arpp.toml is not valid TOML", self.arpp("lead", "status", ok=False))
+
+    def test_covered_tasks_and_free_rebase_checks(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + "[budget]\nevals_per_experiment = 2\n")
+        self.arpp("lead", "task", "sub() adds instead of subtracting", "--area", "arithmetic")
+        self.arpp("alice", "start", "alice-sub", "--task", "1")
+        self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.arpp("alice", "check", "alice-sub")
+        self.arpp("alice", "handoff", "alice-sub", "--to", "lead", "fixed")
+        # a second task for the same thing: next asks instead of starting it, and it can be closed as done
+        self.arpp("lead", "task", "sub() adds instead of subtracting, fix it", "--area", "arithmetic-2")
+        out = self.arpp("bob", "next")
+        self.assertIn("task #2 (arithmetic-2) may already be covered by alice-sub", out)
+        self.assertIn("closed task #2: done by alice-sub", self.arpp("bob", "task", "--drop", "2", "--by", "alice-sub"))
+        self.assertIn("**Status:** done", self.arpp("bob", "show", "2"))
+        # re-checking an unchanged change after the version moved doesn't use up a revision
+        self.arpp("bob", "start", "bob-mul", "--title", "add mul", "--area", "features")
+        self.edit("bob", "calc.py", "def sub(a, b):", "def mul(a, b):\n    return a * b\n\n\ndef sub(a, b):")
+        self.arpp("bob", "check", "bob-mul")
+        self.arpp("lead", "accept", "alice-sub")
+        self.arpp("bob", "rebase", "bob-mul")
+        self.arpp("bob", "check", "bob-mul")                          # r2: same change on v1, free
+        self.edit("bob", "calc.py", "return a * b", "return b * a")
+        self.arpp("bob", "check", "bob-mul")                          # r3: a real second revision
+        self.edit("bob", "calc.py", "return b * a", "return a * b")
+        self.assertIn("used its 2 revisions", self.arpp("bob", "check", "bob-mul", ok=False))
 
     def test_conflicting_rebase_leaves_markers(self):
         self.arpp("alice", "start", "alice-a", "--title", "add returns int", "--area", "add")

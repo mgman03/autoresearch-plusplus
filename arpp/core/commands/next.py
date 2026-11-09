@@ -25,7 +25,7 @@ from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text
 from ..util import Fail
 from ..workspace import tree_diff, version_dir, workspace
 
-DIFF_LINES = 150     # a review packet includes the diff itself up to this size
+DIFF_LINES = 400     # review and accept packets include the diff itself up to this size
 
 
 def lesson_lines(s, area, skip=()):
@@ -113,8 +113,9 @@ def pick(cfg, s, agent):
                               f"Do: `arpp accept {e['id']}` (work based on an older version is merged and re-checked "
                               f"for you), or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
 
-    # 3. reviewers: handoffs waiting for a review (the lead's approval doesn't count, so not the lead)
-    if "review" in caps and not lead:
+    # 3. reviewers: handoffs waiting for a review (the lead's approval doesn't count, so not the lead; and
+    #    when reviews are optional, only agents whose job is reviewing: developers have their own work)
+    if "review" in caps and not lead and (cfg["review"]["required"] or "prereg" not in caps):
         for e in sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"
                          and agent not in family(s, e["agent"])), key=lambda e: e["active"]):
             rev = last_eval(e)["rev"]
@@ -123,8 +124,10 @@ def pick(cfg, s, agent):
             ok, no = review_state(cfg, s, e, rev)
             if len(ok) >= cfg["review"]["min_approvals"] and not no:
                 continue                          # enough approvals already
+            earlier = [f"  earlier review by {r['agent']} on r{r['rev']}: {r['verdict']}: {clip(r['text'], 250)}"
+                       for r in e["reviews"][-3:]]
             return "\n".join([f"NEXT for {agent}: review {e['id']} by {e['agent']}.", *plan_lines(cfg, e),
-                              f"  handoff: {clip(e['handoffs'][-1].get('text', ''), 300)}", "",
+                              f"  handoff: {clip(e['handoffs'][-1].get('text', ''), 300)}", *earlier, "",
                               *change_block(cfg, e, with_diff=True), "",
                               f"Do: check that it does what the plan says, with tests that fail without it, and "
                               f"breaks nothing else. Then `arpp review {e['id']} approve \"<what you checked>\"` or "

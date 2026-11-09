@@ -221,6 +221,29 @@ def running():
         return False
 
 
+def summarise_in_background(state, stop):
+    """Write the [summary] of every newly checked change ahead of time, so agents whose sandbox
+    can't run the model (or reach the server) still find it in the cache."""
+    from .changes import model_summary
+    from .workspace import tree_diff, version_dir
+    from .paths import ROOT
+    done = set()
+    while not stop.wait(5):
+        try:
+            cfg = load_config()
+            if not cfg["summary"]["command"].strip():
+                continue
+            for ev in state.events(0):
+                if ev["kind"] != "eval_done" or ev.get("candidate") in done or not ev.get("candidate"):
+                    continue
+                done.add(ev["candidate"])
+                cand = ROOT / ev["candidate"]
+                if cand.exists() and version_dir(ev["base"]).exists():
+                    model_summary(cfg, tree_diff(version_dir(ev["base"]), cand))
+        except Exception as e:           # never take the server down for a summary
+            print(f"arpp serve: background summary failed: {type(e).__name__}: {e}", flush=True)
+
+
 def serve(port):
     ledger.SERVER_SIDE = True
     if running():
@@ -236,6 +259,8 @@ def serve(port):
         web.daemon_threads = True
         web.state = state
         threading.Thread(target=web.serve_forever, daemon=True).start()
+    stop = threading.Event()
+    threading.Thread(target=summarise_in_background, args=(state, stop), daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     where = f"; dashboard on http://127.0.0.1:{web.server_address[1]}/" if web else ""
     print(f"arpp serve: ledger on {SERVER_SOCK}{where} (Ctrl-C stops it)", flush=True)
@@ -244,6 +269,7 @@ def serve(port):
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         srv.server_close()
         if web:
             web.shutdown()

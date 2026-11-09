@@ -39,7 +39,8 @@ def experiment_md(cfg, s, e):
             ("Handoffs", e["handoffs"], lambda h: f"- {h['ts']} {h['agent']} → {h['to']}: {h.get('text', '')}"),
             ("Reviews", e["reviews"], lambda r: f"- {r['ts']} {r['agent']} on r{r['rev']}: **{r['verdict']}** — {r['text']}")):
         if items:
-            L += ["", f"## {title}", ""] + [render(x) for x in items]
+            L += ["", f"## {title}", ""] + ([f"- ({len(items) - 4} earlier, in the ledger)"] if len(items) > 4 else [])
+            L += [render(x) for x in items[-4:]]
     return "\n".join(L) + "\n"
 
 
