@@ -116,6 +116,28 @@ class TwoMachines(unittest.TestCase):
         self.assertFalse((self.b / "notes.md").exists())
         self.assertNotIn("project file", self.carol("status"))      # nothing changed: nothing to do
 
+    def test_a_branch_moved_elsewhere_doesnt_block_a_check(self):
+        address, token = self.start(git_remote=True)
+        self.connect(address, token)
+        self.carol("start", "carol-x", "--title", "x", "--area", "x")
+        calc = self.b / "work" / "carol" / "calc.py"
+        calc.write_text(calc.read_text() + "\n\ndef mul(a, b):\n    return a * b\n")
+        self.carol("check", "carol-x")
+        # another machine adds a revision to her branch (as the lead's merge queue does)
+        git = ["git", "--git-dir", str(self.tmp / "code.git")]
+        head = subprocess.run(git + ["rev-parse", "exp/carol-x"], capture_output=True, text=True).stdout.strip()
+        tree = subprocess.run(git + ["rev-parse", f"{head}^{{tree}}"], capture_output=True, text=True).stdout.strip()
+        moved = subprocess.run(git + ["commit-tree", tree, "-p", head, "-m", "carol-x r2: elsewhere"],
+                               capture_output=True, text=True, env={**self.env, "GIT_AUTHOR_NAME": "lead",
+                               "GIT_AUTHOR_EMAIL": "l@x", "GIT_COMMITTER_NAME": "lead", "GIT_COMMITTER_EMAIL": "l@x"}
+                               ).stdout.strip()
+        subprocess.run(git + ["update-ref", "refs/heads/exp/carol-x", moved], check=True)
+        calc.write_text(calc.read_text() + "\n\ndef neg(a):\n    return -a\n")
+        self.assertIn("passing", self.carol("check", "carol-x"))
+        log = subprocess.run(git + ["log", "--first-parent", "--format=%s", "exp/carol-x"], capture_output=True,
+                             text=True).stdout.splitlines()
+        self.assertEqual(log[:2], ["carol-x r2: x", "carol-x r2: elsewhere"])
+
     def test_the_leads_own_history_can_be_the_git_remote(self):
         address, token, flag, url = self.start(git_remote=False)
         self.assertEqual(flag, "--git")                              # suggested: the lead's history over ssh

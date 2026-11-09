@@ -140,18 +140,16 @@ def record_candidate(name, tree_dir, base_version, message, agent="arpp", exp=No
     """A checked revision: refs/candidates/<exp>-r<n>, and the head of the experiment's branch
     exp/<exp>, whose history is its revisions (a revision on a newer version also has that
     version as a parent, as a merge would)."""
-    if not resolve(f"refs/tags/{base_version}"):
-        sync()
+    sync(force=True)                        # the branch may have moved on another machine (a merge queue re-check)
     base = resolve(f"refs/tags/{base_version}")
     branch = f"refs/heads/exp/{exp}" if exp else None
     prev = resolve(branch) if branch else None
     parents = [prev, base] if prev and not is_ancestor(base, prev) else [prev or base]
     commit = commit_tree(tree_dir, f"refs/candidates/{name}", message, parents, agent)
-    refs = [f"refs/candidates/{name}"]
+    publish(f"refs/candidates/{name}")
     if branch:
         git("update-ref", branch, commit)
-        refs.append(branch)
-    publish(*refs)
+        publish("+" + branch)               # a view of the revisions: never let it block a check
     return commit
 
 
@@ -178,7 +176,7 @@ def publish(*refs):
     """Push refs to the remote before the ledger points at them, so nobody looks for missing code."""
     url = remote()
     if url:
-        git("push", "--quiet", url, *(f"{r}:{r}" for r in refs))
+        git("push", "--quiet", url, *(f"{r}:{r.lstrip('+')}" for r in refs))
 
 
 def publish_all():
