@@ -15,6 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
+import test_combine
 from test_tasks import CALC, CONFIG, REPO, TESTS
 
 
@@ -33,9 +34,10 @@ class TwoMachines(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")}
         self.server = None
 
-    def start(self, git_remote):
+    def start(self, git_remote, research=False):
         """The lead's machine: a project, `arpp serve` taking TCP, and carol's connect line."""
-        config = CONFIG + f'[server]\nlisten = "127.0.0.1:{self.port}"\n'
+        base = test_combine.CONFIG.replace("AUTO", "false") if research else CONFIG
+        config = base + f'[server]\nlisten = "127.0.0.1:{self.port}"\n'
         if git_remote:
             remote = self.tmp / "code.git"
             subprocess.run(["git", "init", "--bare", "--quiet", str(remote)], check=True)
@@ -44,9 +46,15 @@ class TwoMachines(unittest.TestCase):
         shutil.copy(REPO / "arpp.py", self.a)
         shutil.copytree(REPO / "arpp", self.a / "arpp", ignore=shutil.ignore_patterns("__pycache__"))
         (self.a / "arpp.toml").write_text(config)
-        (self.a / "src").mkdir()
-        (self.a / "src" / "calc.py").write_text(CALC)
-        (self.a / "src" / "test_calc.py").write_text(TESTS)
+        if research:
+            (self.a / "evaluate.py").write_text(test_combine.EVALUATOR)
+            (self.a / "target").mkdir()
+            for name in ("a.txt", "b.txt"):
+                (self.a / "target" / name).write_text("".join(f"line{i}\n" for i in range(1, 13)))
+        else:
+            (self.a / "src").mkdir()
+            (self.a / "src" / "calc.py").write_text(CALC)
+            (self.a / "src" / "test_calc.py").write_text(TESTS)
         (self.a / ".env").write_text("API_KEY=secret\n")                # never leaves this machine
         self.lead("init")
         self.log = open(self.tmp / "server.log", "w")
@@ -57,7 +65,7 @@ class TwoMachines(unittest.TestCase):
                 if s.connect_ex(("127.0.0.1", self.port)) == 0:
                     break
             time.sleep(0.05)
-        out = self.run_in(self.a, "remote", "carol", "--role", "developer")
+        out = self.run_in(self.a, "remote", "carol", "--role", "researcher" if research else "developer")
         self.assertIn("Shared with connected machines:", out)
         line = next(l.strip() for l in out.splitlines() if l.strip().startswith("arpp connect"))
         return line.split()[2:]                                     # HOST:PORT TOKEN [--git URL]
@@ -140,6 +148,29 @@ class TwoMachines(unittest.TestCase):
         log = subprocess.run(git + ["log", "--first-parent", "--format=%s", "exp/carol-x"], capture_output=True,
                              text=True).stdout.splitlines()
         self.assertEqual(log[:2], ["carol-x r2: x", "carol-x r2: elsewhere"])
+
+    def test_research_across_machines(self):
+        address, token = self.start(git_remote=True, research=True)
+        self.connect(address, token)
+        self.run_in(self.a, "--as", "alice", "join")
+        # alice, on the lead's machine, improves a.txt; carol, elsewhere, b.txt (her scorer runs there)
+        self.run_in(self.a, "--as", "alice", "prereg", "A", "--area", "area-a", "--hypothesis", "edit a",
+                    "--criteria", "c", "--tags", "t")
+        p = self.a / "work" / "alice" / "a.txt"
+        p.write_text(p.read_text().replace("line2\n", "line2 GOOD\n"))
+        self.assertIn("promising", self.run_in(self.a, "--as", "alice", "eval", "A"))
+        self.carol("prereg", "C", "--area", "area-b", "--hypothesis", "edit b", "--criteria", "c", "--tags", "t")
+        p = self.b / "work" / "carol" / "b.txt"
+        p.write_text(p.read_text().replace("line2\n", "line2 GOOD\n"))
+        self.assertIn("promising", self.carol("eval", "C"))
+        self.carol("handoff", "C", "--to", "lead", "b improves")
+        self.lead("accept", "A")
+        out = self.lead("accept", "C")             # measured on v0 elsewhere: merged onto v1 and re-scored here
+        self.assertIn("merged it onto v1 cleanly", out)
+        self.assertIn("ACCEPTED C as v2", out)
+        v2 = self.a / ".arpp" / "versions" / "v2"
+        self.assertIn("GOOD", (v2 / "a.txt").read_text())
+        self.assertIn("GOOD", (v2 / "b.txt").read_text())
 
     def test_the_leads_own_history_can_be_the_git_remote(self):
         address, token, flag, url = self.start(git_remote=False)
