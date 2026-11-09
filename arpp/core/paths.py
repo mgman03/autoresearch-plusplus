@@ -48,6 +48,19 @@ WORK = ROOT / "work"
 AUTO_WORK = WORK / ".auto"      # workspaces of automatic re-checks (see combine.py)
 # `arpp serve` listens here. Unix socket paths are limited to about 104 bytes, so long project
 # paths fall back to a short name in /tmp.
-SERVER_SOCK = STATE / "server.sock"
-if len(str(SERVER_SOCK)) > 100:
-    SERVER_SOCK = Path("/tmp") / f"arpp-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:16]}.sock"
+def server_sock_for(root):
+    sock = Path(root) / ".arpp" / "server.sock"
+    if len(str(sock)) > 100:
+        sock = Path("/tmp") / f"arpp-{hashlib.sha256(str(root).encode()).hexdigest()[:16]}.sock"
+    return sock
+
+
+def tmux_session_for(root):
+    """Each project's own tmux session, so several can run at once."""
+    name = "".join(c if c.isalnum() or c in "-_" else "-" for c in Path(root).name)[:24] or "project"
+    return name if name.startswith("arpp") else f"arpp-{name}"
+
+
+SERVER_SOCK = server_sock_for(ROOT)
+# Per-user list of arpp projects on this machine (`arpp sessions`); ARPP_HOME moves it (tests do).
+HOME = Path(os.environ.get("ARPP_HOME") or Path.home() / ".arpp")

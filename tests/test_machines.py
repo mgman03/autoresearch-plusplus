@@ -31,7 +31,7 @@ class TwoMachines(unittest.TestCase):
         self.a, self.b = self.tmp / "a", self.tmp / "b"            # the lead's machine and carol's (empty)
         self.b.mkdir()
         self.port = free_port()
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"}
         self.server = None
 
     def start(self, git_remote, research=False):
@@ -147,6 +147,20 @@ class TwoMachines(unittest.TestCase):
         live = follow.communicate(timeout=60)[0]                  # followed as it happened
         for bit in ("⇄ connected", "▶ started carol-sub", "✓ carol-sub r1 passing", "★ ACCEPTED", "── v1 · 1 accepted"):
             self.assertIn(bit, live)
+
+    def test_sessions_lists_every_project_here(self):
+        address, token = self.start(git_remote=True)
+        self.connect(address, token)
+        self.fix_sub("carol-sub")
+        out = self.run_in(self.tmp, "sessions", "--list")                   # from anywhere, not just a project
+        self.assertIn("arpp projects on this machine (2)", out)
+        self.assertIn("v0 · 2 agents · 1 open · server up", out)           # the lead's project, from its ledger
+        self.assertIn(f"connected as carol to 127.0.0.1:{self.port} (answers)", out)
+        self.assertIn("last: carol handoff carol-sub", out)
+        self.assertIn("Make calc.py do what its tests say.", out)
+        self.assertEqual(out, self.run_in(self.tmp))                          # plain `arpp` (no terminal): the list
+        shutil.rmtree(self.b)                                                  # gone projects drop out
+        self.assertIn("arpp projects on this machine (1)", self.run_in(self.tmp, "sessions", "--list"))
 
     def test_a_branch_moved_elsewhere_doesnt_block_a_check(self):
         address, token = self.start(git_remote=True)

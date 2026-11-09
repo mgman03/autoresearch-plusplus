@@ -11,10 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+os.environ.setdefault("ARPP_HOME", tempfile.mkdtemp(prefix="arpp-home-"))   # never the real ~/.arpp
+
 REPO = Path(__file__).resolve().parent.parent
 
 EVALUATOR = '''
 import argparse, json, pathlib
+
 ap = argparse.ArgumentParser()
 for a in ("--candidate", "--fixtures", "--seed"): ap.add_argument(a)
 a = ap.parse_args()

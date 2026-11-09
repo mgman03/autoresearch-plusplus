@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import __doc__ as package_doc
 from .core import ledger, profile, remote
+from .core import sessions as sessions_mod
 from .core.commands import console, coord, hooks, lead, next as next_cmd, reading, setup, watch
 from .core.config import load_config
 from .core.paths import ROOT
@@ -16,7 +17,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console, sessions_mod]
 
 
 def current_profile():
@@ -89,7 +90,7 @@ def build_parser(visible=None):
 
 INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "succession", "trust",
-         "untrust", "handover"}   # set the project up; refused to launched agents
+         "untrust", "handover", "sessions"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
@@ -144,11 +145,19 @@ def cli():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if not argv:                                   # plain `arpp`: the projects on this machine
+        from .core import sessions
+        sessions.cmd_sessions()
+        return 0
     asks_help = bool({"help", "-h", "--help"} & set(argv))
     args = build_parser(commands_for(argv) if asks_help else None).parse_args(argv)
     try:
         if args.cmd == "connect":                 # sets a project up, so it can't need one
             remote.cmd_connect(args)
+            return 0
+        if args.cmd == "sessions":                # works anywhere
+            from .core import sessions
+            sessions.cmd_sessions(args)
             return 0
         remote.load_env()
         holder = token_holder()
@@ -157,6 +166,10 @@ def main(argv=None):
         if holder and remote.connected():
             remote.sync({**ledger.client().info, "agent": holder})
         cfg = load_config()
+        if args.cmd in HUMAN and not holder or args.cmd in ("launch", "console", "watch"):
+            from .core import sessions
+            from .core.paths import tmux_session_for
+            sessions.remember(ROOT, session=tmux_session_for(ROOT))
         if holder and ledger.remote():
             ensure_remote_workspace(holder)
         before = ledger.size()

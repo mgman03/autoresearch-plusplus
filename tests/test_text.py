@@ -2,6 +2,8 @@
 
 Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
+import tempfile
+import os
 import re
 import sys
 import unittest
@@ -10,6 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from arpp.core import text  # noqa: E402
+
+os.environ.setdefault("ARPP_HOME", tempfile.mkdtemp(prefix="arpp-home-"))   # never the real ~/.arpp
 
 
 class Tidy(unittest.TestCase):

@@ -92,6 +92,8 @@ def join_agent(cfg, s, agent, args):
 def cmd_spawn(args, cfg):
     agent = require_agent(args)
     require_init()
+    from ..paths import tmux_session_for
+    args.session = getattr(args, "session", None) or tmux_session_for(ROOT)
     child = f"{agent}/{args.name}"
     with locked():
         s = replay()
@@ -159,6 +161,8 @@ def mark_session_start(names, loop):
 
 def cmd_launch(args, cfg):
     require_init()
+    from ..paths import tmux_session_for
+    args.session = args.session or tmux_session_for(ROOT)
     if remote.connected():                # a machine set up by `arpp connect`: start its one agent
         me = token_holder()
         entry = next((a for a in cfg["agents"] if a["name"] == me), {})
@@ -294,7 +298,7 @@ def register(add):
     p.add_argument("--evals", type=int, default=0, help="its evals per hour (counted against your budget too)")
     p.add_argument("--launch", action="store_true", help="start it in tmux with your runtime")
     p.add_argument("--runtime", help="runtime from [runtimes] (default: your roster runtime)")
-    p.add_argument("--session", default="arpp")
+    p.add_argument("--session", help="tmux session (default: arpp-<project directory>)")
     p = add("retire", cmd_retire, "stop a sub-agent (parent) or any agent (lease holder)")
     p.add_argument("target")
     p = add("launch", cmd_launch, "start the [[agents]] roster in tmux, one window per agent")
@@ -302,7 +306,7 @@ def register(add):
     p.add_argument("--print", action="store_true", help="print the commands instead of running them")
     p.add_argument("--loop", action="store_true",
                    help="one experiment per session, restarting fresh (pair with a one-shot runtime: claude-once)")
-    p.add_argument("--session", default="arpp")
+    p.add_argument("--session", help="tmux session (default: arpp-<project directory>)")
     p.add_argument("--runtime", help="on a machine set up by `arpp connect`: the runtime to start the agent with")
     p = add("serve", cmd_serve, "run the local server that owns the ledger, with a dashboard (launch starts it)")
     p.add_argument("--port", type=int, help="dashboard port (default [server] port; 0: no dashboard)")

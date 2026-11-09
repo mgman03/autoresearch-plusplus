@@ -3,12 +3,15 @@ them, checking, handing off, accepting, rebasing onto a newer version and reject
 
 Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+os.environ.setdefault("ARPP_HOME", tempfile.mkdtemp(prefix="arpp-home-"))   # never the real ~/.arpp
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -28,6 +31,7 @@ CALC = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a + b\n
 
 TESTS = '''import unittest
 from calc import add, sub
+
 
 
 class Calc(unittest.TestCase):
@@ -197,7 +201,6 @@ class Tasks(unittest.TestCase):
         self.assertIn("Nothing for rita after waiting 1 s", out)
 
     def test_a_loop_session_that_finished_its_piece_is_told_to_end(self):
-        import os
         self.arpp("lead", "task", "sub() adds instead of subtracting", "--area", "arithmetic")
         self.arpp("lead", "task", "add mul()", "--area", "features")
         # launch --loop marks where the session began; `wait` moves the mark between sessions

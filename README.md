@@ -449,6 +449,26 @@ about 800 tokens instead of about 15,000 for reading everything, and its numbers
 
 ## Running the team by hand
 
+**Every project on this machine.** Plain `arpp` (or `arpp sessions`) lists the arpp projects
+here, like a list of sessions to resume: the ones you created, connected or used, with whether
+their agents run, whether their server answers, and where the work stands:
+
+```
+arpp projects on this machine (2)
+ [1] ● markdown               v3 · 4 agents · 2 open · server up
+       /Users/you/work/markdown  ·  last: bob handoff bob-links, 4 min ago
+       Implement target/SPEC.md in target/md.py, a small Markdown to HTML renderer.
+ [2] ○ tsp                    connected as carol to build-box:8766 (answers)
+       /Users/you/tsp
+● agents running  ○ not running
+Enter N / c N: console · s N: start or resume agents · x N: stop them · a N: attach (tmux) · w N: watch · f N: forget · q: quit
+```
+
+Starting again resumes: everything is in the ledger, so `s N` (or `start` in the console)
+just launches the agents, which pick up where they were. Each project runs in its own tmux
+session (`arpp-<directory>`), so several can run at once. The list lives in
+`~/.arpp/projects.json`; projects whose directory is gone drop out.
+
 `arpp console` is one place to run the team from, on the lead's machine or a connected one.
 It shows who is who, what waits for the lead and the latest events, and takes short commands:
 
@@ -468,6 +488,7 @@ arpp console  ·  version v1  ·  lead alice  ·  you act as lead  ·  5 on the 
 a N accept · r N reject · d N diff · w live feed · take · order · trust · restart · ! cmd · help · q
 ```
 
+`start`/`stop` start (or resume) and stop the agents, `attach` shows their tmux session.
 `a`/`r`/`d N` decide waiting work (running the ordinary commands, so the review gate still
 applies; `o N` overrides it, recorded), `w` follows the live feed, `take` makes you (acting
 as an agent) the lead, `restart NAME` restarts an agent's tmux window, `! CMD` runs any arpp
@@ -736,6 +757,7 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server, the agents and a `watch` window in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
 | `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
+| `sessions` (or plain `arpp`) | every arpp project on this machine: open its console, start/resume, stop, attach, watch |
 | `console` · `lead` | run the team interactively: the board, decisions, live feed, take over, order, trust, restart |
 | `succession [NAME ...]` | show or set who becomes the lead, in order, if the lead stops |
 | `trust NAME` · `untrust NAME` | allow or forbid an agent to ever be the lead |

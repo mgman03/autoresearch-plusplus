@@ -41,6 +41,8 @@ HELP = """commands:
   take [NAME]             make NAME (default: you) the lead     as NAME   act as NAME
   order A B C             succession order                       trust NAME · untrust NAME
   restart NAME            restart an agent's tmux window         t · p     file a task · post to all
+  start [NAME]            start/resume the agents (launch --loop) stop      stop them (their tmux session)
+  attach                  the agents' tmux session               arpp sessions: every project here
   s · show X · help       status · show anything · this list     ! CMD     any arpp command
   q                       quit"""
 
@@ -198,7 +200,8 @@ def board(cfg, s, me, p):
         print(p("── latest " + "─" * 62, 2))
         for r in recent:
             print(r)
-    print(p("a N accept · r N reject · d N diff · w live feed · take · order · trust · restart · ! cmd · help · q", 2))
+    print(p("a N accept · r N reject · d N diff · w live feed · take · order · trust · start · stop · restart · "
+            "! cmd · help · q", 2))
     return items
 
 
@@ -235,6 +238,20 @@ def restart_window(name):
         return
     subprocess.run(["tmux", "respawn-window", "-k", "-t", target], check=False)
     print(f"restarted {target}")
+
+
+def stop_agents():
+    from ..paths import ROOT, tmux_session_for
+    session = tmux_session_for(ROOT)
+    here = subprocess.run(["tmux", "display-message", "-p", "#S"], capture_output=True, text=True).stdout.strip() \
+        if os.environ.get("TMUX") else ""
+    if here == session:
+        print(f"this console runs inside {session}; stop it from another terminal (`arpp sessions`, x N)")
+    elif subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode:
+        print("no agents running here")
+    else:
+        subprocess.run(["tmux", "kill-session", "-t", session])
+        print(f"stopped the agents (tmux session {session}); `start` resumes them, their work is in the ledger")
 
 
 def take(cfg, target):
@@ -297,6 +314,17 @@ def step(cfg, s, me, items, answer, p, back_to_agent):
         run(cmd, rest)
     elif cmd == "restart":
         restart_window(rest)
+    elif cmd == "start":
+        run("launch", "--loop", *(["--only", *rest.split()] if rest else []))
+    elif cmd == "stop":
+        stop_agents()
+    elif cmd == "attach":
+        from ..paths import ROOT, tmux_session_for
+        session = tmux_session_for(ROOT)
+        if os.environ.get("TMUX"):
+            subprocess.run(["tmux", "switch-client", "-t", session])
+        else:
+            subprocess.run(["tmux", "attach", "-t", session])
     elif cmd == "t":
         title = ask("task (one line): ", 0)
         area = ask("area: ", 0)

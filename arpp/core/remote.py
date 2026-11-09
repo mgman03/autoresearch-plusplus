@@ -168,19 +168,21 @@ def cmd_connect(args):
     path = d / ".arpp" / "remote.json"
     path.write_text(json.dumps(r, indent=1))
     path.chmod(0o600)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_")} | {"ARPP_ROOT": str(d)}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"} | {"ARPP_ROOT": str(d)}
     p = subprocess.run([*arpp_command(), "status"], env=env, capture_output=True, text=True, cwd=d)
     if p.returncode:
         raise Fail(f"connected, but setting up failed:\n{p.stderr.strip()}")
     agent = json.loads(path.read_text()).get("agent")
+    from .paths import tmux_session_for
+    from .sessions import remember
+    remember(d, session=tmux_session_for(d), agent=agent)
     print(f"connected {d} to {args.address} as {agent}; the project and {agent}'s workspace are here. "
           f"Follow the team from here with `arpp watch`.")
     if args.no_launch:
         print(f"start an agent in {d} yourself (it needs no exports there), beginning with `arpp next`, "
               f"or run `arpp launch --loop` in {d}")
         return
-    launch = [*arpp_command(), "launch", "--loop", "--session", f"arpp-{agent}"] + (
-        ["--runtime", args.runtime] if args.runtime else [])
+    launch = [*arpp_command(), "launch", "--loop"] + (["--runtime", args.runtime] if args.runtime else [])
     p = subprocess.run(launch, env=env, cwd=d)
     if p.returncode:
         raise Fail("launching failed (see above); fix it and run `arpp launch --loop` there")
