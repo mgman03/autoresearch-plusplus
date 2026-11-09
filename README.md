@@ -447,6 +447,49 @@ The overview is built by code, not by a model: one line per area with what was t
 got in, the newest lessons and who works there. For a real 118-experiment history that is
 about 800 tokens instead of about 15,000 for reading everything, and its numbers are exact.
 
+## Running the team by hand
+
+`arpp console` is one place to run the team from, on the lead's machine or a connected one.
+It shows who is who, what waits for the lead and the latest events, and takes short commands:
+
+```
+arpp console  ·  version v1  ·  lead alice  ·  you act as lead  ·  5 on the backlog
+  alice     lead       idle                               LEAD · #2 in line
+  bob       developer  bob-links                          on build-box
+  lead      developer  idle                               #1 in line ← you
+  rita      reviewer   idle                               untrusted
+── 1 waiting for the lead ──────────────────────────────────────────────────
+[1] bob-links by bob · passing OK · approved by rita
+     handoff: links with emphasis inside, and tests
+     md.py: +9 -1 · changed inline()
+── latest ──────────────────────────────────────────────────────────────
+22:45:30  lead      ⚠ stopped: its runtime failed 3 sessions in a row; manual mode
+22:45:30  lead      ♛ alice is the lead
+a N accept · r N reject · d N diff · w live feed · take · order · trust · restart · ! cmd · help · q
+```
+
+`a`/`r`/`d N` decide waiting work (running the ordinary commands, so the review gate still
+applies; `o N` overrides it, recorded), `w` follows the live feed, `take` makes you (acting
+as an agent) the lead, `restart NAME` restarts an agent's tmux window, `! CMD` runs any arpp
+command. The console is not an agent: a failing command, a typo or the server going away
+never ends it. `arpp lead` opens it acting as the lead.
+
+**Succession.** `arpp succession lead alice bob` sets who becomes the lead, in order, if the
+lead stops. `arpp untrust rita` marks an agent that must never lead: it is skipped in the
+order and refused by `handover`, `lease give` and role changes. `arpp handover NAME` makes an
+agent the lead now; an agent whose role can't accept swaps roles with the old lead. Any
+change of lead, of the order or of trust is broadcast to every agent, so work is handed off
+to the right one.
+
+**When an agent dies.** `launch --loop` restarts an agent's session when it ends. After three
+sessions in a row under 20 s (not logged in, a usage limit, a crash), it stops retrying
+blindly and switches to manual mode: the window says why and how to restart, everyone is
+told, and a stalled lead passes the lead to the next agent in the succession order. Without
+one, the console opens in that window so you can play the lead until you type `restart`.
+With nobody there, the agent is tried again after 30 minutes. A lead that goes quiet without
+failing (its machine went away) loses the lease after `[workflow] lease_ttl_minutes` of no
+activity, and the next in line takes over on its next `arpp next`.
+
 ## The local server
 
 `arpp launch` starts `arpp serve` in its own tmux window (`[server] autostart = false` turns
@@ -693,6 +736,10 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server, the agents and a `watch` window in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
 | `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
+| `console` · `lead` | run the team interactively: the board, decisions, live feed, take over, order, trust, restart |
+| `succession [NAME ...]` | show or set who becomes the lead, in order, if the lead stops |
+| `trust NAME` · `untrust NAME` | allow or forbid an agent to ever be the lead |
+| `handover NAME` | make an agent the lead now |
 | `watch [--last N] [--no-follow]` | follow the team live, on the lead's machine or a connected one |
 | `remote <name> [--role R]` | join an agent that runs on another machine; prints its `connect` line |
 | `connect HOST:PORT <token> [--git URL] [--runtime R] [--no-launch]` | on the other machine: fetch the project and start the agent |

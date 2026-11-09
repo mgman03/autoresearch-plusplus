@@ -50,6 +50,14 @@ def describe(ev, p):
         return "⚠", 31, p(f"stopped: its runtime failed {ev.get('fails', '?')} sessions in a row; manual mode", 31, 1)
     if k == "resumed":
         return "↻", 32, "restarted after manual mode"
+    if k == "succession":
+        return "≡", 35, "succession order: " + " → ".join(ev.get("order") or []) if ev.get("order") else "succession order cleared"
+    if k == "trust":
+        return ("✓" if ev.get("trusted") else "⊘"), 35, f"{ev['target']} is {'trusted' if ev.get('trusted') else 'untrusted: never the lead'}"
+    if k == "lease" and ev.get("renew"):
+        return None
+    if k == "lease":
+        return "♛", 33, p(f"{ev['holder']} is the lead", 33, 1) if ev.get("holder") else "the lead stepped down"
     if k == "prereg":
         plan = ev.get("plan") or {}
         what = plan.get("title") or plan.get("hypothesis") or ""

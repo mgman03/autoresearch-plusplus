@@ -37,10 +37,13 @@ def result_text(ev):
 
 def replay(evs=None):
     s = {"versions": {}, "accepted": None, "lease": None, "agents": {}, "claims": {},
-         "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": [], "ideas": {}}
+         "experiments": {}, "messages": [], "cursors": {}, "evals": [], "decisions": [], "ideas": {},
+         "succession": [], "untrusted": set(), "stalled": set()}
     for seq, ev in enumerate(events() if evs is None else evs):
         ev["seq"] = seq                                       # position in the ledger: orders reads and messages
         APPLY.get(ev["kind"], lambda s, ev: None)(s, ev)
+        if s["lease"] and ev["agent"] == s["lease"]["holder"] and ev["kind"] != "stalled":
+            s["lease"]["renewed"] = ev["ts"]                  # a lead that does anything is alive
         e = s["experiments"].get(ev.get("exp"))
         if e:
             e["active"] = ev["ts"]                            # last time anything happened to it
@@ -234,6 +237,10 @@ APPLY = {
     "reject": _reject,
     "rollback": _rollback,
     "lease": lambda s, ev: s.update(lease={"holder": ev["holder"], "renewed": ev["ts"]} if ev["holder"] else None),
+    "succession": lambda s, ev: s.update(succession=list(ev["order"])),
+    "trust": lambda s, ev: (s["untrusted"].discard if ev["trusted"] else s["untrusted"].add)(ev["target"]),
+    "stalled": lambda s, ev: s["stalled"].add(ev["agent"]),
+    "resumed": lambda s, ev: s["stalled"].discard(ev["agent"]),
 }
 
 
@@ -246,6 +253,17 @@ def lease_holder(s, cfg):
     if now() - parse_iso(lease["renewed"]) > dt.timedelta(minutes=cfg["workflow"]["lease_ttl_minutes"]):
         return None
     return lease["holder"]
+
+
+def successor(s, cfg, exclude=()):
+    """Who takes over as lead: the first agent in the succession order that is active, trusted,
+    not stalled and not excluded. None without an order (then a human decides)."""
+    for name in s["succession"]:
+        a = s["agents"].get(name)
+        if a and not a["retired"] and not a["parent"] and name not in s["untrusted"] \
+                and name not in s["stalled"] and name not in exclude:
+            return name
+    return None
 
 
 def family(s, agent):

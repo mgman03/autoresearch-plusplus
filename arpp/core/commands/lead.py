@@ -137,31 +137,54 @@ def cmd_lease(args, cfg):
         agent = require_agent(args)
         if args.action == "take":
             require(s, cfg, agent, "accept")
+            if agent in s["untrusted"]:
+                raise Fail(f"{agent} is untrusted and can't be the lead")
             if holder and holder != agent:
                 raise Fail(f"{holder} holds the lease; ask them to `arpp lease give {agent}`")
             append("lease", agent, holder=agent)
         elif args.action == "renew":
             require_lease(s, cfg, agent)
-            append("lease", agent, holder=agent)
+            append("lease", agent, holder=agent, renew=True)
         elif args.action == "give":
             require_lease(s, cfg, agent)
             if not args.to:
                 raise Fail("lease give needs a recipient")
-            if "accept" in caps_of(s, cfg, args.to):
-                append("lease", agent, holder=args.to)
-                append("msg", agent, to=args.to, text="you now hold the lease (accept/rollback/holdout)")
-            else:                                            # they can't accept in their role: swap roles
-                t = top_level_agent(s, args.to)
-                mine, theirs = s["agents"][agent]["role"], t["role"]
-                append("assign", agent, target=args.to, role=mine)
-                append("assign", agent, target=agent, role=theirs)
-                append("lease", agent, holder=args.to)
-                append("msg", agent, to=args.to, text=f"you are now '{mine}' and hold the lease (read roles/{mine}.md)")
-                print(f"{args.to} is now '{mine}'; {agent} is now '{theirs}'")
+            transfer_lead(s, cfg, agent, args.to)
         elif args.action == "release":
             require_lease(s, cfg, agent)
             append("lease", agent, holder=None)
     print(f"lease: {replay()['lease']}")
+
+
+def lead_role(s, cfg):
+    """The role that may accept, as the current or last lead has it."""
+    holder = (s["lease"] or {}).get("holder")
+    if holder and holder in s["agents"]:
+        return s["agents"][holder]["role"]
+    return next((r for r, spec in cfg["roles"].items() if "accept" in spec["can"]), None)
+
+
+def transfer_lead(s, cfg, by, to, why=""):
+    """Make `to` the lead. If its role can't accept, it swaps roles with the old lead. Untrusted
+    agents never lead. `by` is whoever acts: the old lead, the successor itself, or "human"."""
+    if to in s["untrusted"]:
+        raise Fail(f"{to} is untrusted and can't be the lead (`arpp trust {to}` changes that)")
+    t = top_level_agent(s, to)
+    old = (s["lease"] or {}).get("holder")
+    note = f" ({why})" if why else ""
+    if "accept" in caps_of(s, cfg, to):
+        append("lease", by, holder=to)
+        append("msg", by, to=to, text=f"you are the lead now: you hold the lease (accept/rollback/holdout){note}")
+        append("msg", by, text=f"{to} is the lead now{note}; hand off to {to}")
+        return
+    role = lead_role(s, cfg)
+    append("assign", by, target=to, role=role)
+    if old and old in s["agents"] and old != to:
+        append("assign", by, target=old, role=t["role"])
+    append("lease", by, holder=to)
+    append("msg", by, to=to, text=f"you are now '{role}' and the lead (read roles/{role}.md){note}")
+    append("msg", by, text=f"{to} is the lead now{note}; hand off to {to}")
+    print(f"{to} is now '{role}' and the lead" + (f"; {old} is now '{t['role']}'" if old and old != to else ""))
 
 
 def top_level_agent(s, name):
@@ -183,6 +206,8 @@ def cmd_assign(args, cfg):
             raise Fail(f"unknown role {args.role!r}")
         if r["count"] and role_seats(s, args.role) >= r["count"] and t["role"] != args.role:
             raise Fail(f"role '{args.role}' is full ({r['count']} seats)")
+        if "accept" in r["can"] and args.target in s["untrusted"]:
+            raise Fail(f"{args.target} is untrusted and can't take a role that accepts")
         if args.target == agent and "accept" not in r["can"]:
             raise Fail("hand over first: `arpp lease give <agent>` (swaps your roles)")
         append("assign", agent, target=args.target, role=args.role)

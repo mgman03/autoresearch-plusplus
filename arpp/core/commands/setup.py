@@ -265,7 +265,13 @@ def cmd_wait(args, cfg):
     if not progress:
         print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {args.max} s)",
               flush=True)
+    renewed = time.time()
     while not progress and time.time() < deadline:
+        if time.time() - renewed > 300:                       # an idle lead is still alive: keep its lease
+            renewed = time.time()
+            if lease_holder(replay(), cfg) == agent:
+                with locked():
+                    append("lease", agent, holder=agent, renew=True)
         if size() != seen:                                    # replay only when the ledger grew
             seen = size()
             n = len(inbox_lines(replay(), agent))           # only grows while the agent is away

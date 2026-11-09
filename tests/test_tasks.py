@@ -229,7 +229,7 @@ class Tasks(unittest.TestCase):
             self.arpp(agent, "check", exp)
             self.arpp(agent, "handoff", exp, "--to", "lead", f"{exp} done")
         out = self.console("lead", "lead", keys="d 2\nr 2\nmul squares a\nreturn a * b\na 1\nt\nadd div()\nfeatures\nq\n")
-        self.assertIn("2 waiting for you", out)
+        self.assertIn("2 waiting for the lead", out)
         self.assertIn("[1] alice-sub by alice · passing", out)
         self.assertIn("calc.py: +1 -1 · changed sub()", out)
         self.assertIn("+    return a * a", out)                                  # d 2: the diff
@@ -241,6 +241,44 @@ class Tasks(unittest.TestCase):
         self.assertIn("add div()", status)
         self.assertIn("return a * b", self.arpp("lead", "show", "bob-mul"))
         self.assertIn("doesn't hold the lease", self.console("alice", "lead", keys="q\n"))
+
+    def test_succession_and_untrusted_agents(self):
+        self.arpp("rita", "join", "--role", "reviewer")
+        self.assertIn("succession: lead → alice", self.arpp("lead", "succession", "lead", "alice"))
+        self.assertIn("rita is untrusted", self.arpp("lead", "untrust", "rita"))
+        self.assertIn("untrusted", self.arpp("lead", "succession", "rita", ok=False))
+        self.assertIn("untrusted and can't be the lead", self.arpp("lead", "handover", "rita", ok=False))
+        self.assertIn("next lead if lead stops: alice", self.arpp("lead", "succession"))
+        # the lead's runtime keeps failing: the next in line takes over at once, and everyone hears it
+        out = self.console("lead", "stalled", "--fails", "3", "--idle", "1")
+        self.assertIn("alice is next in the succession order and is the lead now", out)
+        self.assertIn("lease holder: alice", self.arpp("bob", "lease", "show"))
+        self.assertIn("alice is the lead now (lead's runtime keeps failing); hand off to alice", self.arpp("bob", "status"))
+        board = self.console("lead", "console", keys="q\n")
+        self.assertIn("alice     lead       idle", board)                    # roles swapped with the old lead
+        self.assertIn("LEAD · #2 in line", board)
+        self.assertIn("rita      reviewer   idle                               untrusted", board)
+        feed = self.arpp("lead", "watch", "--no-follow")
+        self.assertIn("♛ alice is the lead", feed)
+        self.assertIn("⚠ stopped", feed)
+
+    def test_a_quiet_lead_is_succeeded_on_the_next_agents_next(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + "[workflow]\nlease_ttl_minutes = 0.02\n")
+        self.arpp("lead", "succession", "alice")
+        import time
+        time.sleep(1.5)                                                    # the lead does nothing for a while
+        out = self.arpp("alice", "next", "--wait", "0")
+        self.assertIn("you are next in the succession order, so you are the lead now", out)
+        self.assertIn("alice is the lead now", self.arpp("bob", "status"))
+
+    def test_the_console_survives_anything(self):
+        out = self.console("lead", "console", keys="a 9\nas nobody\ntake nobody\n!bogus\norder zed\n"
+                                                   "untrust lead\nrestart ghost\nfoo\nhelp\nq\n")
+        for bit in ("which one?", "unknown agent 'nobody'", "not an active top-level agent", "invalid choice",
+                    "unknown agent 'zed'", "is the lead; hand over first", "no tmux window 'ghost'",
+                    "unknown command 'foo'", "order A B C"):
+            self.assertIn(bit, out)
+        self.assertEqual(out.count("arpp console  ·"), 10)                  # still there after every one
 
     def test_an_agent_that_keeps_failing_switches_to_manual_mode(self):
         cmd = self.arpp("lead", "launch", "--print", "--loop", "--only", "alice", ok=False) or ""

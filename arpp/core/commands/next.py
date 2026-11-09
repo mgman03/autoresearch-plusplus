@@ -178,9 +178,26 @@ def finished_this_session(agent):
     return ", ".join(done) or None
 
 
+def succeed_if_due(cfg, agent):
+    """Nobody holds the lease (the lead went quiet past [workflow] lease_ttl_minutes) and this
+    agent is next in the succession order: it becomes the lead."""
+    from ..ledger import locked
+    from ..state import successor
+    from .lead import transfer_lead
+    with locked():
+        s = replay()
+        if lease_holder(s, cfg) or successor(s, cfg) != agent:
+            return
+        old = (s["lease"] or {}).get("holder")
+        transfer_lead(s, cfg, agent, agent, f"{old or 'the lead'} went quiet; you are next in the succession order")
+    print(f"arpp: {old or 'the lead'} went quiet for over {cfg['workflow']['lease_ttl_minutes']} min and you are next "
+          f"in the succession order, so you are the lead now.", flush=True)
+
+
 def cmd_next(args, cfg):
     agent = require_agent(args)
     require_init()
+    succeed_if_due(cfg, agent)
     done = finished_this_session(agent)
     if done:
         print(f"You finished a piece of work this session ({done}). End the session now: the next one starts "
