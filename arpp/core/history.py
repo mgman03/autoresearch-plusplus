@@ -1,9 +1,12 @@
 """The code history as git commits, so it can be browsed with ordinary git tools or pushed.
 
-Every accepted version is a commit on `main`, tagged with its id (v0, v1, ...); a rollback
-is a new commit on `main` with the earlier version's files. Every evaluated candidate is a
-commit on refs/candidates/<exp>-r<n> whose parent is the version it was built on. The
-repository (.arpp/history.git) is a record written by arpp, not a place to work:
+This repository is where the code lives. Every accepted version is a merge commit on `main`
+(the previous version and the accepted work), tagged with its id (v0, v1, ...); a rollback is a
+new commit on `main` with the earlier version's files. Every checked revision of an experiment
+is a commit on its branch exp/<id> (also refs/candidates/<id>-r<n>), starting from the version
+it was built on. Merges are git's own (git merge-tree). The folders under .arpp/versions and
+.arpp/candidates are a cache of these commits, unpacked when needed. Agents work in plain
+folders and never run git themselves; arpp commits for them. To look around:
 
     git --git-dir .arpp/history.git log --oneline main
     git --git-dir .arpp/history.git diff v1 refs/candidates/alice-2opt-r1
@@ -59,17 +62,60 @@ def resolve(ref):
     return p.stdout.strip() or None
 
 
-def commit_tree(tree_dir, ref, message, parents=(), agent="arpp"):
-    """Commit the files of tree_dir (any directory) and point `ref` at the commit."""
+_trees = {}
+
+
+def tree_of(tree_dir):
+    """The git tree object of a directory's files. Snapshots never change, so theirs are remembered."""
+    from .paths import STATE
+    key = Path(tree_dir).resolve()
+    if key in _trees:
+        return _trees[key]
     ensure_repo()
     with tempfile.TemporaryDirectory() as tmp:
         index = os.path.join(tmp, "index")
         git("add", "--all", ".", tree=tree_dir, index=index)
         tree = git("write-tree", tree=tree_dir, index=index)
+    if STATE.resolve() in key.parents:
+        _trees[key] = tree
+    return tree
+
+
+def commit_tree(tree_dir, ref, message, parents=(), agent="arpp"):
+    """Commit the files of tree_dir (any directory) and point `ref` at the commit."""
     args = [x for p in parents if p for x in ("-p", p)]
-    commit = git("commit-tree", tree, *args, "-m", message, agent=agent)
+    commit = git("commit-tree", tree_of(tree_dir), *args, "-m", message, agent=agent)
     git("update-ref", ref, commit)
     return commit
+
+
+def merge(base_dir, ours_dir, theirs_dir):
+    """git's three-way merge of three directories: (merged tree, ours tree, conflicted paths).
+    Conflicted files hold <<<<<<< / >>>>>>> markers in the merged tree."""
+    base, ours, theirs = (git("commit-tree", tree_of(d), "-m", "merge input") for d in (base_dir, ours_dir, theirs_dir))
+    env = {**os.environ, "GIT_DIR": str(HISTORY)}
+    p = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+                        f"--merge-base={base}", ours, theirs], env=env, capture_output=True, text=True)
+    if p.returncode not in (0, 1):
+        raise Fail(f"git merge-tree failed: {p.stderr.strip()[-300:]}")
+    out = p.stdout.split("\0")
+    conflicted = sorted({x for x in out[1:] if x}) if p.returncode == 1 else []
+    return out[0], git("rev-parse", f"{ours}^{{tree}}"), conflicted
+
+
+def changed_paths(old_tree, new_tree):
+    """[(status, path)] between two trees: A, M, D (and T for a type change)."""
+    out = git("diff-tree", "-r", "--no-renames", "--name-status", "-z", old_tree, new_tree)
+    parts = [x for x in out.split("\0") if x]
+    return list(zip(parts[::2], parts[1::2]))
+
+
+def blob(tree, path):
+    p = subprocess.run(["git", "cat-file", "blob", f"{tree}:{path}"], env={**os.environ, "GIT_DIR": str(HISTORY)},
+                       capture_output=True)
+    if p.returncode:
+        raise Fail(f"git cat-file {path} failed: {p.stderr.decode(errors='replace')[-200:]}")
+    return p.stdout
 
 
 def record_version(version, tree_dir, message, agent="arpp", candidate=None):
@@ -90,12 +136,29 @@ def record_rollback(version, tree_dir, message, agent="arpp"):
     return commit
 
 
-def record_candidate(name, tree_dir, base_version, message, agent="arpp"):
+def record_candidate(name, tree_dir, base_version, message, agent="arpp", exp=None):
+    """A checked revision: refs/candidates/<exp>-r<n>, and the head of the experiment's branch
+    exp/<exp>, whose history is its revisions (a revision on a newer version also has that
+    version as a parent, as a merge would)."""
     if not resolve(f"refs/tags/{base_version}"):
         sync()
-    commit = commit_tree(tree_dir, f"refs/candidates/{name}", message, [resolve(f"refs/tags/{base_version}")], agent)
-    publish(f"refs/candidates/{name}")
+    base = resolve(f"refs/tags/{base_version}")
+    branch = f"refs/heads/exp/{exp}" if exp else None
+    prev = resolve(branch) if branch else None
+    parents = [prev, base] if prev and not is_ancestor(base, prev) else [prev or base]
+    commit = commit_tree(tree_dir, f"refs/candidates/{name}", message, parents, agent)
+    refs = [f"refs/candidates/{name}"]
+    if branch:
+        git("update-ref", branch, commit)
+        refs.append(branch)
+    publish(*refs)
     return commit
+
+
+def is_ancestor(a, b):
+    p = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], env={**os.environ, "GIT_DIR": str(HISTORY)},
+                       capture_output=True)
+    return p.returncode == 0
 
 
 # ---------------------------------------------------------------- moving code through a git remote
@@ -143,8 +206,8 @@ def materialize(ref, dest):
     """Unpack the commit at `ref` into the snapshot directory `dest` (read-only, like snapshot()).
     Returns dest, or None if the ref exists nowhere."""
     dest = Path(dest)
-    if dest.exists() or not remote():
-        return dest if dest.exists() else None
+    if dest.exists():
+        return dest
     if not resolve(ref):
         sync(force=bool(_synced))
     if not resolve(ref):

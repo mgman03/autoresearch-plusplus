@@ -100,55 +100,29 @@ def files_of(path):
             if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc" and p.name != ".DS_Store"}
 
 
-def read_or_none(p):
-    return p.read_bytes() if p.is_file() else None
-
-
-def merge_file(ours, base, theirs, label):
-    """Three-way merge of one file's contents (bytes or None for absent). Returns (merged, conflicted):
-    merged is None for a deleted file; on a conflict that git cannot mark up, ours is kept."""
-    if theirs == base or ours == theirs:
-        return ours, False
-    if ours == base:
-        return theirs, False
-    if ours is None or theirs is None or any(b"\0" in x for x in (ours, base or b"", theirs)):
-        return ours, True                       # deleted on one side, or binary: keep ours, report it
-    with tempfile.TemporaryDirectory() as tmp:
-        paths = [Path(tmp) / n for n in ("ours", "base", "theirs")]
-        for path, data in zip(paths, (ours, base or b"", theirs)):
-            path.write_bytes(data)
-        p = subprocess.run(["git", "merge-file", "-p", "-L", "workspace", "-L", "base", "-L", label,
-                            *map(str, paths)], capture_output=True, cwd=tmp)
-    if p.returncode < 0 or p.returncode > 127:
-        raise Fail(f"git merge-file failed: {p.stderr.decode(errors='replace')[-300:]}")
-    return p.stdout, p.returncode > 0
-
-
 def merge_change(ws, base, theirs, label, dry_run=False):
-    """Apply the change from tree `base` to tree `theirs` onto tree `ws` by three-way merge, file
-    by file (git merge-file). Conflicts are written into the file with <<<<<<< / >>>>>>> markers.
-    Returns (changed paths, conflicted paths). With dry_run, nothing is written."""
-    ws, base, theirs = Path(ws), Path(base), Path(theirs)
-    changed, conflicts = [], []
-    for rel in sorted(files_of(base) | files_of(theirs)):
-        b, t = read_or_none(base / rel), read_or_none(theirs / rel)
-        if b == t:
-            continue
-        o = read_or_none(ws / rel)
-        merged, conflicted = merge_file(o, b, t, label)
-        if conflicted:
-            conflicts.append(rel)
-        if merged == o:
-            continue
-        changed.append(rel)
-        if dry_run:
-            continue
-        if merged is None:
-            (ws / rel).unlink()
-        else:
+    """Apply the change from tree `base` to tree `theirs` onto tree `ws`: git's three-way merge
+    (git merge-tree, so renames and deletions are handled as git does). Conflicts are written into
+    the file with <<<<<<< workspace / >>>>>>> <label> markers. Returns (changed paths, conflicted
+    paths). With dry_run, nothing is written."""
+    from . import history
+    merged, ours, conflicts = history.merge(base, ws, theirs)
+    changes = history.changed_paths(ours, merged)
+    if not dry_run:
+        ws = Path(ws)
+        for status, rel in changes:
+            if status == "D":
+                (ws / rel).unlink(missing_ok=True)
+                continue
+            data = history.blob(merged, rel)
+            if rel in conflicts:          # git labels the sides with commit ids; name them instead
+                data = re.sub(rb"^<<<<<<< [0-9a-f]{7,64}(:\S*)?$", b"<<<<<<< workspace", data, flags=re.M)
+                data = re.sub(rb"^>>>>>>> [0-9a-f]{7,64}(:\S*)?$", b">>>>>>> " + label.encode(), data, flags=re.M)
             (ws / rel).parent.mkdir(parents=True, exist_ok=True)
-            (ws / rel).write_bytes(merged)
-    return changed, conflicts
+            if (ws / rel).exists():
+                (ws / rel).chmod((ws / rel).stat().st_mode | stat.S_IWUSR)
+            (ws / rel).write_bytes(data)
+    return [rel for _, rel in changes], conflicts
 
 
 def contains_change(tree, base, theirs):

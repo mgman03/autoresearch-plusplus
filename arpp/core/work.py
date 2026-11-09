@@ -222,7 +222,7 @@ def start_check(cfg, agent, exp_id, revise="start a new piece of work"):
         CANDIDATES.mkdir(parents=True, exist_ok=True)
         h = snapshot(ws, snap)
         summary = next((e[k] for k in ("hypothesis", "title") if e.get(k)), "")
-        commit = history.record_candidate(snap.name, snap, base_v, f"{exp_id} r{rev}: {summary}", agent)
+        commit = history.record_candidate(snap.name, snap, base_v, f"{exp_id} r{rev}: {summary}", agent, exp=exp_id)
         append("eval_start", agent, exp=exp_id, rev=rev, commit=commit)
     return s, e, snap, h, rev, base_v
 
@@ -251,7 +251,7 @@ def refresh(cfg, agent, e, version):
             CANDIDATES.mkdir(parents=True, exist_ok=True)
             h = snapshot(tree, snap)
         commit = history.record_candidate(snap.name, snap, version, f"{e['id']} r{rev}: r{last['rev']} merged onto "
-                                          f"{version}", agent)
+                                          f"{version}", agent, exp=e["id"])
         append("eval_start", agent, exp=e["id"], rev=rev, commit=commit)
     print(f"{e['id']} is based on {last['base']}; merged it onto {version} cleanly as r{rev}, checking ...")
     data = prof.check_tree(cfg, snap, f"{e['id']}-r{rev}", version)

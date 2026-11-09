@@ -108,6 +108,17 @@ class Tasks(unittest.TestCase):
         calc = (self.dir / ".arpp/versions/v2/calc.py").read_text()
         self.assertIn("return a - b", calc)                                        # alice's fix
         self.assertIn("def mul", calc)                                             # and bob's change
+        # git holds the code: experiments are branches, versions merge commits on main, and the
+        # snapshot folders are only a cache that comes back from git
+        git = lambda *a: subprocess.run(["git", "--git-dir", str(self.dir / ".arpp/history.git"), *a],
+                                        capture_output=True, text=True, check=True).stdout
+        self.assertEqual(git("log", "--first-parent", "--format=%s", "exp/bob-mul").splitlines()[:2],
+                         ["bob-mul r2: r1 merged onto v1", "bob-mul r1: add mul()"])
+        self.assertEqual(len(git("log", "-1", "--format=%P", "v2").split()), 2)
+        shutil.rmtree(self.dir / ".arpp/versions")
+        shutil.rmtree(self.dir / ".arpp/candidates")
+        self.assertIn("calc.py: +4 -0 · new mul()", self.arpp("bob", "show", "v2"))
+        self.assertIn("def mul", (self.dir / ".arpp/versions/v2/calc.py").read_text())
         self.assertIn("## Backlog", self.arpp("lead", "task", "add div()", "--area", "features") and
                       self.arpp("lead", "status", "--full"))
 
