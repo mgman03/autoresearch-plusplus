@@ -28,8 +28,11 @@ def acceptance_gates(cfg, s, e, override, allow_stale=False):
     if objections and not override:
         raise Fail(f"changes requested by {', '.join(objections)} (see `arpp show {e['id']}`)")
     if cfg["review"]["required"] and len(approvals) < cfg["review"]["min_approvals"] and not override:
+        then = ("The reviewers were asked when it was handed off; `arpp next` offers it to you once it is "
+                "approved (do something else meanwhile)" if e["handoffs"] else
+                f"Ask a reviewer: `arpp post --to reviewer \"please review {e['id']}\"`")
         raise Fail(f"review required: {len(approvals)}/{cfg['review']['min_approvals']} independent approvals "
-                   f"on r{last['rev']}. Ask a reviewer: `arpp post --to reviewer \"please review {e['id']}\"`")
+                   f"on r{last['rev']}. {then}")
     return approvals
 
 
