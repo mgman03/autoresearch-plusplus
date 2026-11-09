@@ -116,9 +116,11 @@ When arpp is installed, it tells agents and hooks to run `arpp` too.
 token (so no agent can act under another's name), starts the local server and the agents.
 Edit the roster to match the agent CLIs you have. No tmux? `arpp launch --print` prints the
 commands. For long unattended runs, `launch --loop` with a one-shot runtime (`claude-once`,
-`codex-once`) gives every piece of work a fresh session, and an idle agent waits until
-something new arrives for it. Watch progress on the dashboard at http://127.0.0.1:8765/ or
-with `arpp status`.
+`codex-once`) gives every piece of work a fresh session: once an agent has handed off,
+reviewed or accepted something, `arpp next` tells it to end the session rather than take on
+more, and an idle agent waits until something new arrives for it. Follow along in the tmux
+window `watch` (or run `arpp watch` anywhere), on the dashboard at http://127.0.0.1:8765/,
+or with `arpp status`.
 
 Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
 you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
@@ -512,6 +514,20 @@ when needed. Checks run where the agent is; the lead re-checks at accept on its 
 A directory shared over NFS or SMB works too: export `ARPP_ROOT`, `ARPP_AGENT`, `ARPP_SERVER`
 and `ARPP_TOKEN` there instead of connecting.
 
+**Agents in containers.** A container is just another machine. This ran in testing, with
+the lead's server listening on the host and its history reachable over ssh:
+
+```bash
+docker run --rm -it --add-host=host.docker.internal:host-gateway \
+  -v /path/to/autoresearch-plusplus:/arpp:ro python:3.12-slim sh -c '
+  apt-get update -qq && apt-get install -y -qq git openssh-client &&
+  mkdir /proj && cd /proj &&
+  python3 /arpp/arpp.py connect host.docker.internal:8766 <token> \
+    --git ssh://you@host.docker.internal/path/.arpp/history.git'
+```
+
+(Put the agent's CLI and its login in the image, or use `--no-launch` and start it yourself.)
+
 A TCP connection must first show an agent's token, can then act only as that agent (or its
 sub-agents) and can't stop the server. A remote agent never falls back to the file: if the
 server is unreachable, its commands fail. The connection isn't encrypted, so use a trusted
@@ -626,8 +642,10 @@ accept, extra sections for the status and pages, and `help` pages. Add it to
 - One server holds the ledger, and agents elsewhere need to reach it. If its machine goes
   away, local agents fall back to the file, but remote ones stop until it is back.
 - Enforcement lives in the CLI, and the agents are trusted to be cooperative, not hostile.
-  All agents run as the same OS user, so a determined one could read another's token or
-  write files directly. For hard guarantees, run each agent in its own container.
+  Agents that `launch` starts on one machine run as the same OS user, so a determined one
+  could read another's token or write files directly. For hard guarantees, run each agent in
+  its own container with `arpp connect` (see "Agents on other machines"): it then holds only
+  its own token and its own copy, and the server checks every write against that token.
 - Search is good, not perfect. On a real history of 118 experiments with terse notes, it
   found a related earlier experiment in the top 5 for 61% of plans.
 - More agents don't automatically make the work faster. Whether parallel work pays off
@@ -648,9 +666,9 @@ docs/diagrams/       TikZ sources for the figures (./build.sh)
 
 In a project, arpp creates `.arpp/` (the ledger, `history.git` with the code, a cache of
 unpacked versions and candidates, check results, the embedding cache and generated views)
-and `work/` (one workspace
-per agent and a scratch folder each in `work/.scratch/`). Downloaded models live in
-`~/.cache/arpp/models`.
+and `work/` (one workspace per agent and a scratch folder each in `work/.scratch/`). On a
+machine set up by `arpp connect`, `.arpp/remote.json` also holds the server's address and the
+agent's token (readable only by you). Downloaded models live in `~/.cache/arpp/models`.
 
 `.arpp/history.git` has every accepted version as a merge commit on `main` (tagged `v0`,
 `v1`, ...), every experiment as a branch `exp/<id>` with one commit per checked revision (also
@@ -670,7 +688,7 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | Command | What it does |
 |---|---|
 | `init` | snapshot the target as `v0`, check it, become the lead |
-| `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server and the agents in tmux |
+| `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server, the agents and a `watch` window in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
 | `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
 | `watch [--last N] [--no-follow]` | follow the team live, on the lead's machine or a connected one |
