@@ -1,7 +1,7 @@
 """Working together, whatever the profile: post, idea, handoff, review and reject."""
 from .. import profile
 from ..ledger import append, locked, require_init
-from ..permissions import owns, require, require_agent
+from ..permissions import caps_of, owns, require, require_agent
 from ..search import closest_experiments, norm_area, similar_areas
 from ..state import CLOSED, family, known_areas, lease_holder, open_ideas, outcome, replay
 from ..util import Fail
@@ -77,7 +77,13 @@ def cmd_handoff(args, cfg):
             raise Fail(f"hand off to one agent, not {args.to!r} ({', '.join(to)}); usually the lead")
         text, raw = tidy_fields(cfg, {"text": args.text})
         append("handoff", agent, exp=args.exp, to=to[0], **text, **({"raw": raw} if raw else {}))
-    print(f"handed {args.exp} to {to[0]}")
+        asked = []
+        if cfg["review"]["required"] and not parent:          # ask the reviewers now, not at someone's next look
+            asked = [n for n, a in sorted(s["agents"].items()) if not a["retired"] and n not in family(s, agent)
+                     and n != to[0] and "review" in caps_of(s, cfg, n) and not s["agents"][n]["parent"]]
+            for n in asked:
+                append("msg", agent, to=n, exp=args.exp, text=f"please review {args.exp} (`arpp next` hands it to you)")
+    print(f"handed {args.exp} to {to[0]}" + (f"; asked for a review: {', '.join(asked)}" if asked else ""))
 
 
 def cmd_review(args, cfg):

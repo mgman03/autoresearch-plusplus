@@ -1,7 +1,7 @@
 """`arpp serve`: the combination tests again, with every command going through a live server,
 plus what only a server does (waking waiters, releasing a dead client's lock, the dashboard).
 
-Run: python3 -m unittest discover tests
+Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
 import json
 import os

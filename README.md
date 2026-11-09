@@ -97,7 +97,7 @@ cd examples/markdown                       # or examples/tsp for research
 python3 ../../arpp.py --as lead init       # snapshot target/ as v0 and check it
 sh backlog.sh                              # file the first tasks (tasks example only)
 python3 ../../arpp.py launch               # start the agents in arpp.toml, one tmux window each
-python3 -m unittest discover ../../tests   # optional: the test suite, about 2 minutes
+python3 ../../tests/run.py   # optional: the test suite, under a minute
 ```
 
 arpp finds the project the way git finds a repository: from the current directory upwards,
@@ -581,7 +581,7 @@ arpp/research/       the research profile
 arpp/tasks/          the tasks profile
 examples/tsp/        a research project: evaluator, target, arpp.toml, program.md, roles/
 examples/markdown/   a tasks project: target with tests, arpp.toml, program.md, roles/, backlog.sh
-tests/               end-to-end tests: python3 -m unittest discover tests
+tests/               end-to-end tests: python3 tests/run.py (parallel) or python3 -m unittest discover tests
 docs/diagrams/       TikZ sources for the figures (./build.sh)
 ```
 

@@ -1,6 +1,6 @@
 """Unit tests for splitting run-together words (arpp/text.py).
 
-Run: python3 -m unittest discover tests
+Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
 import re
 import sys

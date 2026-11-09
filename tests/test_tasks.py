@@ -1,7 +1,7 @@
 """The tasks profile, on a toy project whose check is a unittest suite: filing tasks, taking
 them, checking, handing off, accepting, rebasing onto a newer version and rejecting.
 
-Run: python3 -m unittest discover tests
+Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
 import shutil
 import subprocess
@@ -163,7 +163,10 @@ class Tasks(unittest.TestCase):
         self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
         self.arpp("alice", "check", exp)
         self.assertIn("passes its check; hand it off", self.arpp("alice", "next"))
-        self.arpp("alice", "handoff", exp, "--to", "lead", "subtracts")
+        out = self.arpp("alice", "handoff", exp, "--to", "lead", "subtracts")
+        self.assertIn("asked for a review: bob, rita", out)                          # reviewers hear at once
+        self.assertIn(f"please review {exp}", self.arpp("rita", "status"))
+        self.assertIn("(needs a review first", self.arpp("lead", "status"))          # the lead isn't tempted early
         self.assertIn("Nothing for lead after waiting 0 s", self.arpp("lead", "next", "--wait", "0"))   # needs a review
         review = self.arpp("rita", "next")
         self.assertIn(f"review {exp} by alice", review)

@@ -298,7 +298,7 @@ def build_status(cfg, s, me=None):
     if warn:
         L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
     if me in s["agents"]:
-        unread = inbox_lines(s, me)
+        unread = inbox_lines(s, me, cfg=cfg)
         L += ["", f"## Unread for {me} ({len(unread)}; now marked read)", ""]
         L += [f"- {x}" for x in unread[-UNREAD_SHOWN:]] or ["- nothing new"]
         if len(unread) > UNREAD_SHOWN:
@@ -350,7 +350,7 @@ def build_changes(cfg, s, me, evs, since_ts):
     mine = [e for e in s["experiments"].values() if e["agent"] == me and e["status"] not in CLOSED]
     if mine:
         L += ["", "Your open experiments: " + "; ".join(f"{e['id']} ({outcome(e)})" for e in mine)]
-    unread = [m for m in inbox_lines(s, me) if " -> " in m.split("  ", 1)[-1][:60]]   # messages; decisions are above
+    unread = [m for m in inbox_lines(s, me, cfg=cfg) if " -> " in m.split("  ", 1)[-1][:60]]   # messages; decisions are above
     if unread:
         L += ["", f"## Unread for {me} ({len(unread)}; now marked read)", ""] + [f"- {x}" for x in unread[-UNREAD_SHOWN:]]
     return "\n".join(L) + "\n"
@@ -399,7 +399,7 @@ def notices(cfg, s, agent):
     return out
 
 
-def inbox_lines(s, agent, show_all=False):
+def inbox_lines(s, agent, show_all=False, cfg=None):
     cursor = s["cursors"].get(agent, -1)
     out = []
     for m in s["messages"]:
@@ -409,7 +409,13 @@ def inbox_lines(s, agent, show_all=False):
             continue
         ref = f" [{m['exp']}]" if m.get("exp") else ""
         tag = {"handoff": "HANDOFF", "review": "REVIEW"}.get(m["kind"], "to you" if m.get("to") else "all")
-        out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}")
+        wait = ""
+        if m["kind"] == "handoff" and cfg and cfg["review"]["required"] and m.get("exp") in s["experiments"]:
+            e = s["experiments"][m["exp"]]
+            ok, _ = review_state(cfg, s, e, last_eval(e)["rev"]) if e["evals"] else ([], [])
+            if e["status"] == "handed-off" and len(ok) < cfg["review"]["min_approvals"]:
+                wait = " (needs a review first; `arpp next` offers it once approved)"
+        out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}{wait}")
     for d in s["decisions"]:
         if d["agent"] != agent and (show_all or d["seq"] > cursor):
             hint = " (new work starts from it)" if d["kind"] in ("accept", "rollback") else ""

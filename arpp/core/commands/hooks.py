@@ -69,7 +69,7 @@ def session_context(cfg, agent):
         L.append("Your open experiments: " + "; ".join(
             f"{e['id']} ({e['status']}{', ' + result_text(last_eval(e)) if last_eval(e) else ''})"
             for e in mine))
-    unread = inbox_lines(s, agent)
+    unread = inbox_lines(s, agent, cfg=cfg)
     if unread:
         L.append(f"Unread ({len(unread)}, newest last; `arpp status` shows them and marks them read):")
         L += [f"  {line}" for line in unread[-10:]]

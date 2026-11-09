@@ -1,6 +1,6 @@
 """End-to-end test of the multi-agent workflow on the example task.
 
-Run: python3 -m unittest discover tests
+Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
 import shutil
 import subprocess

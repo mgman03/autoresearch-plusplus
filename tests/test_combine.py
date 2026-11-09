@@ -1,7 +1,7 @@
 """Combining experiments, on a toy project where every outcome is predictable: each fixture's
 score is 1 + the number of "GOOD" minus "BAD" markers in one file of the candidate.
 
-Run: python3 -m unittest discover tests
+Run: python3 tests/run.py (all modules in parallel) or python3 -m unittest discover tests
 """
 import os
 import shutil
