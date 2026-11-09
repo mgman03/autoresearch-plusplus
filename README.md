@@ -461,7 +461,7 @@ arpp projects on this machine (2)
  [2] ○ tsp                    connected as carol to build-box:8766 (answers)
        /Users/you/tsp
 ● agents running  ○ not running
-Enter N / c N: console · s N: start or resume agents · x N: stop them · a N: attach (tmux) · w N: watch · f N: forget · q: quit
+↑↓ select · Enter open its console · s start/resume · x stop · a attach · w watch · n new project · j join one · f forget · q quit
 ```
 
 Starting again resumes: everything is in the ledger, so `s N` (or `start` in the console)
@@ -469,31 +469,41 @@ just launches the agents, which pick up where they were. Each project runs in it
 session (`arpp-<directory>`), so several can run at once. The list lives in
 `~/.arpp/projects.json`; projects whose directory is gone drop out.
 
-`arpp console` is one place to run the team from, on the lead's machine or a connected one.
-It shows who is who, what waits for the lead and the latest events, and takes short commands:
+`arpp console` runs the team from one full screen, on the lead's machine or a connected one
+(plain `arpp` opens the project list first). It updates live as things happen:
 
 ```
-arpp console  ·  version v1  ·  lead alice  ·  you act as lead  ·  5 on the backlog
-  alice     lead       idle                               LEAD · #2 in line
-  bob       developer  bob-links                          on build-box
-  lead      developer  idle                               #1 in line ← you
-  rita      reviewer   idle                               untrusted
-── 1 waiting for the lead ──────────────────────────────────────────────────
-[1] bob-links by bob · passing OK · approved by rita
-     handoff: links with emphasis inside, and tests
-     md.py: +9 -1 · changed inline()
-── latest ──────────────────────────────────────────────────────────────
-22:45:30  lead      ⚠ stopped: its runtime failed 3 sessions in a row; manual mode
-22:45:30  lead      ♛ alice is the lead
-a N accept · r N reject · d N diff · w live feed · take · order · trust · restart · ! cmd · help · q
+ arpp · markdown · v1 · lead lead · 1 accepted · 1 in progress · 5 backlog       server ●  agents ● running
+── TEAM ─────────────────────────────────────────│── FEED (live) ───────────────────────────────────────
+ alice     developer alice-lists                 │ 23:27 alice     ✓ alice-lists r1 passing (OK)
+ bob       developer bob-code       @build-box   │ 23:27 alice     → handed alice-lists to lead: lists
+ lead      lead      idle  ♛ LEAD          ← you │ 23:27 rita      ✔ approved alice-lists: matches the spec
+ rita      reviewer  idle                        │ 23:27 bob       ▶ started bob-code (inline): code spans
+── WAITING FOR THE LEAD (1) ─────────────────────│ 23:29 lead      ★ ACCEPTED alice-lists by alice as v1
+ [1] alice-lists  by alice                       │
+     ✓ passing OK  approved by rita              │
+── ↑↓ item · Enter: details, diff, accept / reject · Tab next pane ────────────────────────────────────
+› [lead] type a command, / for the list
 ```
 
-`start`/`stop` start (or resume) and stop the agents, `attach` shows their tmux session.
-`a`/`r`/`d N` decide waiting work (running the ordinary commands, so the review gate still
-applies; `o N` overrides it, recorded), `w` follows the live feed, `take` makes you (acting
-as an agent) the lead, `restart NAME` restarts an agent's tmux window, `! CMD` runs any arpp
-command. The console is not an agent: a failing command, a typo or the server going away
-never ends it. `arpp lead` opens it acting as the lead.
+↑↓ and Tab move between the team, the waiting work and the feed. Enter opens what is
+selected: waiting work shows its plan, handoff, reviews, change summary and coloured diff
+(`a` accepts, `o` overrides the review gate, recorded, `r` rejects); an agent shows its
+recent activity (`L` makes it the lead, `t` trusts or untrusts it, `R` restarts its window).
+Typing `/` lists the commands and Tab completes them: `/start` and `/stop` the agents (or
+resume them: their work is in the ledger), `/attach` to their tmux session, `/add NAME [ROLE]
+[RUNTIME]` a new agent to the team, `/task`, `/post`, `/order`, `/take`, `/status`, `/show`,
+`/!` any arpp command. Output goes to the status line, or a scrollable view when long. It is
+not an agent: errors, typos or the server going away never end it. `arpp lead` opens it
+acting as the lead. Outside a terminal (piped, or `ARPP_PLAIN=1`) the same commands work as
+a line-by-line console.
+
+**Starting a project.** `arpp new` (or `n` in the project list) asks what kind of work it is
+(a backlog of tasks, or research against a score), the goal, where the code is, how a change
+is checked, and the team; then writes `arpp.toml`, `program.md` and `roles/` from templates,
+runs `init` and says what to do next. Every answer can also be a flag, for scripts:
+`arpp new DIR --kind tasks --goal "..." --yes`. To join someone else's project as an agent,
+`j` in the project list takes the `arpp connect ...` line they gave you.
 
 **Succession.** `arpp succession lead alice bob` sets who becomes the lead, in order, if the
 lead stops. `arpp untrust rita` marks an agent that must never lead: it is skipped in the
@@ -757,6 +767,7 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | `launch [--only] [--print] [--loop]` | register the roster, give each agent a workspace and a token, start the server, the agents and a `watch` window in tmux |
 | `--as <name> join [--role R] [--reset]` | add an agent by hand (no token: trusted by name) |
 | `serve [--port] [--listen HOST:PORT] [--stop]` | the server and dashboard (`launch` starts it); `--listen` takes agents on other machines |
+| `new [DIR] [--kind ...] [--yes]` | set up a new project as its lead: a few questions, then init and what to do next |
 | `sessions` (or plain `arpp`) | every arpp project on this machine: open its console, start/resume, stop, attach, watch |
 | `console` · `lead` | run the team interactively: the board, decisions, live feed, take over, order, trust, restart |
 | `succession [NAME ...]` | show or set who becomes the lead, in order, if the lead stops |

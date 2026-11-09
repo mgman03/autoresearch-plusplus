@@ -90,7 +90,7 @@ def build_parser(visible=None):
 
 INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "succession", "trust",
-         "untrust", "handover", "sessions"}   # set the project up; refused to launched agents
+         "untrust", "handover", "sessions", "new"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
@@ -148,6 +148,14 @@ def main(argv=None):
     if not argv:                                   # plain `arpp`: the projects on this machine
         from .core import sessions
         sessions.cmd_sessions()
+        return 0
+    if argv[0] == "new":                           # sets a project up, so it can't need one
+        from .core import wizard
+        try:
+            wizard.new_project(argv[1:])
+        except Fail as e:
+            print(f"arpp: {e}", file=sys.stderr)
+            return 1
         return 0
     asks_help = bool({"help", "-h", "--help"} & set(argv))
     args = build_parser(commands_for(argv) if asks_help else None).parse_args(argv)

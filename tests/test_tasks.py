@@ -274,6 +274,63 @@ class Tasks(unittest.TestCase):
         self.assertIn("you are next in the succession order, so you are the lead now", out)
         self.assertIn("alice is the lead now", self.arpp("bob", "status"))
 
+    def test_new_sets_a_project_up_from_a_few_answers(self):
+        d = self.dir / "fresh"
+        (d / "src").mkdir(parents=True)
+        (d / "src" / "calc.py").write_text(CALC)
+        (d / "src" / "test_calc.py").write_text(TESTS)
+        p = subprocess.run([sys.executable, str(self.dir / "arpp.py"), "new", str(d), "--kind", "tasks", "--goal",
+                            "Make calc right.", "--workers", "1", "--no-reviewer", "--runtime", "manual", "--yes"],
+                           capture_output=True, text=True, cwd=self.dir)
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 0, out)
+        self.assertIn("team: lead (lead), alice (developer)", out)
+        self.assertIn("check on v0: passing", out)
+        self.assertIn("What now", out)
+        cfg = (d / "arpp.toml").read_text()
+        for bit in ('kind = "tasks"', 'statement = "Make calc right."', 'target = "src"', "required = false",
+                    'runtime = "manual"'):
+            self.assertIn(bit, cfg)
+        self.assertTrue((d / "roles" / "developer.md").exists())
+        self.assertNotIn("SPEC.md", (d / "program.md").read_text())          # the generic template
+        again = subprocess.run([sys.executable, str(self.dir / "arpp.py"), "new", str(d), "--yes"],
+                               capture_output=True, text=True, cwd=self.dir)
+        self.assertIn("already an arpp project", again.stderr)
+
+    def test_the_full_screen_console_runs_in_a_terminal(self):
+        import os
+        import pty
+        import select
+        import time
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.dir)
+            os.environ["TERM"] = "xterm-256color"
+            os.execvp(sys.executable, [sys.executable, "arpp.py", "--as", "lead", "console"])
+        out, keys = b"", [b"/help\r", b"q", b"/bogus\r", b"\t\t\x1b[A\x1b[B", b"/quit\r"]
+        end = time.time() + 30
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.5)
+            if r:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                out += data
+            elif keys:
+                os.write(fd, keys.pop(0))
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if not done:                                   # never hang the suite: fail with what it showed
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        text = out.decode(errors="replace")
+        self.assertTrue(done, "the console didn't quit on /quit:\n" + text[-2000:])
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
+        for bit in ("TEAM", "WAITING FOR THE LEAD", "FEED", "/accept N", "unknown command"):
+            self.assertIn(bit, text)
+
     def test_the_console_survives_anything(self):
         out = self.console("lead", "console", keys="a 9\nas nobody\ntake nobody\n!bogus\norder zed\n"
                                                    "untrust lead\nrestart ghost\nfoo\nhelp\nq\n")

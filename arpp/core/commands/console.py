@@ -386,11 +386,24 @@ def console(cfg, me, idle=0, back_to_agent=False):
             traceback.print_exc(limit=3, file=sys.stdout)
 
 
+def full_screen():
+    return sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("ARPP_PLAIN") \
+        and os.environ.get("TERM", "dumb") != "dumb"
+
+
+def open_console(cfg, me):
+    if full_screen():
+        from .. import tui
+        tui.console(cfg, me)
+    else:
+        console(cfg, me)
+
+
 def cmd_console(args, cfg):
     require_init()
     s = replay()
     me = getattr(args, "agent", None) or os.environ.get("ARPP_AGENT") or lease_holder(s, cfg)
-    console(cfg, me)
+    open_console(cfg, me)
 
 
 def cmd_lead(args, cfg):
@@ -401,7 +414,7 @@ def cmd_lead(args, cfg):
     if lease_holder(s, cfg) != me:
         raise Fail(f"{me} doesn't hold the lease ({lease_holder(s, cfg) or 'nobody'} does); "
                    f"`arpp handover {me}` or `take` in `arpp console`")
-    console(cfg, me)
+    open_console(cfg, me)
 
 
 def cmd_stalled(args, cfg):

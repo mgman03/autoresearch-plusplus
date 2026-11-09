@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .util import Fail
 from .paths import CONFIG_NAMES, HOME, TOOL, server_sock_for, tmux_session_for
 
 REGISTRY = HOME / "projects.json"
@@ -190,6 +191,9 @@ HELP = ("Enter N / c N: console · s N: start or resume agents · x N: stop them
 
 def cmd_sessions(args=None, cfg=None):
     interactive = sys.stdin.isatty() if args is None or not getattr(args, "list", False) else False
+    if interactive and sys.stdout.isatty() and not os.environ.get("ARPP_PLAIN") and os.environ.get("TERM", "dumb") != "dumb":
+        from . import tui
+        return tui.picker()
     while True:
         items = rows()
         if not items:
@@ -247,7 +251,26 @@ def cmd_sessions(args=None, cfg=None):
             print(f"arpp sessions: {type(e).__name__}: {e}")
 
 
+def new_project():
+    """From the picker: the guided setup, then back."""
+    from .wizard import new_project as wizard
+    try:
+        wizard([])
+    except Fail as e:
+        print(f"arpp: {e}")
+    except (KeyboardInterrupt, EOFError):
+        print("\ncancelled")
+    input("Enter returns to the list ")
+
+
+def join_project(line, folder=None):
+    from .wizard import join_project as join
+    join(line, folder)
+
+
 def register(add):
+    p = add("new", None, "set up a new project as its lead: a few questions, then init and what to do next")
+    p.add_argument("args", nargs="*", help="DIR and --kind/--goal/--target/--check/... (see `arpp new -h`)")
     p = add("sessions", lambda a, c: cmd_sessions(a, c),
             "every arpp project on this machine: open its console, start/resume, stop, attach, watch")
     p.add_argument("--list", action="store_true", help="just print the list")

@@ -19,5 +19,5 @@ include = ["arpp*"]
 
 [tool.setuptools.package-data]
 "arpp.core" = ["data/*", "guide/*.md"]
-"arpp.research" = ["guide/*.md"]
-"arpp.tasks" = ["guide/*.md"]
+"arpp.research" = ["guide/*.md", "template/*.md", "template/roles/*.md"]
+"arpp.tasks" = ["guide/*.md", "template/*.md", "template/roles/*.md"]
