@@ -155,10 +155,14 @@ def rows():
 
 # ---------------------------------------------------------------- acting on one
 
+def arpp_cmd():
+    exe = TOOL / "arpp.py"
+    return [sys.executable, str(exe)] if exe.exists() else ["arpp"]
+
+
 def arpp_in(root, *args):
     """Run arpp in another project (its paths are fixed at import, so in a new process)."""
-    exe = TOOL / "arpp.py"
-    cmd = [sys.executable, str(exe)] if exe.exists() else ["arpp"]
+    cmd = arpp_cmd()
     env = {k: v for k, v in os.environ.items() if k not in ("ARPP_AGENT", "ARPP_TOKEN", "ARPP_SERVER")}
     return subprocess.run([*cmd, *args], cwd=root, env={**env, "ARPP_ROOT": root}).returncode
 

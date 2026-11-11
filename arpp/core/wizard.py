@@ -157,7 +157,7 @@ def new_project(argv=None):
     a.runtime = a.runtime or ask("Which agent CLI runs them?", "claude-once", RUNTIMES, yes=y)
     team = write_config(d, a)
     copy_templates(d, a.kind)
-    from .sessions import arpp_in, remember
+    from .sessions import remember
     from .paths import tmux_session_for
     remember(d, session=tmux_session_for(d))
     print(f"\n  wrote {d / 'arpp.toml'}, program.md and roles/  ·  team: "
@@ -165,7 +165,13 @@ def new_project(argv=None):
     ready = a.kind == "tasks" or (d / shlex.split(a.evaluate)[-1]).exists()
     if ready:
         print(f"  {DIM}initialising: snapshotting {a.target}/ as v0 and checking it ...{OFF}", flush=True)
-        if arpp_in(str(d), "--as", "lead", "init"):
+        import subprocess
+        from .sessions import arpp_cmd
+        p = subprocess.run([*arpp_cmd(), "--as", "lead", "init"], cwd=d, capture_output=True, text=True,
+                           env={k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"}
+                           | {"ARPP_ROOT": str(d)})
+        print("  " + (p.stdout + p.stderr).strip().replace("\n", "\n  "))
+        if p.returncode:
             print(f"  {ACC}init didn't finish; fix what it says, then run `arpp --as lead init` in {d}{OFF}")
     tutorial(d, a, ready)
     return d
@@ -178,11 +184,11 @@ def tutorial(d, a, ready):
     if not ready:
         steps.append(f"Write the scorer: `{a.evaluate} --candidate DIR --fixtures a,b --seed N` must print, as its "
                      f'last line, {{"scores": {{"case1": 12.3, ...}}, "errors": []}}. Then `arpp --as lead init` in {d}.')
-    steps += [f"Open it: `arpp` (pick it) or `arpp console` in {d}.",
-              f"Give the agents work: in the console, `/{t} <one line> --area <part of the code>`, a few to start."
+    steps += [f"Open it: `arpp` (pick it) or `arpp console` in {d}. Its NEXT box always says what to do.",
+              f"Give the agents work: t adds a {t}; add a few to start."
               + (" Research agents also find their own ideas." if a.kind == "research" else ""),
-              "Start the agents: `/start` (each runs in tmux; `/attach` shows them). The live feed is on the right.",
-              "Decide: finished work shows under WAITING FOR THE LEAD; Enter opens it with its diff, `a` accepts.",
+              "Start the agents: s. Each runs in tmux; Enter on an agent shows its terminal, live.",
+              "Decide: finished work shows under WAITING FOR YOUR DECISION; Enter opens it with its diff, a accepts.",
               "Tune how they work: program.md and roles/*.md (keep them short), settings in arpp.toml.",
               "Agents on other machines: set [server] listen in arpp.toml, then `arpp remote NAME` prints a "
               "one-line `arpp connect ...` to run there."]

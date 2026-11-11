@@ -1170,6 +1170,81 @@ class Picker:
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
 
+    page = Console.page                   # the same scrollable view (it only needs sc and scr)
+
+    def new_project(self):
+        """The guided setup, as dialogs: the same questions as `arpp new`, then the project's console."""
+        from .wizard import RUNTIMES
+        d = self.dlg
+        folder = d.text("New project  1/7", "Project folder (it holds the code, or will):",
+                        str(Path.cwd() if (Path.cwd() / ".git").exists() else Path.home() / "new-project"),
+                        help_="You are its lead: you set the goal and decide what is accepted.")
+        if not folder:
+            return
+        root = Path(folder).expanduser()
+        if (root / ".arpp").exists():
+            self.say(f"{root} is already an arpp project", 1)
+            return
+        kind = d.choose("New project  2/7: what kind of work?", [
+            ("tasks", "tasks", "a backlog of software tasks; a change is good when its check passes"),
+            ("research", "research", "make a score better on test cases, measured by a scorer")], filter_=False)
+        if not kind:
+            return
+        goal = d.text("New project  3/7", "The goal, in a sentence or two (agents read it every session):",
+                      "Make the code in target/ do what its tests say.")
+        if not goal:
+            return
+        subs = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) \
+            if root.is_dir() else []
+        target = d.choose("New project  4/7: where is the code the agents change?",
+                          [(s, s + "/", "") for s in subs] + [("target", "target/", "a new, empty folder")],
+                          new="new folder", help_="A folder inside the project; type a name for a new one.",
+                          start=next((s for s in ("src", "target", "code") if s in subs), None))
+        if not target:
+            return
+        flags = [str(root), "--kind", kind, "--goal", goal, "--target", target, "--yes"]
+        if kind == "tasks":
+            check = d.text("New project  5/7", "Command that checks a change (exit 0 = passing):",
+                           "python3 -m unittest discover -q", help_="It runs inside a copy of the code folder.")
+            if not check:
+                return
+            flags += ["--check", check]
+        else:
+            ev = d.text("New project  5/7", "Scorer command:", "python3 evaluate.py",
+                        help_="arpp adds --candidate DIR --fixtures a,b --seed N; its last line must be JSON\n"
+                              '{"scores": {"case1": 12.3}, "errors": []}')
+            direction = ev and d.choose("Is a lower or a higher score better?", [
+                ("minimize", "lower is better", "time, length, error"), ("maximize", "higher is better", "accuracy")],
+                filter_=False)
+            dev = direction and d.text("New project  5/7", "Test cases the agents score on (comma-separated):",
+                                       "case1,case2,case3")
+            if not dev:
+                return
+            hold = d.text("New project  5/7", "Held-out cases, scored only at accept (Enter for none):", "")
+            flags += ["--evaluate", ev, "--direction", direction, "--dev", dev] + (["--holdout", hold] if hold else [])
+        workers = d.choose("New project  6/7: how many " + ("developers?" if kind == "tasks" else "researchers?"),
+                           [(str(n), str(n), "") for n in (1, 2, 3, 4, 6)], filter_=False, start="2")
+        reviewer = workers and d.choose("A reviewer that must approve every change?", [
+            ("yes", "yes", "safer, slower"), ("no", "no", "faster")], filter_=False)
+        runtime = reviewer and d.choose("New project  7/7: which agent CLI runs them?",
+                                        [(r, r, desc) for r, desc in RUNTIMES.items()], filter_=False)
+        if not runtime:
+            return
+        flags += ["--workers", workers, "--reviewer" if reviewer == "yes" else "--no-reviewer", "--runtime", runtime]
+        if not d.confirm("Create it", f"{root}\n{kind}: {goal[:70]}\ncode in {target}/ · {workers} "
+                                      f"{'developers' if kind == 'tasks' else 'researchers'}"
+                                      f"{' + a reviewer' if reviewer == 'yes' else ''} · {runtime}", "create"):
+            return
+        from .wizard import new_project
+        _, out = capture(new_project, flags)
+        import re
+        rows = [re.sub(r"\x1b\[[0-9;]*m", "", x) for x in out.splitlines()]
+        self.page(f"new project · {root.name}", rows, keys=[("c", "open its console")])
+        self.load()
+        if (root / ".arpp").exists() and d.confirm("Open it", f"Open {root.name}'s console now?", "open"):
+            from . import sessions
+            self.outside(lambda: sessions.arpp_in(str(root), "console"))
+
     def outside(self, fn):
         curses.def_prog_mode()
         curses.endwin()
@@ -1204,7 +1279,7 @@ class Picker:
                 elif k == curses.KEY_DOWN:
                     self.sel = min(len(self.items) - 1, self.sel + 1)
                 elif k == "n":
-                    self.outside(sessions.new_project)
+                    self.new_project()
                 elif k == "j":
                     line = self.dlg.text("Join a project", "Paste the `arpp connect ...` line from its lead:",
                                          help_="The lead gets it with `arpp remote <your name>`.")
