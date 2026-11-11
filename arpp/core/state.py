@@ -229,7 +229,8 @@ APPLY = {
     "msg": lambda s, ev: s["messages"].append(ev),
     "idea": lambda s, ev: s["ideas"].update({str(ev["n"]): {
         "n": ev["n"], "agent": ev["agent"], "area": ev["area"], "text": ev["text"], "why": ev.get("why", ""),
-        "ts": ev["ts"], "status": "open", "exp": None, "backlog": ev.get("backlog", False)}}),
+        "ts": ev["ts"], "status": "open", "exp": None, "backlog": ev.get("backlog", False),
+        "size": ev.get("size", "normal"), "for": ev.get("for")}}),
     "idea_drop": lambda s, ev: s["ideas"][str(ev["n"])].update(status="done" if ev.get("by") else "dropped",
                                                                  **({"exp": ev["by"], "by": ev["by"]} if ev.get("by") else {})),
     "read": lambda s, ev: s["cursors"].update({ev["agent"]: ev["seq"]}),   # everything before it was shown
@@ -262,6 +263,27 @@ def successor(s, cfg, exclude=()):
         if a and not a["retired"] and not a["parent"] and name not in s["stalled"] and name not in exclude:
             return name
     return None
+
+
+TIER_PREFS = {"strong": ["hard", "normal", "easy"], "normal": ["normal", "easy", "hard"], "fast": ["easy", "normal"]}
+
+
+def tier_of(cfg, name):
+    """How capable an agent's model is: "strong", "normal" or "fast". [[agents]] tier = ... wins;
+    otherwise it is read from the model its runtime names (opus/GPT-6/o3/pro: strong; haiku/mini/
+    flash/nano/lite: fast)."""
+    import re
+    entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
+    if entry.get("tier") in TIER_PREFS:
+        return entry["tier"]
+    command = cfg["runtimes"].get(entry.get("runtime", ""), "")
+    m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", command)
+    model = (m.group(1) if m else "").lower()
+    if re.search(r"haiku|mini|flash|nano|lite|small", model):
+        return "fast"
+    if re.search(r"opus|gpt-6|gpt-5|\bo3|ultra|\bpro\b|-pro|max", model):
+        return "strong"
+    return "normal"
 
 
 def family(s, agent):

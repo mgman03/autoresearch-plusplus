@@ -1086,8 +1086,27 @@ class Console:
             return
         if not area:
             area = self.dlg.text(f"New {unit}", "Name the area (one or two words):")
-        if area:
-            self.act(unit, "--as", self.me or self.holder(), unit, title, "--area", area)
+        if not area:
+            return
+        extra = []
+        if unit == "task":
+            from .state import tier_of
+            size = self.dlg.choose("How hard is it?", [
+                ("easy", "easy", "small and clear: goes to fast models first"),
+                ("normal", "normal", "most work"),
+                ("hard", "hard", "needs thought: goes to strong models first")], filter_=False, start="normal")
+            if not size:
+                return
+            s = self.data.s
+            devs = [n for n, a in sorted(s["agents"].items()) if not a["retired"] and not a["parent"]
+                    and "prereg" in self.cfg["roles"].get(a["role"], {}).get("can", [])]
+            who = self.dlg.choose("Who should do it?", [("", "whoever fits", "matched by size and model")]
+                                  + [(n, n, f"{runtime_label(self.cfg, n)} · {tier_of(self.cfg, n)}") for n in devs],
+                                  filter_=False)
+            if who is None:
+                return
+            extra = ["--size", size] + (["--for", who] if who else [])
+        self.act(unit, "--as", self.me or self.holder(), unit, title, "--area", area, *extra)
 
     def post(self):
         msg = self.dlg.text("Message to every agent", "What should they know?",

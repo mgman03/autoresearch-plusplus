@@ -97,7 +97,9 @@ def describe(ev, p, full=False):
         return "✉", 2, f"to {to}: {clip(ev.get('text'), 80)}"
     if k == "idea":
         if ev.get("backlog"):
-            return "☐", 2, f"task #{ev['n']} ({ev.get('area', '?')}): {clip(ev.get('text'), 70)}"
+            extra = "".join(f", {x}" for x in (ev.get("size") if ev.get("size") not in (None, "normal") else None,
+                                                 f"for {ev['for']}" if ev.get("for") else None) if x)
+            return "☐", 2, f"task #{ev['n']} ({ev.get('area', '?')}{extra}): {clip(ev.get('text'), 70)}"
         return "•", 2, f"idea #{ev['n']} ({ev.get('area', '?')}): {clip(ev.get('text'), 70)}"
     if k == "idea_drop":
         return "☑", 2, f"task/idea #{ev.get('n')} closed" + (f": {clip(ev.get('reason'), 60)}" if ev.get("reason") else "")

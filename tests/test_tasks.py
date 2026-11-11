@@ -356,6 +356,27 @@ class Tasks(unittest.TestCase):
         self.assertNotIn("ARPP_LOOP=1", interactive)                     # never told to end its session
         self.assertIn("ARPP_LOOP=1", oneshot)
 
+    def test_tasks_go_to_the_models_that_suit_them(self):
+        (self.dir / "arpp.toml").write_text(
+            CONFIG + '[runtimes]\nquick = "claude -p {prompt_q} --model claude-haiku-5-5"\n'
+            'deep = "claude -p {prompt_q} --model claude-opus-5-5"\n'
+            '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "quick"\n'
+            '[[agents]]\nname = "bob"\nrole = "developer"\nruntime = "deep"\n')
+        self.arpp("lead", "task", "rename a variable", "--area", "style", "--size", "easy")
+        self.arpp("lead", "task", "redesign the parser", "--area", "parser", "--size", "hard")
+        self.assertIn("for alice", self.arpp("lead", "task", "add mul()", "--area", "features", "--for", "alice"))
+        out = self.arpp("bob", "next")                                      # strong model: the hard task
+        self.assertIn("task #2 (parser, hard)", out)
+        out = self.arpp("alice", "next")                                    # fast model: what is hers first
+        self.assertIn("task #3 (features, assigned to you)", out)
+        self.assertIn("task #2 (parser, hard)", self.arpp("lead", "watch", "--no-follow", "--last", "20"))
+
+    def test_an_idle_agent_is_asked_to_find_work_once_an_hour(self):
+        out = self.arpp("alice", "next", "--wait", "0")
+        self.assertIn("nothing on the backlog fits you right now, so find work yourself", out)
+        self.assertIn("Nothing for alice", self.arpp("alice", "next", "--wait", "0"))   # not again within the hour
+        self.assertIn("the backlog is empty and nothing is in progress", self.arpp("lead", "next", "--wait", "0"))
+
     def test_a_manual_agent_never_counts_as_failing(self):
         (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "manual"\n'
                                             '[[agents]]\nname = "bob"\nrole = "developer"\nruntime = "claude-once"\n')

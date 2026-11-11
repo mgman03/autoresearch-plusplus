@@ -18,7 +18,7 @@ from .paths import LEDGER, LOCK, SERVER_SOCK, STATE
 from .util import Fail, iso
 
 # Events that never change what the generated views show (see cli.py).
-BOOKKEEPING = {"read", "eval_start", "lease"}
+BOOKKEEPING = {"read", "eval_start", "lease", "idle_ask"}
 
 
 @contextlib.contextmanager

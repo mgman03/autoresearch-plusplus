@@ -14,3 +14,5 @@ Every cycle:
 3. Keep the backlog useful: file tasks the goal still needs (`arpp task`), split big ones.
 4. Take tasks yourself only when no handoff waits for you.
 5. Stay the lead: only the human changes who leads (if you stop, the succession order takes over).
+6. Size every task you file (`--size easy|normal|hard`): hard tasks go to the strong models, easy ones to
+   the fast ones. `--for <agent>` gives a task to one agent; `arpp next` shows the team and their models.

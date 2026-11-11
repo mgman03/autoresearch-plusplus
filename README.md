@@ -217,6 +217,15 @@ Changes move between trees by three-way merge (`git merge-file`), file by file. 
 changes touch the same lines, the file gets `<<<<<<< workspace` / `>>>>>>>` markers to
 resolve, and checking refuses until they are gone.
 
+**Who does what.** Tasks have a size (`arpp task ... --size easy|normal|hard`) and can be meant
+for one agent (`--for NAME`). Each agent has a tier from its model: strong (opus, GPT-6 class,
+o3, "pro"), fast (haiku, mini, flash, nano) or normal; `tier = "strong"` in its `[[agents]]`
+entry overrides it. `arpp next` hands an agent the work meant for it first, then by size:
+strong models get the hard tasks, fast models the easy ones (never the hard ones). The lead is
+told to size what it files and sees the team with their tiers; in the console, `t` asks for
+the size and who should do it. An agent with an empty backlog is asked, at most once an hour,
+to compare the goal with the code and file the work that is missing.
+
 ## The research profile
 
 <picture>

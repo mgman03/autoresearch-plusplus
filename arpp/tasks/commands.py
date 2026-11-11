@@ -73,10 +73,14 @@ def cmd_task(args, cfg):
         me = s["agents"].get(agent)
         if not me or me["retired"]:
             raise Fail(f"{agent} is not an active agent")
+        if args.for_ and args.for_ not in s["agents"]:
+            raise Fail(f"no agent called {args.for_}")
         n = len(s["ideas"]) + 1
-        append("idea", agent, n=n, area=area, backlog=True, tags=parse_tags(args.tags), **text,
-               **({"raw": raw} if raw else {}))
-    print(f"task #{n} filed in '{area}'; take it with `arpp start <id> --task {n}`")
+        append("idea", agent, n=n, area=area, backlog=True, tags=parse_tags(args.tags), size=args.size, **text,
+               **({"for": args.for_} if args.for_ else {}), **({"raw": raw} if raw else {}))
+    print(f"task #{n}" + (f" ({args.size})" if args.size != "normal" else "") + f" filed in '{area}'"
+          + (f" for {args.for_}" if args.for_ else "")
+          + f"; take it with `arpp start <id> --task {n}`")
     for h in closest_experiments(cfg, s, f"{area}. {text['text']}. {text['why']}", kinds=("exp", "idea"))[:2]:
         if h["very_similar"]:
             d = h["doc"]
@@ -180,6 +184,9 @@ def register(add):
     p.add_argument("title", nargs="?", help="what needs doing, in one line")
     p.add_argument("--area", help="which part of the code it concerns")
     p.add_argument("--details", help="context, the failing case, or how to tell it is done")
+    p.add_argument("--size", choices=["easy", "normal", "hard"], default="normal",
+                   help="how hard it is: hard tasks go to strong models, easy ones to fast models")
+    p.add_argument("--for", dest="for_", metavar="AGENT", help="give it to this agent only")
     p.add_argument("--tags", nargs="*", type=str, action=JoinTags, default="", help="optional labels, comma-separated")
     p.add_argument("--drop", type=int, metavar="N", help="close backlog task #N (not needed, or done elsewhere)")
     p.add_argument("--by", metavar="ID", help="with --drop: the work that already does it")
@@ -202,10 +209,21 @@ def next_start(cfg, s, agent):
     """`arpp next` for a developer with nothing in progress: start the oldest backlog task in an
     area nobody else is working in, and say what is known about it."""
     from ..core.commands.next import lesson_lines
-    from ..core.state import family, live_claims, open_backlog
+    from ..core.state import TIER_PREFS, family, live_claims, open_backlog, tier_of
     from ..core.util import slug
     claims = live_claims(s, cfg)
-    for item in sorted(open_backlog(s).values(), key=lambda i: i["n"]):
+    prefs = TIER_PREFS[tier_of(cfg, agent)]
+
+    def fits(i):
+        owner = i.get("for")
+        if owner and owner != agent and owner in s["agents"] and not s["agents"][owner]["retired"]:
+            return False                  # meant for someone else
+        return owner == agent or i.get("size", "normal") in prefs
+
+    ranked = sorted((i for i in open_backlog(s).values() if fits(i)),
+                    key=lambda i: (i.get("for") != agent, prefs.index(i.get("size", "normal"))
+                                   if i.get("size", "normal") in prefs else 9, i["n"]))
+    for item in ranked:
         c = claims.get(item["area"])
         if c and c["agent"] not in family(s, agent):
             continue
@@ -227,7 +245,9 @@ def next_start(cfg, s, agent):
         plan = {"area": item["area"], "title": item["text"], "description": item["why"], "acceptance": "",
                 "tags": [], "idea": item["n"]}
         s = register_task(cfg, agent, exp_id, plan, start_fresh=workspace(agent))
-        L = [f"NEXT for {agent}: task #{item['n']} ({item['area']}). I started it for you as {exp_id}; "
+        size = item.get("size", "normal")
+        L = [f"NEXT for {agent}: task #{item['n']} ({item['area']}" + (f", {size}" if size != "normal" else "")
+             + (", assigned to you" if item.get("for") == agent else "") + f"). I started it for you as {exp_id}; "
              f"'{item['area']}' is yours until you hand off or reject.",
              f"  title: {item['text']}"] + ([f"  details: {item['why']}"] if item["why"] else [])
         if item.get("tried"):
@@ -240,20 +260,51 @@ def next_start(cfg, s, agent):
                                   f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back; if other "
                                   f"work already does it, `arpp reject {exp_id} \"<why>\" --superseded-by <that id>` "
                                   f"closes the task as done."])
-    return None
+    return None if open_backlog(s) else idle_ideas(cfg, s, agent)
+
+
+def idle_ideas(cfg, s, agent):
+    """Nothing on the backlog fits this agent: once an hour, ask it to find missing work itself."""
+    import datetime as dt
+    from ..core.ledger import append, events, locked
+    from ..core.state import lease_holder, tier_of
+    from ..core.util import now, parse_iso
+    if lease_holder(s, cfg) == agent:
+        return None                       # the lead plans the work instead (next_plan)
+    recent = now() - dt.timedelta(hours=1)
+    if any(e.get("agent") == agent and e["kind"] in ("idea", "idle_ask") and parse_iso(e["ts"]) > recent
+           for e in events()[-400:]):
+        return None
+    with locked():
+        append("idle_ask", agent)
+    goal = " ".join(cfg["goal"]["statement"].split())
+    tier = tier_of(cfg, agent)
+    size = {"strong": "hard or normal", "fast": "easy", "normal": "normal or easy"}[tier]
+    return "\n".join([f"NEXT for {agent}: nothing on the backlog fits you right now, so find work yourself.",
+                      f"  goal: {goal}", f"  accepted: {s['accepted']}", "",
+                      "Do: compare the goal (and the files it names) with the accepted code. File up to two "
+                      f"missing pieces of work that suit you ({size}): `arpp task \"<one line>\" --area <area> "
+                      "--size <easy|normal|hard> --details \"<how to tell it is done>\"`. Check `arpp search` first "
+                      "so you don't file what exists. Then run `arpp next` again."])
 
 
 def next_plan(cfg, s, agent):
     """The lead with nothing to accept and no backlog task to take: if nothing is in progress
     either, the backlog needs filling (an empty backlog leaves every developer waiting)."""
-    from ..core.state import open_backlog
+    from ..core.state import open_backlog, tier_of
     if open_backlog(s) or any(e["status"] not in CLOSED for e in s["experiments"].values()):
         return None
     goal = " ".join(cfg["goal"]["statement"].split())
+    team = [f"{n} ({tier_of(cfg, n)})" for n, a in sorted(s["agents"].items())
+            if not a["retired"] and not a["parent"] and "prereg" in cfg["roles"].get(a["role"], {}).get("can", [])
+            and n != agent]
     return "\n".join([f"NEXT for {agent}: the backlog is empty and nothing is in progress, so the developers are "
                       "waiting.", f"  goal: {goal}",
                       f"  accepted: {s['accepted']} (`arpp show` lists what was done)", "",
                       "Do: compare the goal (and any spec it names) with the accepted version, and file the work that "
                       "is missing as small tasks that can be done independently, one per area: "
-                      "`arpp task \"<one line>\" --area <area> --details \"<where in the spec, how to tell it's "
-                      "done>\"`. If the goal is reached, say so: `arpp post \"<why>\"`."])
+                      "`arpp task \"<one line>\" --area <area> --size <easy|normal|hard> --details \"<where in the "
+                      "spec, how to tell it's done>\"`. Size every task: hard ones go to strong models, easy ones "
+                      "to fast models. To give one to a particular agent, add `--for <name>`.",
+                      "  the team: " + (", ".join(team) or "nobody yet"),
+                      "If the goal is reached, say so: `arpp post \"<why>\"`."])
