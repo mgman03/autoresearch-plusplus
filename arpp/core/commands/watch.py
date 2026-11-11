@@ -70,14 +70,14 @@ def describe(ev, p, full=False):
         what = plan.get("title") or plan.get("hypothesis") or ""
         return "▶", 1, f"started {p(x, 1)} ({plan.get('area', '?')}): {clip(what, 70)}"
     if k == "eval_start":
-        return "…", 2, f"checking {x} r{ev['rev']}"
+        return "…", 2, f"checking {x} " + ("on the held-out cases" if ev.get("holdout") else f"r{ev.get('rev', '?')}")
     if k == "eval_done":
         good = ev.get("class") == "good"
         res = result_text(ev)
         queue = f" (merged onto {ev['base']} by the merge queue)" if ev.get("refreshed_from") else ""
         hold = " holdout" if ev.get("holdout") else ""
         return ("✓" if good else "✗"), (32 if good else 31), \
-            f"{x} r{ev['rev']}{hold} {p(ev.get('verdict', ''), 32 if good else 31, 1)}" + (f" ({res})" if res else "") + queue
+            f"{x} r{ev.get('rev', '?')}{hold} {p(ev.get('verdict', ''), 32 if good else 31, 1)}" + (f" ({res})" if res else "") + queue
     if k == "handoff":
         return "→", 34, f"handed {p(x, 1)} to {ev['to']}: {clip(ev.get('text'), 70)}"
     if k == "review":

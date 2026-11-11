@@ -48,6 +48,13 @@ def replay(evs=None):
         if e:
             e["active"] = ev["ts"]                            # last time anything happened to it
     s["claims"] = derived_claims(s)
+    failed = {}                                               # every rejected attempt at a backlog task
+    for x in s["experiments"].values():
+        if x.get("idea") is not None and x["status"] == "rejected":
+            failed.setdefault(str(x["idea"]), []).append(x["id"])
+    for n, i in s["ideas"].items():
+        if i.get("backlog") and failed.get(n):
+            i["tried"] = failed[n]
     for i in s["ideas"].values():                             # a taken idea is tried once its work closes
         e = s["experiments"].get(i.get("exp"))
         if not e or i.get("by"):                              # closed by hand as done elsewhere: stays done
@@ -55,7 +62,7 @@ def replay(evs=None):
         if not i.get("backlog"):
             i["status"] = "tried" if e["status"] in CLOSED else "taken"
         elif e["status"] == "rejected":                       # a backlog task whose work failed is open again
-            i.update(status="open", exp=None, tried=i.get("tried", []) + [e["id"]])
+            i.update(status="open", exp=None)
         else:
             i["status"] = "done" if e["status"] in CLOSED else "taken"
     return s
@@ -256,9 +263,9 @@ def lease_holder(s, cfg):
 
 
 def successor(s, cfg, exclude=()):
-    """Who takes over as lead: the first agent in the succession order that is active, not
-    stalled and not excluded. Agents outside the order never take over by themselves."""
-    for name in s["succession"]:
+    """Who takes over as lead: the first agent in the succession order that is active, not stalled
+    and not excluded. Without an order set, the agents by their model's benchmark score, best first."""
+    for name in s["succession"] or default_order(cfg, s):
         a = s["agents"].get(name)
         if a and not a["retired"] and not a["parent"] and name not in s["stalled"] and name not in exclude:
             return name
@@ -270,20 +277,28 @@ TIER_PREFS = {"strong": ["hard", "normal", "easy"], "normal": ["normal", "easy",
 
 def tier_of(cfg, name):
     """How capable an agent's model is: "strong", "normal" or "fast". [[agents]] tier = ... wins;
-    otherwise it is read from the model its runtime names (opus/GPT-6/o3/pro: strong; haiku/mini/
-    flash/nano/lite: fast)."""
-    import re
+    otherwise its benchmark score decides (see models.py); an unknown model counts as normal."""
+    from .models import agent_score, tier
     entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
     if entry.get("tier") in TIER_PREFS:
         return entry["tier"]
-    command = cfg["runtimes"].get(entry.get("runtime", ""), "")
-    m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", command)
-    model = (m.group(1) if m else "").lower()
-    if re.search(r"haiku|mini|flash|nano|lite|small", model):
-        return "fast"
-    if re.search(r"opus|gpt-6|gpt-5|\bo3|ultra|\bpro\b|-pro|max", model):
-        return "strong"
-    return "normal"
+    return tier(agent_score(cfg, name))
+
+
+def default_order(cfg, s):
+    """Who leads next when no succession order is set: the agents by their model's score, best first
+    (unknown models last; agents whose runtime runs nothing never)."""
+    from .models import agent_score
+    out = []
+    for n, a in s["agents"].items():
+        if a["retired"] or a["parent"]:
+            continue
+        entry = next((x for x in cfg["agents"] if x.get("name") == n), {})
+        command = cfg["runtimes"].get(entry.get("runtime", ""), "")
+        if not command or command.lstrip().startswith("echo"):
+            continue                      # not in the team list here, or runs nothing: can't take over
+        out.append(n)
+    return sorted(out, key=lambda n: -(agent_score(cfg, n) if agent_score(cfg, n) is not None else -1))
 
 
 def family(s, agent):

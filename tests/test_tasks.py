@@ -307,7 +307,7 @@ class Tasks(unittest.TestCase):
             os.environ["TERM"] = "xterm-256color"
             os.environ["ARPP_NOTIFY"] = "0"
             os.execvp(sys.executable, [sys.executable, "arpp.py", "--as", "lead", "console"])
-        out, keys = b"", [b"?", b"q", b"z", b"/", b"\x1b", b"\t\t\x1b[A\x1b[B", b"q"]
+        out, keys = b"", [b"?", b"\x1b", b"z", b"/", b"\x1b", b"t", b"\x1b", b"\t\x1b[A\x1b[B", b"\x1b"]
         end = time.time() + 30
         while time.time() < end:
             r, _, _ = select.select([fd], [], [], 0.5)
@@ -332,10 +332,10 @@ class Tasks(unittest.TestCase):
             os.waitpid(pid, 0)
         import re
         text = re.sub(r"\x1b(\[[0-9;?]*[A-Za-z]|[()][0-9A-Za-z]|[=>])", "", out.decode(errors="replace"))
-        self.assertTrue(done, "the console didn't quit on q:\n" + text[-2000:])
+        self.assertTrue(done, "the console didn't quit on Esc:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
         for bit in ("NEXT", "TEAM", "WAITING FOR YOUR DECISION", "FEED", "how this works", "does nothing here",
-                    "Commands", "Add an agent"):
+                    "Commands", "Add an agent", "tasks ·", "MANUAL"):
             self.assertIn(bit, text)
 
     def test_agents_cant_give_the_lead_away_and_interactive_ones_keep_going(self):
@@ -376,6 +376,17 @@ class Tasks(unittest.TestCase):
         self.assertIn("nothing on the backlog fits you right now, so find work yourself", out)
         self.assertIn("Nothing for alice", self.arpp("alice", "next", "--wait", "0"))   # not again within the hour
         self.assertIn("the backlog is empty and nothing is in progress", self.arpp("lead", "next", "--wait", "0"))
+
+    def test_a_task_that_fails_twice_is_stuck_and_goes_to_the_lead(self):
+        self.arpp("lead", "task", "say hello", "--area", "chat")
+        for agent in ("alice", "bob"):
+            self.arpp(agent, "start", f"{agent}-hello", "--task", "1")
+            self.arpp(agent, "reject", f"{agent}-hello", "not a code change", "--lesson", "nothing to build")
+        out = self.arpp("alice", "next", "--wait", "0")
+        self.assertNotIn("say hello", out)                                   # no longer handed out
+        out = self.arpp("lead", "next", "--wait", "0")
+        self.assertIn("task #1 (chat) failed 2 times and is no longer handed out", out)
+        self.assertIn("arpp task --drop 1", out)
 
     def test_a_manual_agent_never_counts_as_failing(self):
         (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "manual"\n'

@@ -217,14 +217,18 @@ Changes move between trees by three-way merge (`git merge-file`), file by file. 
 changes touch the same lines, the file gets `<<<<<<< workspace` / `>>>>>>>` markers to
 resolve, and checking refuses until they are gone.
 
-**Who does what.** Tasks have a size (`arpp task ... --size easy|normal|hard`) and can be meant
-for one agent (`--for NAME`). Each agent has a tier from its model: strong (opus, GPT-6 class,
-o3, "pro"), fast (haiku, mini, flash, nano) or normal; `tier = "strong"` in its `[[agents]]`
-entry overrides it. `arpp next` hands an agent the work meant for it first, then by size:
-strong models get the hard tasks, fast models the easy ones (never the hard ones). The lead is
-told to size what it files and sees the team with their tiers; in the console, `t` asks for
-the size and who should do it. An agent with an empty backlog is asked, at most once an hour,
-to compare the goal with the code and file the work that is missing.
+**Who does what.** Tasks have a size (`--size easy|normal|hard`) and can be meant for one
+agent (`--for NAME`). Agents are ranked by their model's score on a public agentic-coding
+benchmark: Terminal-Bench 4.0 as run by [Vals AI](https://www.vals.ai/benchmarks/terminal-bench-4)
+(one harness for all 63 models, November 2026; shipped in `arpp/core/data/models.json`). From
+50% a model counts as strong, below 30% as fast. Names matter less than you'd think: Gemini 3.1
+Pro Preview scores 2.5% there, Claude Haiku 5.5 36%. An agent's model is `model = "..."` in its
+`[[agents]]` entry (arpp passes it to the CLI) or the `--model` its runtime names; `[models]` in
+`arpp.toml` adds or corrects scores. `arpp next` hands an agent the work meant for it first,
+then by size: strong models get the hard tasks, fast ones the easy ones (never the hard ones).
+Without a succession order, the best-scoring running agent takes over as lead when the lead
+stops. A task that fails twice is no longer handed out; the lead is asked to rewrite or drop
+it. An agent with an empty backlog is asked, at most once an hour, to file the missing work.
 
 ## The research profile
 
@@ -480,14 +484,22 @@ now and which key does it, so you can follow it step by step:
  Enter open   t task   x stop   / more   ? help   q quit
 ```
 
-↑↓ moves through the waiting work and the team; Enter opens it. Waiting work shows its plan,
-reviews and diff (`a` accepts, `r` rejects); an agent shows what it did lately and its
-terminal, live. `t` adds a task, `s`/`x` start and stop the agents (starting again resumes:
-their work is in the ledger), `/` has the rest (add an agent, message everyone, change the
-lead, succession, trust, accepted versions), `?` explains the screen. When work is ready or an
-agent stalls, it rings and (on macOS) notifies, so it can sit in the background
-(`ARPP_NOTIFY=0` turns that off). Nothing that goes wrong ends it. Each project runs in its own
-tmux session; outside a terminal (or with `ARPP_PLAIN=1`) the console is line by line.
+↑↓ moves through the waiting work and the team; Enter opens it: waiting work shows its plan,
+reviews and diff (`a` accepts, `r` rejects, `v` reviews it yourself when no reviewer runs); an
+agent shows its model and score, what it did lately and its terminal, live (`x`/`s` stop or
+start it, `L` makes it the lead, `d` removes it from the team). `t` opens the tasks (research:
+ideas): add with `a`, delete with `d`, Enter for details; tasks that failed twice show as stuck.
+`s`/`x` start and stop the agents, `f` shows the whole feed, `/` has the rest (add an agent
+here or on another machine, message everyone, change the lead, succession, accepted versions),
+`?` explains the screen, Esc leaves. PROGRESS shows tasks done of all filed, or for research the
+metric from the baseline to the current version with a trend.
+
+**Auto and manual mode.** When the lead is an agent that runs, the console is in AUTO mode:
+the lead decides and nothing asks you to. MANUAL mode (no lead agent running, or `m`) makes you
+the one who decides; `m` pauses the lead agent so you two don't both decide, and switches back.
+If changes wait for a review that no running agent can give, NEXT says so either way.
+When work is ready for you or an agent stalls, it rings and (on macOS) notifies
+(`ARPP_NOTIFY=0` turns that off). Nothing that goes wrong ends it.
 
 **Starting a project.** `n` in the project list walks you through it with pickers rather than
 typing: browse to the folder, choose the kind of work, tick the files that describe the goal

@@ -42,6 +42,7 @@ DEFAULTS = {
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
     "server": {"autostart": True, "port": 8765, "listen": ""},
+    "models": {},
     "git": {"remote": "", "exclude": [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
                                      ".claude/settings.local.json"]},
     "summary": {"command": "", "timeout_s": 120, "max_chars": 40000},

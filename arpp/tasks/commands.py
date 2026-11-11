@@ -205,6 +205,9 @@ def register(add):
     p.add_argument("id")
 
 
+STUCK_AFTER = 2     # failed attempts after which a task is no longer handed out (the lead rewrites or drops it)
+
+
 def next_start(cfg, s, agent):
     """`arpp next` for a developer with nothing in progress: start the oldest backlog task in an
     area nobody else is working in, and say what is known about it."""
@@ -220,7 +223,17 @@ def next_start(cfg, s, agent):
             return False                  # meant for someone else
         return owner == agent or i.get("size", "normal") in prefs
 
-    ranked = sorted((i for i in open_backlog(s).values() if fits(i)),
+    stuck = [i for i in open_backlog(s).values() if len(i.get("tried", [])) >= STUCK_AFTER]
+    from ..core.state import lease_holder
+    if stuck and lease_holder(s, cfg) == agent:
+        i = min(stuck, key=lambda i: i["n"])
+        return "\n".join([f"NEXT for {agent}: task #{i['n']} ({i['area']}) failed {len(i['tried'])} times and is no "
+                          "longer handed out.", f"  task: {i['text']}",
+                          *[f"  {x}: {clip(s['experiments'][x].get('reason', ''), 150)}" for x in i["tried"]
+                            if x in s["experiments"]], "",
+                          f"Do: if it can be done, file it again as a clearer task (`arpp task ...`), then drop this "
+                          f"one: `arpp task --drop {i['n']}`. If it isn't needed, just drop it."])
+    ranked = sorted((i for i in open_backlog(s).values() if fits(i) and len(i.get("tried", [])) < STUCK_AFTER),
                     key=lambda i: (i.get("for") != agent, prefs.index(i.get("size", "normal"))
                                    if i.get("size", "normal") in prefs else 9, i["n"]))
     for item in ranked:
@@ -260,7 +273,8 @@ def next_start(cfg, s, agent):
                                   f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back; if other "
                                   f"work already does it, `arpp reject {exp_id} \"<why>\" --superseded-by <that id>` "
                                   f"closes the task as done."])
-    return None if open_backlog(s) else idle_ideas(cfg, s, agent)
+    return None if any(len(i.get("tried", [])) < STUCK_AFTER for i in open_backlog(s).values()) \
+        else idle_ideas(cfg, s, agent)
 
 
 def idle_ideas(cfg, s, agent):

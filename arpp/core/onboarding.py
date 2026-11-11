@@ -54,6 +54,9 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     tpl = cfg["runtimes"].get(runtime)
     if not tpl:
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
+    from .models import model_flag
+    entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
+    tpl = model_flag(tpl, entry.get("model", ""))         # [[agents]] model = "..." reaches the CLI
     # One-shot runtimes (claude -p, codex exec) end after each piece of work and the loop starts a fresh
     # session; interactive ones (claude, codex) stay open, so their agent keeps asking `arpp next` itself.
     oneshot = runtime.endswith("-once") or " -p " in f" {tpl} " or " exec " in f" {tpl} "
