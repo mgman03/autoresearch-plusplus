@@ -30,6 +30,7 @@ from pathlib import Path
 
 ANSI = {31: 1, 32: 2, 33: 3, 34: 4, 35: 5, 36: 6, 91: 1, 92: 2, 93: 3, 95: 5, 96: 6}
 ACCENT, DIM_PAIR, BAR, SEL, KEY, BOX = 7, 8, 9, 10, 11, 12
+TWIN = 20                                 # pair n + TWIN looks exactly like pair n (see setup_colors)
 
 
 def setup_colors():
@@ -48,6 +49,14 @@ def setup_colors():
     curses.init_pair(SEL, curses.COLOR_BLACK, 252 if rich else curses.COLOR_WHITE)
     curses.init_pair(KEY, curses.COLOR_BLACK, 250 if rich else curses.COLOR_WHITE)
     curses.init_pair(BOX, 252 if rich else curses.COLOR_WHITE, 236 if rich else curses.COLOR_BLACK)
+    # Twins: the same colours under another pair number. Runs of one non-ASCII character (─, │) alternate
+    # between a pair and its twin, so curses never sends them as "repeat this character" (REP), which old
+    # ncurses (macOS ships 6.0 from 2015) gets wrong for multi-byte characters: lines vanish and
+    # everything after them on screen shifts.
+    curses.init_pair(TWIN, -1, -1)
+    for pair in range(1, BOX + 1):
+        fg, bg = curses.pair_content(pair)
+        curses.init_pair(pair + TWIN, fg, bg)
 
 
 def agent_pair(name):
@@ -77,8 +86,25 @@ class Screen:
         text = str(text).replace("\n", " ")[:width]
         if y == h - 1 and x + len(text) >= w:
             text = text[:max(0, w - x - 1)]
+        twin = (attr & ~curses.A_COLOR) | curses.color_pair(curses.pair_number(attr) + TWIN) if curses.has_colors() else attr
         with contextlib.suppress(curses.error):
-            self.scr.addstr(y, x, text, attr)
+            if text.isascii():
+                self.scr.addstr(y, x, text, attr)
+            else:                         # repeated non-ASCII characters alternate with the twin pair (no REP)
+                start = i = 0
+                while i < len(text):
+                    j = i
+                    while j < len(text) and text[j] == text[i]:
+                        j += 1
+                    if j - i > 1 and not text[i].isascii():
+                        if start < i:
+                            self.scr.addstr(y, x + start, text[start:i], attr)
+                        for n in range(i, j):
+                            self.scr.addstr(y, x + n, text[n], twin if (n - i) % 2 else attr)
+                        start = j
+                    i = j
+                if start < len(text):
+                    self.scr.addstr(y, x + start, text[start:], attr)
         return x + len(text)
 
     def fill(self, y, attr, x=0, width=None):
@@ -448,6 +474,9 @@ class Console:
     def unit(self):
         return "task" if self.cfg["project"]["kind"] == "tasks" else "idea"
 
+    def a_unit(self):
+        return "a task" if self.unit() == "task" else "an idea"
+
     def next_step(self):
         """(lines, key, label, action) for the NEXT box: what needs the human now."""
         from .state import CLOSED, open_backlog
@@ -475,9 +504,9 @@ class Console:
         backlog = open_backlog(s)
         fresh = not s["experiments"] and not backlog
         if fresh:
-            return [f"Welcome. This project has no work yet. 1. Add a few {self.unit()}s for the agents (t).",
-                    "2. Start the agents (s). 3. Watch the feed; finished work shows up here for your decision."], \
-                "t", f"add a {self.unit()}", self.add_task
+            return [f"Welcome! No work yet. First add a few {self.unit()}s for the agents (t), then start them (s); "
+                    "finished work then shows up here for your decision."], \
+                "t", f"add {self.a_unit()}", self.add_task
         if not d.agents_up:
             return [f"The agents are stopped. {len(backlog)} {self.unit()}(s) waiting, {len(open_work)} in progress."], \
                 "s", "start the agents", self.start_agents
@@ -486,9 +515,9 @@ class Console:
             return [f"{e['id']} waits for a review before you can accept it; the reviewers were asked."], \
                 "n", "look at it", lambda: self.open_item(e)
         if not backlog and not open_work:
-            return ["The agents are out of work: the backlog is empty."], "t", f"add a {self.unit()}", self.add_task
+            return ["The agents are out of work: the backlog is empty."], "t", f"add {self.a_unit()}", self.add_task
         return [f"The agents are working ({len(open_work)} in progress, {len(backlog)} on the backlog). "
-                "Nothing needs you; the feed shows what happens."], "t", f"add a {self.unit()}", self.add_task
+                "Nothing needs you; the feed shows what happens."], "t", f"add {self.a_unit()}", self.add_task
 
     # ---- drawing
     def draw(self):
@@ -521,12 +550,14 @@ class Console:
         if self.data.error:
             lines, key, label = [f"Can't read the ledger right now: {self.data.error}. Retrying ..."], None, None
         bw = w - 2
+        room = w - 6 - (len(key) + len(label) + 5 if key else 0)
+        lines = wrap(" ".join(lines), room)[:2]
         sc.put(1, 0, "╭─", curses.color_pair(ACCENT))
         sc.put(1, 2, " NEXT ", curses.color_pair(ACCENT) | curses.A_BOLD)
         sc.put(1, 8, "─" * (bw - 7) + "╮", curses.color_pair(ACCENT))
         for i, ln in enumerate(lines[:2]):
             sc.put(2 + i, 0, "│", curses.color_pair(ACCENT))
-            sc.put(2 + i, 2, ("➜ " if i == 0 else "  ") + ln, curses.A_BOLD if i == 0 else 0, bw - 22)
+            sc.put(2 + i, 2, ("➜ " if i == 0 else "  ") + ln, curses.A_BOLD, room + 2)
             sc.put(2 + i, w - 1, "│", curses.color_pair(ACCENT))
         if key:
             hint = f" {key} "
