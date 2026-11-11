@@ -135,6 +135,10 @@ def cmd_lease(args, cfg):
             print(f"lease holder: {holder or 'nobody (free)'}")
             return
         agent = require_agent(args)
+        from ..permissions import token_holder
+        if args.action in ("give", "release") and token_holder():
+            raise Fail("only the human changes who leads (arpp console: L, or `arpp handover NAME`); "
+                       "if you stop, the succession order takes over")
         if args.action == "take":
             require(s, cfg, agent, "accept")
             if holder and holder != agent:

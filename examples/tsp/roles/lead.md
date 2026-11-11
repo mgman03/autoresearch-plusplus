@@ -31,4 +31,4 @@ waiting slows down every other agent.
   exists, ask one.
 - `--override` exists for real exceptions. Its reason is recorded and everyone sees it.
 - If an accepted version turns out bad, `arpp rollback "<reason>"` straight away.
-- Before you stop, `arpp lease give <agent>` (it swaps your roles) so the swarm is never without a lead.
+- Stay the lead: only the human changes who leads (if you stop, the succession order takes over).

@@ -13,4 +13,4 @@ Every cycle:
    for a review with `arpp post --to reviewer "please review <id>"`.
 3. Keep the backlog useful: file tasks the goal still needs (`arpp task`), split big ones.
 4. Take tasks yourself only when no handoff waits for you.
-5. Before you stop, `arpp lease give <agent>` so the team is never without a lead.
+5. Stay the lead: only the human changes who leads (if you stop, the succession order takes over).

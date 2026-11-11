@@ -202,8 +202,9 @@ class Workflow(unittest.TestCase):
         cmd = out.split("\n# rita\n")[1].strip()
         self.assertEqual(subprocess.run(["bash", "-n", "-c", cmd], capture_output=True).returncode, 0)
         self.assertIn("python3 arpp.py --as rita wait", out)          # ...unless the last one was idle
-        self.assertIn("Each session takes one experiment", out)
-        self.assertIn("Start with `arpp next`", out)
+        self.assertIn("run `arpp next` again (it waits when there is nothing)", out)   # claude stays open
+        self.assertNotIn("ARPP_LOOP=1", out)
+        self.assertIn("Run `arpp next` and do what it says", out)
         self.assertNotIn("Keep going until the human stops you", out)
 
     def test_identity_tokens_and_gates(self):

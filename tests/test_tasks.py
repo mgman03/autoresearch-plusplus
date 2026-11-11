@@ -338,6 +338,24 @@ class Tasks(unittest.TestCase):
                     "Commands", "Add an agent"):
             self.assertIn(bit, text)
 
+    def test_agents_cant_give_the_lead_away_and_interactive_ones_keep_going(self):
+        import os
+        token = os.environ.copy()
+        (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "lead"\nrole = "lead"\nruntime = "manual"\n')
+        launched = self.arpp("lead", "launch", "--print", "--loop", "--only", "lead")
+        secret = launched.split("ARPP_TOKEN=")[1].split()[0]
+        token.update(ARPP_TOKEN=secret, ARPP_AGENT="lead")
+        p = subprocess.run([sys.executable, "arpp.py", "lease", "give", "alice"], cwd=self.dir, env=token,
+                           capture_output=True, text=True)
+        self.assertIn("only the human changes who leads", p.stderr)
+        (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "codex"\n'
+                                            '[[agents]]\nname = "bob"\nrole = "developer"\nruntime = "codex-once"\n')
+        out = self.arpp("lead", "launch", "--print", "--loop", "--only", "alice", "bob")
+        interactive, oneshot = out.split("# bob")
+        self.assertIn("run `arpp next` again (it waits when there is nothing)", interactive)
+        self.assertNotIn("ARPP_LOOP=1", interactive)                     # never told to end its session
+        self.assertIn("ARPP_LOOP=1", oneshot)
+
     def test_a_manual_agent_never_counts_as_failing(self):
         (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "manual"\n'
                                             '[[agents]]\nname = "bob"\nrole = "developer"\nruntime = "claude-once"\n')

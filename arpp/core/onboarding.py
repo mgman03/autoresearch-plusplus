@@ -25,7 +25,8 @@ def onboarding(cfg, s, name, loop=False):
             f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
             f"when you need it. Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}. "
-            + (prof.SESSION if loop else "Keep going until the human stops you."))
+            + (prof.SESSION if loop else "Run `arpp next` and do what it says; when that piece is done, run "
+               "`arpp next` again (it waits when there is nothing). Keep going like that until the human stops you."))
 
 
 def subagent_prompt(cfg, s, name, a):
@@ -53,7 +54,10 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     tpl = cfg["runtimes"].get(runtime)
     if not tpl:
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
-    prompt = onboarding(cfg, s, name, loop)
+    # One-shot runtimes (claude -p, codex exec) end after each piece of work and the loop starts a fresh
+    # session; interactive ones (claude, codex) stay open, so their agent keeps asking `arpp next` itself.
+    oneshot = runtime.endswith("-once") or " -p " in f" {tpl} " or " exec " in f" {tpl} "
+    prompt = onboarding(cfg, s, name, loop and oneshot)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop and tpl.lstrip().startswith("echo"):
         # A runtime that runs nothing (manual): show the prompt, then again whenever something new
@@ -69,7 +73,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
                  f"row): the runtime may be failing (crash, usage limit); waiting $pause s\"; sleep $pause; "
                  f"else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
-    if loop:
+    if loop and oneshot:
         secret += " ARPP_LOOP=1"
     return (f"cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
             f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
