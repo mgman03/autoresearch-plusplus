@@ -386,6 +386,30 @@ class Console:
         self.sel = {"team": 0, "waiting": 0, "feed": 0}
         self.status, self.status_kind, self.status_at = "", 0, 0
         self.dlg = Dialogs(self.sc, scr, self.draw)
+        self.seen_ready, self.seen_stalled = None, None
+
+    def notify(self):
+        """Ring and (on macOS) notify when something new needs the human: work ready to decide, a stall.
+        The first look only remembers what is there."""
+        s = self.data.s
+        if not s:
+            return
+        ready = {it[0]["id"] for it in self.waiting() if self.ready(it)} if self.me == self.holder() else set()
+        stalled = set(s["stalled"])
+        if self.seen_ready is not None:
+            news = [f"{x} is ready for your decision" for x in sorted(ready - self.seen_ready)]
+            news += [f"{x} stopped: its runtime keeps failing" for x in sorted(stalled - self.seen_stalled)]
+            if news:
+                from .paths import ROOT
+                with contextlib.suppress(curses.error):
+                    curses.beep()
+                if os.environ.get("ARPP_NOTIFY", "1") != "0" and Path("/usr/bin/osascript").exists():
+                    text = "; ".join(news).replace('"', "'")
+                    subprocess.Popen(["/usr/bin/osascript", "-e",
+                                      f'display notification "{text}" with title "arpp · {ROOT.name}"'],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.say(news[0], 2)
+        self.seen_ready, self.seen_stalled = ready, stalled
 
     # ---- what the screen is about
     def holder(self):
@@ -1053,7 +1077,8 @@ class Console:
         while True:
             try:
                 self.data.slow_refresh()
-                self.data.refresh()
+                if self.data.refresh() or self.seen_ready is None:
+                    self.notify()
                 self.draw()
                 self.scr.refresh()
                 try:

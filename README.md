@@ -497,7 +497,9 @@ agent (name, role, runtime), `p` a message to everyone, `L` change the lead. Ent
 is selected: finished work with its plan, reviews, change summary and coloured diff (`a`
 accepts after a confirmation, `r` rejects with a reason and a lesson, `o` accepts despite a
 missing review, recorded), or an agent with what it did lately and its terminal, live. `/`
-opens a palette of every command (type to filter), `?` explains the screen. It is not an
+opens a palette of every command (type to filter), `?` explains the screen. When work becomes ready for
+your decision or an agent stalls, it rings and (on macOS) shows a notification, so it can sit
+in the background (`ARPP_NOTIFY=0` turns that off). It is not an
 agent: an error, a typo or the server going away never ends it. `arpp lead` opens it acting
 as the lead. Outside a terminal (piped, or `ARPP_PLAIN=1`) the same commands work as a
 line-by-line console.

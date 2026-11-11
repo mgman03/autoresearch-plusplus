@@ -173,6 +173,11 @@ def new_project(argv=None):
         print("  " + (p.stdout + p.stderr).strip().replace("\n", "\n  "))
         if p.returncode:
             print(f"  {ACC}init didn't finish; fix what it says, then run `arpp --as lead init` in {d}{OFF}")
+        else:                             # the whole team shows up at once (launch gives them tokens later)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"} | \
+                {"ARPP_ROOT": str(d)}
+            for name, _ in team[1:]:
+                subprocess.run([*arpp_cmd(), "--as", name, "join"], cwd=d, capture_output=True, env=env)
     tutorial(d, a, ready)
     return d
 

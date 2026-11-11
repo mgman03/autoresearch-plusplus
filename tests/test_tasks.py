@@ -285,6 +285,9 @@ class Tasks(unittest.TestCase):
         out = p.stdout + p.stderr
         self.assertEqual(p.returncode, 0, out)
         self.assertIn("team: lead (lead), alice (developer)", out)
+        joined = subprocess.run([sys.executable, str(self.dir / "arpp.py"), "--as", "lead", "status"], cwd=d,
+                                capture_output=True, text=True).stdout
+        self.assertIn("alice (developer)", joined)                           # the team is there from the start
         self.assertIn("check on v0: passing", out)
         self.assertIn("What now", out)
         cfg = (d / "arpp.toml").read_text()
@@ -306,6 +309,7 @@ class Tasks(unittest.TestCase):
         if pid == 0:
             os.chdir(self.dir)
             os.environ["TERM"] = "xterm-256color"
+            os.environ["ARPP_NOTIFY"] = "0"
             os.execvp(sys.executable, [sys.executable, "arpp.py", "--as", "lead", "console"])
         out, keys = b"", [b"?", b"q", b"z", b"/", b"\x1b", b"\t\t\x1b[A\x1b[B", b"q"]
         end = time.time() + 30
