@@ -256,7 +256,7 @@ class Dialogs:
             elif isinstance(k, str) and k.isprintable():
                 value += k
 
-    def choose(self, title, options, help_="", filter_=True, start=None, new=None):
+    def choose(self, title, options, help_="", filter_=True, start=None, new=None, back=None):
         """options: [(value, label, description)]. Typing filters (when filter_), best matches first.
         start: the value to select first. new: a label like "new area": Enter on a query that matches
         nothing returns the query itself."""
@@ -320,9 +320,104 @@ class Dialogs:
                 sel = max(0, sel - 1)
             elif k == curses.KEY_DOWN:
                 sel = min(len(items) - 1, sel + 1)
+            elif back and k == curses.KEY_LEFT:
+                return back
+            elif back and k == curses.KEY_RIGHT and items:
+                return items[sel][0]
             elif filter_ and k in BACKSPACE:
                 query, sel = query[:-1], 0
             elif filter_ and isinstance(k, str) and k.isprintable():
+                query, sel = query + k, 0
+
+    def folder(self, title, start, help_=""):
+        """Browse to a folder: Enter goes into one, ← goes up; "use this folder" picks it. → Path or None."""
+        here = Path(start).expanduser()
+        while not here.is_dir():
+            here = here.parent
+        while True:
+            try:
+                subs = sorted((p for p in here.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                              key=lambda p: p.name.lower())
+            except OSError:
+                subs = []
+            opts = [("use", f"✓ use {here}", ""), ("new", "+ a new folder here ...", ""),
+                    ("up", "↑ up to " + str(here.parent), "")] + [(str(p), p.name + "/", "") for p in subs]
+            pick = self.choose(title, opts, help_=help_ or "Enter opens a folder · ← goes up · type to filter",
+                               back="up")
+            if pick is None:
+                return None
+            if pick == "use":
+                return here
+            if pick == "up":
+                here = here.parent
+            elif pick == "new":
+                name = self.text(title, f"Name of the new folder in {here}:")
+                if name:
+                    try:
+                        (here / name).mkdir(parents=True, exist_ok=True)
+                        here = here / name
+                    except OSError as e:
+                        self.confirm("Can't make it", str(e), "ok")
+            else:
+                here = Path(pick)
+
+    def files(self, title, root, preselect=(), help_=""):
+        """Tick files under root (Space ticks, Enter is done). → [relative paths] or None."""
+        root = Path(root)
+        skip = {".git", ".arpp", "work", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
+        found = []
+        for p in sorted(root.rglob("*")):
+            rel = p.relative_to(root)
+            if any(part in skip or part.startswith(".") for part in rel.parts) or not p.is_file():
+                continue
+            if len(rel.parts) > 4 or p.stat().st_size > 2_000_000:
+                continue
+            found.append(str(rel))
+            if len(found) >= 400:
+                break
+        chosen = {x for x in found if x in preselect}
+        sel, query = 0, ""
+
+        def shown():
+            return [x for x in found if query.lower() in x.lower()] if query else found
+
+        def draw():
+            items = shown()
+            width = min(self.sc.size[1] - 8, max(60, len(title) + 6, len(help_) + 2,
+                                                   *(len(x) + 8 for x in items[:50] or [""])))
+            rows = min(len(items), max(3, self.sc.size[0] - 12)) or 1
+            top, left, _, w = self.sc.box(rows + 4, width, title)
+            attr = curses.color_pair(BOX)
+            self.sc.put(top, left, help_ or "Space ticks a file · Enter is done · type to filter", attr | curses.A_DIM, w)
+            self.sc.put(top + 1, left, "› " + query, attr | curses.A_BOLD, w)
+            start = max(0, min(sel, len(items) - 1) - rows + 1)
+            for i, name in enumerate(items[start:start + rows]):
+                on = start + i == sel
+                a = curses.color_pair(SEL) if on else attr
+                self.sc.put(top + 2 + i, left, " " * w, a)
+                self.sc.put(top + 2 + i, left, ("[x] " if name in chosen else "[ ] ") + name,
+                            a | (curses.A_BOLD if name in chosen else 0), w)
+            if not items:
+                self.sc.put(top + 2, left, "  no files match", attr | curses.A_DIM, w)
+            self.sc.put(top + 3 + rows, left, f"{len(chosen)} ticked · Space tick · Enter done · Esc cancel",
+                        attr | curses.A_DIM, w)
+            return None
+        for k in self._wait(draw):
+            items = shown()
+            if k == "\x1b":
+                return None
+            if k in ENTER:
+                return sorted(chosen)
+            if k == " " and items:
+                name = items[min(sel, len(items) - 1)]
+                chosen.symmetric_difference_update({name})
+            elif k == curses.KEY_UP:
+                sel = max(0, sel - 1)
+            elif k == curses.KEY_DOWN:
+                sel = min(len(items) - 1, sel + 1)
+            elif k in BACKSPACE:
+                query, sel = query[:-1], 0
+            elif isinstance(k, str) and k.isprintable():
                 query, sel = query + k, 0
 
     def confirm(self, title, message, yes="yes"):
@@ -764,6 +859,18 @@ class Console:
                 lines = [x for item in lines for x in (
                     [item] if str(item).startswith(DIFF) else str(item).split("\n"))]
                 h, w = sc.size
+                wrapped = []                      # long lines wrap (indented) instead of running off the screen
+                for ln in lines:
+                    if ln.startswith(DIFF) or len(ln) <= w - 3:
+                        wrapped.append(ln)
+                        continue
+                    pad = len(ln) - len(ln.lstrip())
+                    wrapped.append(ln[:w - 3])
+                    rest = ln[w - 3:]
+                    while rest:
+                        wrapped.append(" " * pad + rest[:w - 3 - pad])
+                        rest = rest[w - 3 - pad:]
+                lines = wrapped
                 body = h - 3
                 if follow:
                     top = max(0, len(lines) - body)
@@ -1079,6 +1186,66 @@ class Console:
             if self.act(f"handover {name}", "handover", name):
                 self.me = name
 
+    def add_remote_agent(self):
+        """An agent on another machine: listen for it, create it (so it shows up here), show the line to run there."""
+        import re
+        from .config import load_config
+        from .paths import ARPP, CONFIG, ROOT, tmux_session_for
+        name = self.dlg.text("Agent on another machine", "Its name (one word):",
+                             help_="It shows up in TEAM as soon as it connects. Nothing is shared but this server "
+                                   "and the code (through git).")
+        if not name:
+            return
+        if name in self.data.s["agents"]:
+            self.say(f"{name} already exists; pick another name", 1)
+            return
+        role = self.dlg.choose(f"{name}'s role", [(r, r, ", ".join(spec["can"])) for r, spec in self.cfg["roles"].items()
+                                                  if "accept" not in spec["can"]], filter_=False)
+        if not role:
+            return
+        if not self.cfg["server"]["listen"]:
+            if not self.dlg.confirm("Let other machines connect", "The server only listens on this machine now.\n"
+                                    "Listen on port 8766 for agents with a token? (arpp.toml: [server] listen)",
+                                    "yes"):
+                return
+            text = CONFIG.read_text()
+            if re.search(r'^listen = ""', text, re.M):
+                text = re.sub(r'^listen = ""', 'listen = "0.0.0.0:8766"', text, count=1, flags=re.M)
+            elif re.search(r"^\[server\]", text, re.M):
+                text = re.sub(r"^\[server\]\n", '[server]\nlisten = "0.0.0.0:8766"\n', text, count=1, flags=re.M)
+            else:
+                text += '\n[server]\nlisten = "0.0.0.0:8766"\n'
+            CONFIG.write_text(text)
+            self.cfg = load_config()
+            if self.data.server_up:                   # restart it so it listens
+                capture(run_arpp, "serve", "--stop")
+                time.sleep(1)
+            from .onboarding import tmux_open
+            capture(tmux_open, tmux_session_for(ROOT), "server", f"cd {ROOT} && {ARPP} serve")
+            time.sleep(1)
+        code, out = run_arpp("remote", name, "--role", role)
+        line = next((x.strip() for x in out.splitlines() if x.strip().startswith("arpp connect")), None)
+        if code or not line:
+            self.page("couldn't add it", out.splitlines())
+            return
+        shared = next((x for x in out.splitlines() if x.startswith("Shared with")), "")
+        copied = False
+        if Path("/usr/bin/pbcopy").exists():
+            copied = subprocess.run(["/usr/bin/pbcopy"], input=line, text=True).returncode == 0
+        self.page(f"{name} on another machine", [
+            f"▌ {name} ({role}) is in the team; it shows ● with its machine's name once it connects.", "",
+            "▌ On the other machine", "  1. Get arpp there (this repository; `pip install -e` it, or run its arpp.py).",
+            "  2. Make an empty folder and go into it.",
+            "  3. Run this one line" + (" (it is on your clipboard):" if copied else ":"), "", "     " + line, "",
+            "  It fetches the project, makes the agent's workspace and starts it. `arpp` there shows the project.",
+            "", "▌ Good to know",
+            "  · The line holds a secret token for this agent: send it privately.",
+            "  · The other machine needs to reach this one: the port above, and git over ssh for the code"
+            if "--git" in line else "  · The other machine needs to reach this one (the port above) and the git remote.",
+            "    (or set [git] remote in arpp.toml to a repo both can reach, e.g. on GitHub).",
+            f"  · {shared}" if shared else ""])
+        self.data.refresh(force=True)
+
     def remove_agent(self, name):
         import re
         from .paths import CONFIG, ROOT, tmux_session_for
@@ -1129,7 +1296,8 @@ class Console:
             ("start", "Start the agents", "each in its own tmux window"),
             ("stop", "Stop the agents", "all of them; their work stays in the ledger"),
             ("feed", "The feed, full lines", "everything that happened, live"),
-            ("add", "Add an agent", "a new member of the team"),
+            ("add", "Add an agent", "a new member of the team, on this machine"),
+            ("remote", "Add an agent on another machine", "shows the one line to run there"),
             ("post", "Message every agent", "they see it in their next session"),
             ("lead", "Change the lead", "who accepts or rejects work"),
             ("order", "Succession order", "who leads if the lead stops"),
@@ -1147,6 +1315,8 @@ class Console:
             self.open_feed()
         elif what == "add":
             self.add_agent()
+        elif what == "remote":
+            self.add_remote_agent()
         elif what == "post":
             self.post()
         elif what == "lead":
@@ -1351,7 +1521,7 @@ class Picker:
             sc.put(y + 1, 6, "a few questions: the kind of work, the goal, the code, how a change is checked, the team",
                    curses.color_pair(DIM_PAIR))
             sc.put(y + 3, 3, "j  join someone's project as an agent", curses.A_BOLD)
-            sc.put(y + 4, 6, "paste the `arpp connect ...` line its lead gave you (they get it with `arpp remote NAME`)",
+            sc.put(y + 4, 6, "paste the line its lead makes in their console (/ → Add an agent on another machine)",
                    curses.color_pair(DIM_PAIR))
         for i, (root, session, up, state, detail, entry) in enumerate(self.items):
             if y + 3 >= h - 2:
@@ -1397,30 +1567,37 @@ class Picker:
     page = Console.page                   # the same scrollable view (it only needs sc and scr)
 
     def new_project(self):
-        """The guided setup, as dialogs: the same questions as `arpp new`, then the project's console."""
+        """The guided setup, as dialogs (no typing paths): then the project's console."""
         from .wizard import RUNTIMES
         d = self.dlg
-        folder = d.text("New project  1/7", "Project folder (it holds the code, or will):",
-                        str(Path.cwd() if (Path.cwd() / ".git").exists() else Path.home() / "new-project"),
-                        help_="You are its lead: you set the goal and decide what is accepted.")
-        if not folder:
+        root = d.folder("New project 1/6 · where is it?", Path.cwd() if (Path.cwd() / ".git").exists() else Path.home(),
+                        help_="The folder with the code (or a new one). Enter opens · ← up · type to filter")
+        if not root:
             return
-        root = Path(folder).expanduser()
         if (root / ".arpp").exists():
             self.say(f"{root} is already an arpp project", 1)
             return
-        kind = d.choose("New project  2/7: what kind of work?", [
+        kind = d.choose("New project 2/6 · what kind of work?", [
             ("tasks", "tasks", "a backlog of software tasks; a change is good when its check passes"),
             ("research", "research", "make a score better on test cases, measured by a scorer")], filter_=False)
         if not kind:
             return
-        goal = d.text("New project  3/7", "The goal, in a sentence or two (agents read it every session):",
-                      "Make the code in target/ do what its tests say.")
-        if not goal:
+        guess = [x for x in ("SPEC.md", "README.md", "GOAL.md", "TODO.md") if (root / x).exists()]
+        docs = d.files("New project 3/6 · which files describe the goal?", root, preselect=guess,
+                       help_="Tick the spec, README or notes the agents should follow. Space ticks · Enter done")
+        if docs is None:
             return
+        summary = d.text("New project 3/6 · the goal in one line", "What should the agents achieve?",
+                         ("Do what " + ", ".join(docs) + " describe" + ("s" if len(docs) == 1 else "") + ".") if docs
+                         else "Make the code do what its tests say.",
+                         help_=("Agents read this and the files you ticked every session." if docs
+                                else "Agents read this every session."))
+        if not summary:
+            return
+        goal = summary + ("\n\nRead: " + ", ".join(docs) if docs else "")
         subs = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) \
             if root.is_dir() else []
-        target = d.choose("New project  4/7: where is the code the agents change?",
+        target = d.choose("New project 4/6 · where is the code the agents change?",
                           [(s, s + "/", "") for s in subs] + [("target", "target/", "a new, empty folder")],
                           new="new folder", help_="A folder inside the project; type a name for a new one.",
                           start=next((s for s in ("src", "target", "code") if s in subs), None))
@@ -1428,42 +1605,42 @@ class Picker:
             return
         flags = [str(root), "--kind", kind, "--goal", goal, "--target", target, "--yes"]
         if kind == "tasks":
-            check = d.text("New project  5/7", "Command that checks a change (exit 0 = passing):",
+            check = d.text("New project 5/6 · how is a change checked?", "Command (exit 0 = passing):",
                            "python3 -m unittest discover -q", help_="It runs inside a copy of the code folder.")
             if not check:
                 return
             flags += ["--check", check]
         else:
-            ev = d.text("New project  5/7", "Scorer command:", "python3 evaluate.py",
-                        help_="arpp adds --candidate DIR --fixtures a,b --seed N; its last line must be JSON\n"
+            ev = d.text("New project 5/6 · the scorer", "Scorer command:", "python3 evaluate.py",
+                        help_="arpp adds --candidate DIR --fixtures a,b --seed N; its last line must be JSON like "
                               '{"scores": {"case1": 12.3}, "errors": []}')
             direction = ev and d.choose("Is a lower or a higher score better?", [
                 ("minimize", "lower is better", "time, length, error"), ("maximize", "higher is better", "accuracy")],
                 filter_=False)
-            dev = direction and d.text("New project  5/7", "Test cases the agents score on (comma-separated):",
+            dev = direction and d.text("New project 5/6 · test cases", "Cases the agents score on (comma-separated):",
                                        "case1,case2,case3")
             if not dev:
                 return
-            hold = d.text("New project  5/7", "Held-out cases, scored only at accept (Enter for none):", "")
-            flags += ["--evaluate", ev, "--direction", direction, "--dev", dev] + (["--holdout", hold] if hold else [])
-        workers = d.choose("New project  6/7: how many " + ("developers?" if kind == "tasks" else "researchers?"),
+            flags += ["--evaluate", ev, "--direction", direction, "--dev", dev]
+        workers = d.choose("New project 6/6 · the team: how many " +
+                           ("developers?" if kind == "tasks" else "researchers?"),
                            [(str(n), str(n), "") for n in (1, 2, 3, 4, 6)], filter_=False, start="2")
-        reviewer = workers and d.choose("A reviewer that must approve every change?", [
+        reviewer = workers and d.choose("And a reviewer who must approve every change?", [
             ("yes", "yes", "safer, slower"), ("no", "no", "faster")], filter_=False)
-        runtime = reviewer and d.choose("New project  7/7: which agent CLI runs them?",
+        runtime = reviewer and d.choose("Which agent CLI runs them?",
                                         [(r, r, desc) for r, desc in RUNTIMES.items()], filter_=False)
         if not runtime:
             return
         flags += ["--workers", workers, "--reviewer" if reviewer == "yes" else "--no-reviewer", "--runtime", runtime]
-        if not d.confirm("Create it", f"{root}\n{kind}: {goal[:70]}\ncode in {target}/ · {workers} "
-                                      f"{'developers' if kind == 'tasks' else 'researchers'}"
-                                      f"{' + a reviewer' if reviewer == 'yes' else ''} · {runtime}", "create"):
+        if not d.confirm("Create it", f"{root}\n{kind} · goal: {summary}" + (f"\nreads: {', '.join(docs)}" if docs else "")
+                         + f"\ncode in {target}/ · {workers} {'developers' if kind == 'tasks' else 'researchers'}"
+                         f"{' + a reviewer' if reviewer == 'yes' else ''} · {runtime}", "create"):
             return
         from .wizard import new_project
         _, out = capture(new_project, flags)
         import re
         rows = [re.sub(r"\x1b\[[0-9;]*m", "", x) for x in out.splitlines()]
-        self.page(f"new project · {root.name}", rows, keys=[("c", "open its console")])
+        self.page(f"new project · {root.name}", rows)
         self.load()
         if (root / ".arpp").exists() and d.confirm("Open it", f"Open {root.name}'s console now?", "open"):
             from . import sessions
@@ -1505,8 +1682,11 @@ class Picker:
                 elif k == "n":
                     self.new_project()
                 elif k == "j":
-                    line = self.dlg.text("Join a project", "Paste the `arpp connect ...` line from its lead:",
-                                         help_="The lead gets it with `arpp remote <your name>`.")
+                    line = self.dlg.text("Join a project as an agent", "Paste the line here (it starts with arpp connect):",
+                                         help_="Joining runs an agent of someone else's project on this machine. The "
+                                               "lead makes the line: in their project's console, / then 'Add an "
+                                               "agent on another machine'. It already holds your agent's name and "
+                                               "token.")
                     if line:
                         folder = self.dlg.text("Join a project", "Folder for your copy (Enter: a new one in your home):")
                         if folder is not None:

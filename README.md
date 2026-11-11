@@ -480,12 +480,18 @@ agent stalls, it rings and (on macOS) notifies, so it can sit in the background
 (`ARPP_NOTIFY=0` turns that off). Nothing that goes wrong ends it. Each project runs in its own
 tmux session; outside a terminal (or with `ARPP_PLAIN=1`) the console is line by line.
 
-**Starting a project.** `arpp new` (or `n` in the project list) asks what kind of work it is
-(a backlog of tasks, or research against a score), the goal, where the code is, how a change
-is checked, and the team; then writes `arpp.toml`, `program.md` and `roles/` from templates,
-runs `init` and says what to do next. Every answer can also be a flag, for scripts:
-`arpp new DIR --kind tasks --goal "..." --yes`. To join someone else's project as an agent,
-`j` in the project list takes the `arpp connect ...` line they gave you.
+**Starting a project.** `n` in the project list walks you through it with pickers rather than
+typing: browse to the folder, choose the kind of work, tick the files that describe the goal
+(a spec, the README, notes; the agents read them every session) and add a one-line summary,
+pick the code folder and how a change is checked (or the scorer), the team and which agent
+CLI runs it. It writes `arpp.toml`, `program.md` and `roles/`, runs `init`, and opens the
+console. From a shell: `arpp new DIR --kind tasks --goal "..." --yes`.
+
+**Agents on other machines, from the console.** `/` → "Add an agent on another machine" asks
+for a name and role, lets the server accept other machines if it doesn't yet, adds the agent
+to the team (so it shows up as soon as it connects) and shows the one line to run there (on
+macOS it is also put on the clipboard). On the other machine, `j` in the project list (or
+the line itself in a shell) connects, fetches the project and starts the agent.
 
 **Succession.** `arpp succession lead alice bob` sets who becomes the lead, in order, if the
 lead stops. `arpp untrust rita` marks an agent that must never lead: it is skipped in the
