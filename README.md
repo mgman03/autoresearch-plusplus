@@ -470,33 +470,37 @@ session (`arpp-<directory>`), so several can run at once. The list lives in
 `~/.arpp/projects.json`; projects whose directory is gone drop out.
 
 `arpp console` runs the team from one full screen, on the lead's machine or a connected one
-(plain `arpp` opens the project list first). It updates live as things happen:
+(plain `arpp` opens the list of your projects first). It is built to guide you: the NEXT box
+under the top bar always says what needs you now, and the key that does it.
 
 ```
- arpp · markdown · v1 · lead lead · 1 accepted · 1 in progress · 5 backlog       server ●  agents ● running
-── TEAM ─────────────────────────────────────────│── FEED (live) ───────────────────────────────────────
- alice     developer alice-lists                 │ 23:27 alice     ✓ alice-lists r1 passing (OK)
- bob       developer bob-code       @build-box   │ 23:27 alice     → handed alice-lists to lead: lists
- lead      lead      idle  ♛ LEAD          ← you │ 23:27 rita      ✔ approved alice-lists: matches the spec
- rita      reviewer  idle                        │ 23:27 bob       ▶ started bob-code (inline): code spans
-── WAITING FOR THE LEAD (1) ─────────────────────│ 23:29 lead      ★ ACCEPTED alice-lists by alice as v1
- [1] alice-lists  by alice                       │
-     ✓ passing OK  approved by rita              │
-── ↑↓ item · Enter: details, diff, accept / reject · Tab next pane ────────────────────────────────────
-› [lead] type a command, / for the list
+ arpp · markdown  ·  version v1  ·  lead lead  ·  1 accepted, 1 in progress, 5 on the backlog   server ●  agents ● running
+╭─ NEXT ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ➜ alice-lists by alice is ready for your decision.                                                  n  review it    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ WAITING FOR YOUR DECISION (1) ──────────────────────────│─ FEED (live) ───────────────────────────────────────────────
+ ➜ alice-lists  by alice                                  │ 23:27 alice    ✓ alice-lists r1 passing (OK)
+   ✓ passing OK  ·  approved by rita                      │ 23:27 alice    → handed alice-lists to lead: lists, - and *
+─ TEAM (4) ───────────────────────────────────────────────│ 23:27 rita     ✔ approved alice-lists: matches the spec
+ ● alice     developer  idle                              │ 23:27 bob      ▶ started bob-code (inline): code spans
+ ● bob       developer  bob-code               @build-box │
+ ● lead      lead       idle                   ♛ lead you │
+ ● rita      reviewer   idle                              │
+ Enter open  ↑↓ select  ? help  q quit  / commands  n next step  t task  x stop  a add agent  p message  Tab pane
 ```
 
-↑↓ and Tab move between the team, the waiting work and the feed. Enter opens what is
-selected: waiting work shows its plan, handoff, reviews, change summary and coloured diff
-(`a` accepts, `o` overrides the review gate, recorded, `r` rejects); an agent shows its
-recent activity (`L` makes it the lead, `t` trusts or untrusts it, `R` restarts its window).
-Typing `/` lists the commands and Tab completes them: `/start` and `/stop` the agents (or
-resume them: their work is in the ledger), `/attach` to their tmux session, `/add NAME [ROLE]
-[RUNTIME]` a new agent to the team, `/task`, `/post`, `/order`, `/take`, `/status`, `/show`,
-`/!` any arpp command. Output goes to the status line, or a scrollable view when long. It is
-not an agent: errors, typos or the server going away never end it. `arpp lead` opens it
-acting as the lead. Outside a terminal (piped, or `ARPP_PLAIN=1`) the same commands work as
-a line-by-line console.
+The NEXT box walks you through it: add the first tasks, start the agents, decide on finished
+work, pick a lead when there is none, look at an agent that stopped. The common actions are
+single keys that open small dialogs: `t` a task (pick an area or type a new one), `s`/`x`
+start or stop the agents (starting again resumes: their work is in the ledger), `a` add an
+agent (name, role, runtime), `p` a message to everyone, `L` change the lead. Enter opens what
+is selected: finished work with its plan, reviews, change summary and coloured diff (`a`
+accepts after a confirmation, `r` rejects with a reason and a lesson, `o` accepts despite a
+missing review, recorded), or an agent with what it did lately and its terminal, live. `/`
+opens a palette of every command (type to filter), `?` explains the screen. It is not an
+agent: an error, a typo or the server going away never ends it. `arpp lead` opens it acting
+as the lead. Outside a terminal (piped, or `ARPP_PLAIN=1`) the same commands work as a
+line-by-line console.
 
 **Starting a project.** `arpp new` (or `n` in the project list) asks what kind of work it is
 (a backlog of tasks, or research against a score), the goal, where the code is, how a change

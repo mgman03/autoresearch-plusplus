@@ -307,7 +307,7 @@ class Tasks(unittest.TestCase):
             os.chdir(self.dir)
             os.environ["TERM"] = "xterm-256color"
             os.execvp(sys.executable, [sys.executable, "arpp.py", "--as", "lead", "console"])
-        out, keys = b"", [b"/help\r", b"q", b"/bogus\r", b"\t\t\x1b[A\x1b[B", b"/quit\r"]
+        out, keys = b"", [b"?", b"q", b"z", b"/", b"\x1b", b"\t\t\x1b[A\x1b[B", b"q"]
         end = time.time() + 30
         while time.time() < end:
             r, _, _ = select.select([fd], [], [], 0.5)
@@ -326,9 +326,10 @@ class Tasks(unittest.TestCase):
             os.kill(pid, 9)
             os.waitpid(pid, 0)
         text = out.decode(errors="replace")
-        self.assertTrue(done, "the console didn't quit on /quit:\n" + text[-2000:])
+        self.assertTrue(done, "the console didn't quit on q:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
-        for bit in ("TEAM", "WAITING FOR THE LEAD", "FEED", "/accept N", "unknown command"):
+        for bit in ("NEXT", "TEAM", "WAITING FOR YOUR DECISION", "FEED", "how this works", "does nothing here",
+                    "Commands", "Start the agents"):
             self.assertIn(bit, text)
 
     def test_the_console_survives_anything(self):
