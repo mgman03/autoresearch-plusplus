@@ -29,7 +29,7 @@ import zlib
 from pathlib import Path
 
 ANSI = {31: 1, 32: 2, 33: 3, 34: 4, 35: 5, 36: 6, 91: 1, 92: 2, 93: 3, 95: 5, 96: 6}
-ACCENT, DIM_PAIR, BAR, SEL, KEY, BOX = 7, 8, 9, 10, 11, 12
+ACCENT, DIM_PAIR, BAR, SEL, KEY, BOX, ADDED, REMOVED, FILEBAR = 7, 8, 9, 10, 11, 12, 13, 14, 15
 TWIN = 20                                 # pair n + TWIN looks exactly like pair n (see setup_colors)
 
 
@@ -49,12 +49,15 @@ def setup_colors():
     curses.init_pair(SEL, curses.COLOR_BLACK, 252 if rich else curses.COLOR_WHITE)
     curses.init_pair(KEY, curses.COLOR_BLACK, 250 if rich else curses.COLOR_WHITE)
     curses.init_pair(BOX, 252 if rich else curses.COLOR_WHITE, 236 if rich else curses.COLOR_BLACK)
-    # Twins: the same colours under another pair number. Runs of one non-ASCII character (─, │) alternate
-    # between a pair and its twin, so curses never sends them as "repeat this character" (REP), which old
-    # ncurses (macOS ships 6.0 from 2015) gets wrong for multi-byte characters: lines vanish and
-    # everything after them on screen shifts.
+    # Twins: the same colours under another pair number. Runs of one character alternate between a pair
+    # and its twin, so curses never sends them as "repeat this character" (REP), which old ncurses
+    # (macOS ships 6.0 from 2015) gets wrong for multi-byte characters (lines vanish and everything after
+    # them shifts) and some terminals don't support at all.
+    curses.init_pair(ADDED, 255 if rich else curses.COLOR_BLACK, 22 if rich else curses.COLOR_GREEN)
+    curses.init_pair(REMOVED, 255 if rich else curses.COLOR_BLACK, 52 if rich else curses.COLOR_RED)
+    curses.init_pair(FILEBAR, 255 if rich else curses.COLOR_BLACK, 238 if rich else curses.COLOR_WHITE)
     curses.init_pair(TWIN, -1, -1)
-    for pair in range(1, BOX + 1):
+    for pair in range(1, FILEBAR + 1):
         fg, bg = curses.pair_content(pair)
         curses.init_pair(pair + TWIN, fg, bg)
 
@@ -88,15 +91,13 @@ class Screen:
             text = text[:max(0, w - x - 1)]
         twin = (attr & ~curses.A_COLOR) | curses.color_pair(curses.pair_number(attr) + TWIN) if curses.has_colors() else attr
         with contextlib.suppress(curses.error):
-            if text.isascii():
-                self.scr.addstr(y, x, text, attr)
-            else:                         # repeated non-ASCII characters alternate with the twin pair (no REP)
+            if True:                      # repeated characters alternate with the twin pair: never REP
                 start = i = 0
                 while i < len(text):
                     j = i
                     while j < len(text) and text[j] == text[i]:
                         j += 1
-                    if j - i > 1 and not text[i].isascii():
+                    if j - i > 1:
                         if start < i:
                             self.scr.addstr(y, x + start, text[start:i], attr)
                         for n in range(i, j):
@@ -202,6 +203,7 @@ class Dialogs:
 
     def _wait(self, draw):
         self.scr.timeout(-1)
+        self.scr.redrawwin()              # repaint everything: curses' idea of the screen can drift
         try:
             while True:
                 self.backdrop()
@@ -218,6 +220,7 @@ class Dialogs:
         finally:
             with contextlib.suppress(curses.error):
                 curses.curs_set(0)
+            self.scr.redrawwin()
             self.scr.timeout(500)
 
     def text(self, title, label, default="", help_=""):
@@ -406,8 +409,75 @@ def run_arpp(*argv):
     return capture(main, list(argv))
 
 
+DIFF = "\x01"                             # page() lines starting with this are drawn as a diff (see diff_lines)
+
+
+def diff_lines(patch):
+    """A unified diff (tree_diff's) as page lines: a bar per file with its counts, '⋯ line N' per hunk,
+    then each line with its old and new line numbers, added and removed lines on green and red."""
+    import re
+    out, files = [], re.split(r"(?m)^diff [^\n]*\n", patch)
+    for chunk in files:
+        if not chunk.strip():
+            continue
+        rows = chunk.splitlines()
+        name = next((r[4:].split("\t")[0].removeprefix("b/") for r in rows if r.startswith("+++ ")), "?")
+        if name == "/dev/null":
+            name = next((r[4:].split("\t")[0].removeprefix("a/") for r in rows if r.startswith("--- ")), "?")
+        body = [r for r in rows if not r.startswith(("--- ", "+++ "))]
+        plus = sum(1 for r in body if r.startswith("+"))
+        minus = sum(1 for r in body if r.startswith("-"))
+        out += ["", f"{DIFF}F{name}   +{plus} −{minus}"]
+        old = new = 0
+        for r in body:
+            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", r)
+            if m:
+                old, new = int(m.group(1)), int(m.group(2))
+                out.append(f"{DIFF}H⋯ line {new}{('  ' + m.group(3).strip()) if m.group(3).strip() else ''}")
+            elif r.startswith("+"):
+                out.append(f"{DIFF}A{'':>5}{new:>5} + {r[1:]}")
+                new += 1
+            elif r.startswith("-"):
+                out.append(f"{DIFF}D{old:>5}{'':>5} − {r[1:]}")
+                old += 1
+            elif r.startswith("\\"):
+                continue
+            else:
+                out.append(f"{DIFF}C{old:>5}{new:>5}   {r[1:]}")
+                old += 1
+                new += 1
+    return out
+
+
 def agent_window(name):
     return name.replace("/", "--")
+
+
+def runtime_of(cfg, name):
+    """(runtime, model, command, how) for an agent, from its [[agents]] entry and [runtimes]."""
+    import re
+    entry = next((a for a in cfg["agents"] if a["name"] == name.split("/")[0]), {})
+    runtime = entry.get("runtime", "")
+    command = cfg["runtimes"].get(runtime, "")
+    m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", command)
+    model = m.group(1).strip("'\"").removeprefix("claude-") if m else ""
+    return runtime, model, command, runtime_kind(runtime, command)
+
+
+def runtime_kind(runtime, command):
+    if not command:
+        return "not in the team list here"
+    if command.startswith("echo"):
+        return "nothing runs: it only prints its prompt"
+    if runtime.endswith("-once") or " -p " in f" {command} " or " exec " in f" {command} ":
+        return "a fresh session for every piece of work"
+    return "one long interactive session"
+
+
+def runtime_label(cfg, name):
+    """Short: the runtime, and the model when the runtime pins one (else the CLI's default model)."""
+    runtime, model, _, _ = runtime_of(cfg, name)
+    return runtime + (f" · {model}" if model else "")
 
 
 # ---------------------------------------------------------------- the console
@@ -485,10 +555,6 @@ class Console:
             return ["Reading the project ..."], None, None, None
         holder = self.holder()
         items = self.waiting()
-        stalled = [n for n in self.team() if n in s["stalled"]]
-        if stalled:
-            return [f"{stalled[0]} stopped: its runtime keeps failing (not logged in, a usage limit, a crash)."], \
-                "n", f"see {stalled[0]}", lambda: self.open_agent(stalled[0])
         if holder is None:
             return ["Nobody is the lead, so nothing can be accepted."], "L", "choose a lead", self.choose_lead
         if self.me != holder:
@@ -516,12 +582,11 @@ class Console:
                 "n", "look at it", lambda: self.open_item(e)
         if not backlog and not open_work:
             return ["The agents are out of work: the backlog is empty."], "t", f"add {self.a_unit()}", self.add_task
-        return [f"The agents are working ({len(open_work)} in progress, {len(backlog)} on the backlog). "
-                "Nothing needs you; the feed shows what happens."], "t", f"add {self.a_unit()}", self.add_task
+        return [f"The agents are running ({len(open_work)} in progress, {len(backlog)} to do). Nothing needs "
+                "you right now."], "x", "stop them", self.stop_agents
 
     # ---- drawing
     def draw(self):
-        from .commands.watch import Paint, describe
         from .paths import ROOT
         from .state import CLOSED, last_eval, open_backlog, result_text
         sc, s = self.sc, self.data.s
@@ -620,23 +685,29 @@ class Console:
             dot, dcol = ("●", 2) if running or remote else ("○", DIM_PAIR)
             if name in s["stalled"]:
                 dot, dcol = ("⚠", 1)
+                work = ["stopped: its runtime keeps failing (Enter)"]
             xx = sc.put(y, 1, dot + " ", base | (0 if on else curses.color_pair(dcol)) | curses.A_BOLD)
             xx = sc.put(y, xx, f"{name:<9}", base | curses.A_BOLD | (0 if on else curses.color_pair(agent_pair(name))))
             xx = sc.put(y, xx, f" {a['role']:<10}", base | (0 if on else curses.color_pair(DIM_PAIR)))
+            label = runtime_label(self.cfg, name)
+            if label and left_w - xx > 34:
+                size = min(22, left_w - xx - 18)
+                xx = sc.put(y, xx, f" {label[:size]:<{size}}", base | (0 if on else curses.color_pair(DIM_PAIR)))
             tags = []
             if name == holder:
                 tags.append(("♛ lead", 3))
             if name in order:
                 tags.append((f"#{order.index(name) + 1} in line", DIM_PAIR))
-            if name in s["untrusted"]:
-                tags.append(("untrusted", 1))
             if remote:
                 tags.append((f"@{remote}", 6))
             if name == self.me:
                 tags.append(("you", DIM_PAIR))
+            while tags and left_w - xx - len("  ".join(t for t, _ in tags)) - 3 < 8:
+                tags.pop()                # what doesn't fit is left out, not cut in half
             tag_text = "  ".join(t for t, _ in tags)
             room = left_w - xx - len(tag_text) - 3
-            xx = sc.put(y, xx, " " + ((", ".join(work) or "idle")[:max(4, room)]), base)
+            xx = sc.put(y, xx, " " + ((", ".join(work) or "idle")[:max(4, room)]),
+                        base | (curses.color_pair(1) | curses.A_BOLD if name in s["stalled"] and not on else 0))
             tx = max(xx + 2, left_w - len(tag_text) - 1)
             for t, col in tags:
                 tx = sc.put(y, tx, t, base | (0 if on else curses.color_pair(col)), left_w - tx) + 2
@@ -647,10 +718,8 @@ class Console:
         if wide:
             for yy in range(top - 1, bottom):
                 sc.put(yy, left_w, "│", curses.color_pair(DIM_PAIR))
-        sc.rule(fy - 1, fx, fw, "FEED (live)", curses.A_BOLD)
-        p = Paint(False)
-        rows = [(ev, d) for ev in self.data.evs if not (ev["kind"] == "msg" and ev.get("to"))  # notes between agents
-                for d in [describe(ev, p)] if d]
+        sc.rule(fy - 1, fx, fw, "FEED (live) · f: full lines", curses.A_BOLD)
+        rows = self.feed_rows()
         space = bottom - fy
         self.feed_off = min(self.feed_off, max(0, len(rows) - space))
         start = max(0, len(rows) - space - self.feed_off)
@@ -676,7 +745,7 @@ class Console:
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
         running = self.data.agents_up
         sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit()), ("x" if running else "s", "stop" if running else "start"),
-                           ("/", "more"), ("?", "help"), ("q", "quit")])
+                           ("f", "feed"), ("/", "more"), ("?", "help"), ("q", "quit")])
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
 
@@ -686,12 +755,14 @@ class Console:
         sc = self.sc
         top, follow = 0, live is not None
         self.scr.timeout(1000 if live else -1)
+        self.scr.redrawwin()
         try:
             while True:
                 if live:
                     with contextlib.suppress(Exception):
                         lines = live()
-                lines = [x for item in lines for x in str(item).split("\n")]
+                lines = [x for item in lines for x in (
+                    [item] if str(item).startswith(DIFF) else str(item).split("\n"))]
                 h, w = sc.size
                 body = h - 3
                 if follow:
@@ -700,6 +771,22 @@ class Console:
                 sc.fill(0, curses.color_pair(BAR))
                 sc.put(0, 1, title, curses.color_pair(BAR) | curses.A_BOLD)
                 for i, ln in enumerate(lines[top:top + body]):
+                    if ln.startswith(DIFF):
+                        kind, text = ln[1:2], ln[2:]
+                        style = {"F": curses.color_pair(FILEBAR) | curses.A_BOLD, "A": curses.color_pair(ADDED),
+                                 "D": curses.color_pair(REMOVED), "H": curses.color_pair(6),
+                                 "C": 0}[kind]
+                        if kind in "FAD":
+                            sc.fill(1 + i, style, 1, w - 2)
+                        if kind == "C":
+                            x = sc.put(1 + i, 1, text[:10], curses.color_pair(DIM_PAIR))
+                            sc.put(1 + i, x, text[10:], 0, w - x - 1)
+                        elif kind in "AD":
+                            x = sc.put(1 + i, 1, text[:10], style | curses.A_DIM)
+                            sc.put(1 + i, x, text[10:], style | curses.A_BOLD, w - x - 1)
+                        else:
+                            sc.put(1 + i, 2 if kind == "F" else 1, text, style, w - 3)
+                        continue
                     attr = 0
                     if ln.startswith("+") and not ln.startswith("+++"):
                         attr = curses.color_pair(2)
@@ -714,7 +801,7 @@ class Console:
                     sc.put(1 + i, 1, ln, attr)
                 pos = f" {min(top + body, len(lines))}/{len(lines)} "
                 sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-                sc.keys(h - 1, 0, list(keys) + [("↑↓", "scroll"), ("Esc", "back")])
+                sc.keys(h - 1, 0, list(keys) + [("↑↓", "scroll"), ("Enter", "back")])
                 sc.put(h - 1, w - len(pos) - 1, pos, curses.color_pair(DIM_PAIR))
                 with contextlib.suppress(curses.error):
                     curses.curs_set(0)
@@ -723,7 +810,7 @@ class Console:
                     k = read_key(self.scr, 1000 if live else -1)
                 except curses.error:
                     continue
-                if k in ("q", "\x1b", curses.KEY_LEFT):
+                if k in ("q", "\x1b", curses.KEY_LEFT) or k in ENTER:
                     return None
                 body = sc.size[0] - 3
                 if k in (curses.KEY_DOWN, "j"):
@@ -738,6 +825,7 @@ class Console:
                 elif any(k == key for key, _ in keys):
                     return k
         finally:
+            self.scr.redrawwin()
             self.scr.timeout(500)
 
     def open_item(self, e):
@@ -753,8 +841,11 @@ class Console:
             lines += ["", "▌ Reviews"] + [f"  r{r['rev']} {r['agent']}: {r['verdict']}: {r['text']}" for r in e["reviews"]]
         if e["evals"]:
             try:
-                block = change_block(self.cfg, e, with_diff=True)
+                from .workspace import candidate_dir, tree_diff, version_dir
+                last = last_eval(e)
+                block = change_block(self.cfg, e, with_diff=False)
                 lines += ["", "▌ " + block[0]] + block[1:]
+                lines += diff_lines(tree_diff(version_dir(last["base"]), candidate_dir(last["candidate"])))
             except Exception as err:
                 lines += ["", f"(no change to show: {err})"]
         keys = [("a", "accept"), ("r", "reject"), ("o", "accept anyway")] if is_lead and e["status"] == "handed-off" else []
@@ -765,6 +856,31 @@ class Console:
             self.reject(e)
         elif k == "o":
             self.accept(e, override=True)
+
+    def feed_rows(self, full=False):
+        from .commands.watch import Paint, describe
+        p = Paint(False)
+        return [(ev, d) for ev in self.data.evs if not (ev["kind"] == "msg" and ev.get("to"))  # notes between agents
+                for d in [describe(ev, p, full)] if d]
+
+    def open_feed(self):
+        """The feed full-screen: every line in full (wrapped), live, newest at the bottom."""
+        from .util import parse_iso
+
+        def lines():
+            self.data.refresh()
+            width = max(30, self.sc.size[1] - 28)
+            out = []
+            for ev, (sym, _, text) in self.feed_rows(full=True):
+                try:
+                    when = parse_iso(ev["ts"]).astimezone().strftime("%d %b %H:%M")
+                except (KeyError, ValueError):
+                    when = "--"
+                parts = wrap(text, width)
+                out.append(f"{when}  {ev['agent'][:8]:<8} {sym} {parts[0]}")
+                out += [" " * 23 + p for p in parts[1:]]
+            return out or ["nothing has happened yet"]
+        self.page("feed · live", lines(), live=lines)
 
     def open_agent(self, name):
         from .commands.watch import Paint, line
@@ -777,9 +893,13 @@ class Console:
         def lines():
             self.data.refresh()
             mine = [x for x in (line(ev, p) for ev in self.data.evs if ev["agent"] == name) if x][-12:]
+            runtime, model, command, how = runtime_of(self.cfg, name)
             head = [f"▌ {name}  ·  {a['role']}" + ("  ·  ♛ the lead" if name == self.holder() else "")
-                    + ("  ·  untrusted (never leads)" if name in s["untrusted"] else "")
-                    + ("  ·  ⚠ stalled" if name in s["stalled"] else ""), "", "▌ What it did lately"]
+                    + ("  ·  ⚠ stalled" if name in s["stalled"] else ""),
+                    f"  runs {runtime or '?'}" + (f" with {model}" if model else
+                                          f" with {(command.split() or ['its CLI'])[0]}'s default model") + f": {how}",
+                    f"  command: {command.replace('{prompt_q}', '<its prompt>')}" if command else "",
+                    "", "▌ What it did lately"]
             head += ["  " + x for x in mine] or ["  nothing yet"]
             out = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", target, "-S", "-60"],
                                  capture_output=True, text=True)
@@ -791,14 +911,24 @@ class Console:
             else:
                 head += ["", "▌ Its terminal", "  not running on this machine (s starts the agents here)"]
             return head
-        k = self.page(f"agent {name}", lines(), [("L", "make lead"), ("r", "restart"),
-                                                 ("u", "trust" if name in s["untrusted"] else "untrust")], live=lines)
+        running = agent_window(name) in self.data.windows
+        k = self.page(f"agent {name}", lines(), ([("x", "stop it"), ("r", "restart")] if running else
+                                                 [("s", "start it")]) + [("L", "make lead"), ("d", "remove from team")],
+                      live=lines)
         if k == "L":
             self.take_lead(name)
         elif k == "r":
             self.restart(name)
-        elif k == "u":
-            self.trust(name)
+        elif k == "x":
+            from .paths import ROOT, tmux_session_for
+            subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(name)}"],
+                           capture_output=True)
+            self.say(f"stopped {name}; its work stays in the ledger (s in its view starts it again)", 2)
+            self.data.slow_refresh(force=True)
+        elif k == "s":
+            self.act(f"start {name}", "launch", "--loop", "--only", name)
+        elif k == "d":
+            self.remove_agent(name)
 
     # ---- actions
     def act(self, title, *argv):
@@ -862,6 +992,17 @@ class Console:
         if self.data.agents_up:
             self.say("the agents are already running (x stops them)")
             return
+        from .paths import ROOT, tmux_session_for
+        roster = [a["name"] for a in self.cfg["agents"]]
+        if not roster:
+            self.say("nobody to start: a adds an agent", 1)
+            return
+        rows = [f"{n:<9} {runtime_label(self.cfg, n)}: {runtime_of(self.cfg, n)[3]}" for n in roster]
+        if not self.dlg.confirm("Start the agents",
+                                "Each runs in its own window of tmux session " + tmux_session_for(ROOT)
+                                + ", as its own process:\n" + "\n".join(rows)
+                                + "\nThey pick up where they were: their work is in the ledger.", "start"):
+            return
         self.say("starting the agents ...")
         self.draw()
         self.scr.refresh()
@@ -869,6 +1010,9 @@ class Console:
 
     def stop_agents(self):
         from .commands.console import stop_agents
+        if not self.data.agents_up:
+            self.say("no agents are running here", 1)
+            return
         if not self.dlg.confirm("Stop the agents", "Stop every agent of this project on this machine?\n"
                                                    "Their work stays in the ledger; s starts them again.", "stop"):
             return
@@ -889,9 +1033,16 @@ class Console:
                                                   if "accept" not in spec["can"]], filter_=False)
         if not role:
             return
-        from .wizard import RUNTIMES
-        runtime = self.dlg.choose(f"How {name} runs", [(r, r, RUNTIMES.get(r, "")) for r in self.cfg["runtimes"]],
-                                  filter_=False)
+        import re
+        opts = []
+        for r, cmd in self.cfg["runtimes"].items():
+            m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", cmd)
+            tool = cmd.split()[0] if cmd else "?"
+            opts.append((r, r, f"{tool}" + (f", {m.group(1)}" if m else "") + f": {runtime_kind(r, cmd)}"))
+        runtime = self.dlg.choose(f"How {name} runs", opts, filter_=False,
+                                  start=next((a.get("runtime") for a in self.cfg["agents"]), None),
+                                  help_=f"{name} becomes its own process in its own tmux window. "
+                                        f"Runtimes (and models) are defined under [runtimes] in arpp.toml.")
         if not runtime:
             return
         with open(CONFIG, "a") as f:
@@ -905,8 +1056,9 @@ class Console:
 
     def choose_lead(self):
         s = self.data.s
-        opts = [(n, n, s["agents"][n]["role"]) for n in self.team() if n not in s["untrusted"]]
         last = (s["lease"] or {}).get("holder")
+        opts = [(n, n, f"{s['agents'][n]['role']} · {runtime_label(self.cfg, n)}" + ("  (the lead now)" if n == last
+                                                                                  else "")) for n in self.team()]
         who = self.dlg.choose("Who should lead?", opts, help_="The lead accepts or rejects finished work.",
                               filter_=False, start=last)
         if who:
@@ -915,13 +1067,34 @@ class Console:
     def take_lead(self, name):
         if not name:
             return self.choose_lead()
-        if self.dlg.confirm("Change the lead", f"Make {name} the lead? Everyone is told.", "yes"):
+        runtime, _, command, how = runtime_of(self.cfg, name)
+        warn = ""
+        if command.lstrip().startswith("echo"):
+            warn = (f"\n{name} runs nothing ({runtime}): no agent would make the decisions; you would make "
+                    f"them here in its place.")
+        elif not command:
+            warn = f"\n{name} is not in this machine's team list, so it may not be running anywhere."
+        if self.dlg.confirm("Change the lead", f"Make {name} the lead? Everyone is told; if {name}'s role can't "
+                                               f"accept work, it swaps roles with the old lead.{warn}", "yes"):
             if self.act(f"handover {name}", "handover", name):
                 self.me = name
 
-    def trust(self, name):
-        untrusted = name in self.data.s["untrusted"]
-        self.act("trust", "trust" if untrusted else "untrust", name)
+    def remove_agent(self, name):
+        import re
+        from .paths import CONFIG, ROOT, tmux_session_for
+        if name == self.holder():
+            self.say(f"{name} is the lead: hand the lead to someone else first (L)", 1)
+            return
+        if not self.dlg.confirm("Remove from the team", f"Remove {name} from the team?\nIts window stops and it "
+                                f"leaves the team list in arpp.toml. Its open work stays in the ledger.", "remove"):
+            return
+        subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(name)}"],
+                       capture_output=True)
+        text = CONFIG.read_text()
+        CONFIG.write_text(re.sub(r'\n?\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', "\n",
+                                 text))
+        self.cfg["agents"] = [a for a in self.cfg["agents"] if a["name"] != name]
+        self.act(f"remove {name}", "--as", self.holder(), "retire", name)
 
     def restart(self, name):
         from .commands.console import restart_window
@@ -930,13 +1103,19 @@ class Console:
 
     def succession(self):
         s = self.data.s
+        holder = self.holder()
         order = []
         while True:
-            opts = [(n, n, s["agents"][n]["role"]) for n in self.team() if n not in s["untrusted"] and n not in order]
+            opts = [(n, n, f"{s['agents'][n]['role']} · {runtime_label(self.cfg, n)}") for n in self.team()
+                    if n != holder and n not in order]
             if not opts:
                 break
-            pick = self.dlg.choose(f"Succession: who leads if the lead stops? ({len(order) + 1}.)",
-                                   ([("", "done", " → ".join(order))] if order else []) + opts, filter_=False)
+            nth = ["first", "second", "third"][len(order)] if len(order) < 3 else f"#{len(order) + 1}"
+            pick = self.dlg.choose(f"If {holder or 'the lead'} stops, who leads {nth}?",
+                                   ([("", "✓ that's the order", " → ".join(order))] if order else []) + opts,
+                                   filter_=False,
+                                   help_="Only agents in this order ever take over by themselves." +
+                                         (f" Now: {' → '.join(s['succession'])}" if s["succession"] else ""))
             if pick is None:
                 return
             if not pick:
@@ -947,18 +1126,26 @@ class Console:
 
     def palette(self):
         cmds = [
+            ("start", "Start the agents", "each in its own tmux window"),
+            ("stop", "Stop the agents", "all of them; their work stays in the ledger"),
+            ("feed", "The feed, full lines", "everything that happened, live"),
             ("add", "Add an agent", "a new member of the team"),
             ("post", "Message every agent", "they see it in their next session"),
             ("lead", "Change the lead", "who accepts or rejects work"),
             ("order", "Succession order", "who leads if the lead stops"),
-            ("trust", "Trust or untrust an agent", "untrusted agents never lead"),
             ("history", "Accepted versions", "what each version added"),
             ("plain", "Run an arpp command", "e.g. show v2"),
         ]
         what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds])
         if not what:
             return
-        if what == "add":
+        if what == "start":
+            self.start_agents()
+        elif what == "stop":
+            self.stop_agents()
+        elif what == "feed":
+            self.open_feed()
+        elif what == "add":
             self.add_agent()
         elif what == "post":
             self.post()
@@ -966,12 +1153,6 @@ class Console:
             self.choose_lead()
         elif what == "order":
             self.succession()
-        elif what == "trust":
-            s = self.data.s
-            who = self.dlg.choose("Trust or untrust", [(n, n, "untrusted: never leads" if n in s["untrusted"]
-                                                        else "trusted") for n in self.team()], filter_=False)
-            if who:
-                self.trust(who)
         elif what == "history":
             self.history()
         elif what == "plain":
@@ -1052,6 +1233,8 @@ class Console:
             self.run_next()
         elif k == "t":
             self.add_task()
+        elif k == "f":
+            self.open_feed()
         elif k == "s":
             self.start_agents()
         elif k == "x":
@@ -1174,17 +1357,33 @@ class Picker:
             if y + 3 >= h - 2:
                 break
             on = i == self.sel
-            base = curses.color_pair(SEL) if on else 0
-            for yy in range(y, y + 3):
-                if on:
-                    sc.fill(yy, base, 0, w)
-            x = sc.put(y, 1, "➜ " if on else "  ", base | curses.A_BOLD)
-            x = sc.put(y, x, "● " if up else "○ ", base | (0 if on else curses.color_pair(2 if up else DIM_PAIR)))
-            x = sc.put(y, x, f"{Path(root).name:<24}", base | curses.A_BOLD)
-            sc.put(y, x, state, base)
-            sc.put(y + 1, 5, (detail + "  ·  " if detail else "") + root, base | (0 if on else curses.color_pair(DIM_PAIR)))
-            if entry.get("goal"):
-                sc.put(y + 2, 5, " ".join(entry["goal"].split()), base | (0 if on else curses.color_pair(DIM_PAIR)))
+            info = entry.get("_info", {})
+            bar = curses.color_pair(ACCENT) | curses.A_BOLD
+            if on:
+                for yy in range(y, y + 3):
+                    sc.put(yy, 0, "▌", bar)
+            badge, battr = ((" ● RUNNING ", curses.color_pair(ADDED) | curses.A_BOLD) if up else
+                            (" ○ STOPPED ", curses.color_pair(FILEBAR)))
+            x = sc.put(y, 2, badge, battr)
+            x = sc.put(y, x + 2, Path(root).name, curses.A_BOLD | (curses.color_pair(ACCENT) if on else 0))
+            if info.get("connected"):
+                ok = info.get("up")
+                x = sc.put(y, x + 2, info["connected"], curses.color_pair(DIM_PAIR))
+                sc.put(y + 1, 4, "the lead's server " + ("answers" if ok else "doesn't answer right now"),
+                       curses.color_pair(2 if ok else 1))
+            else:
+                x = sc.put(y, x + 2, f"{info.get('version', '')} · {info.get('agents', 0)} agents",
+                           curses.color_pair(DIM_PAIR))
+                w8 = info.get("waiting", 0)
+                xx = 4
+                if w8:
+                    xx = sc.put(y + 1, xx, f"{w8} waiting for you", curses.color_pair(ACCENT) | curses.A_BOLD) + 3
+                xx = sc.put(y + 1, xx, f"{info.get('open', 0) - w8} in progress", 0) + 3
+                if info.get("last"):
+                    sc.put(y + 1, xx, f"last: {info['last']} · {info.get('ago')}", curses.color_pair(DIM_PAIR),
+                           w - xx - 2)
+            goal = " ".join((entry.get("goal") or "").split())
+            sc.put(y + 2, 4, (goal + "  ·  " if goal else "") + root, curses.color_pair(DIM_PAIR), w - 6)
             y += 4
         if self.status and time.time() - self.status_at < 12:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)

@@ -89,13 +89,13 @@ def build_parser(visible=None):
 
 
 INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "succession", "trust",
-         "untrust", "handover", "sessions", "new"}   # set the project up; refused to launched agents
+HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "succession",
+         "handover", "sessions", "new"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
 QUIET = {"status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console", "succession",
-         "trust", "untrust", "handover"}   # commands whose output is the notice, or machine-read
+         "handover"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):

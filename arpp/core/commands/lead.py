@@ -137,8 +137,6 @@ def cmd_lease(args, cfg):
         agent = require_agent(args)
         if args.action == "take":
             require(s, cfg, agent, "accept")
-            if agent in s["untrusted"]:
-                raise Fail(f"{agent} is untrusted and can't be the lead")
             if holder and holder != agent:
                 raise Fail(f"{holder} holds the lease; ask them to `arpp lease give {agent}`")
             append("lease", agent, holder=agent)
@@ -166,9 +164,7 @@ def lead_role(s, cfg):
 
 def transfer_lead(s, cfg, by, to, why=""):
     """Make `to` the lead. If its role can't accept, it swaps roles with the old lead. Untrusted
-    agents never lead. `by` is whoever acts: the old lead, the successor itself, or "human"."""
-    if to in s["untrusted"]:
-        raise Fail(f"{to} is untrusted and can't be the lead (`arpp trust {to}` changes that)")
+    `by` is whoever acts: the old lead, the successor itself, or "human"."""
     t = top_level_agent(s, to)
     old = (s["lease"] or {}).get("holder")
     note = f" ({why})" if why else ""
@@ -206,8 +202,6 @@ def cmd_assign(args, cfg):
             raise Fail(f"unknown role {args.role!r}")
         if r["count"] and role_seats(s, args.role) >= r["count"] and t["role"] != args.role:
             raise Fail(f"role '{args.role}' is full ({r['count']} seats)")
-        if "accept" in r["can"] and args.target in s["untrusted"]:
-            raise Fail(f"{args.target} is untrusted and can't take a role that accepts")
         if args.target == agent and "accept" not in r["can"]:
             raise Fail("hand over first: `arpp lease give <agent>` (swaps your roles)")
         append("assign", agent, target=args.target, role=args.role)

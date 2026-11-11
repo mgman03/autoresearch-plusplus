@@ -96,6 +96,7 @@ def summary(root):
     """A few facts from the project's ledger, read directly (no replay, no server needed)."""
     led = Path(root) / ".arpp" / "ledger.jsonl"
     goal, version, agents, open_, last = "", "v0", set(), set(), None
+    handed = set()
     try:
         for raw in led.open():
             try:
@@ -112,16 +113,22 @@ def summary(root):
                 agents.discard(e.get("target"))
             elif k == "prereg":
                 open_.add(e.get("exp"))
+            elif k == "handoff":
+                handed.add(e.get("exp"))
+            elif k in ("eval_done",) and e.get("exp") in handed and not e.get("refreshed_from"):
+                handed.discard(e.get("exp"))          # changed again after the handoff: back in progress
             elif k in ("accept", "reject"):
                 open_.discard(e.get("exp"))
+                handed.discard(e.get("exp"))
                 if k == "accept":
                     version = e.get("version", version)
             elif k == "rollback":
                 version = e.get("version", version)
-            if k not in ("read", "eval_start", "lease"):
+            if k not in ("read", "eval_start", "lease") and not (k == "msg" and e.get("to")):
                 last = e
     except OSError:
         pass
+    summary.handed = len(handed)
     return goal, version, len(agents), len(open_), last
 
 
@@ -143,12 +150,21 @@ def rows():
             up = tcp_answers(r.get("server", ""))
             state = f"connected as {r.get('agent', '?')} to {r.get('server')} ({'answers' if up else 'not answering'})"
             detail = ""
+            entry["_info"] = {"connected": f"you are {r.get('agent', '?')} in a project led from {r.get('server')}",
+                              "up": up}
         else:
             goal, version, n_agents, n_open, last = summary(root)
             state = f"{version} · {n_agents} agents · {n_open} open · server {'up' if server_answers(root) else 'down'}"
             detail = (f"last: {last.get('agent')} {last.get('kind')} {last.get('exp') or ''}".rstrip()
                       + f", {ago(last.get('ts', ''))}") if last else ""
             entry.setdefault("goal", goal)
+            said = ""
+            if last:
+                from .commands.watch import Paint, describe
+                d = describe(last, Paint(False))
+                said = f"{last.get('agent')} {d[2]}" if d else ""
+            entry["_info"] = {"version": version, "agents": n_agents, "open": n_open, "waiting": summary.handed,
+                              "last": said, "ago": ago(last.get("ts", "")) if last else ""}
         out.append((root, session, agents_up, state, detail, entry))
     return out
 

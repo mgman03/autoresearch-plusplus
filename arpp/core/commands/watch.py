@@ -32,13 +32,23 @@ class Paint:
         return self(f"{name:<9}", PALETTE[zlib.crc32(name.split("/")[0].encode()) % len(PALETTE)], 1)
 
 
+def whole(text, n=0):
+    return " ".join(str(text or "").split())
+
+
+def short(text, n=90):
+    text = whole(text)
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
 def clip(text, n=90):
     text = " ".join(str(text or "").split())
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-def describe(ev, p):
-    """(symbol, color, text) for one event, or None to leave it out."""
+def describe(ev, p, full=False):
+    """(symbol, color, text) for one event, or None to leave it out. full: no shortening."""
+    clip = whole if full else short
     k, x = ev["kind"], ev.get("exp", "")
     if k == "init":
         return "◆", 1, f"project started; {ev['version']} is the baseline"
@@ -52,9 +62,6 @@ def describe(ev, p):
         return "↻", 32, "restarted after manual mode"
     if k == "succession":
         return "≡", 35, "succession order: " + " → ".join(ev.get("order") or []) if ev.get("order") else "succession order cleared"
-    if k == "trust":
-        return ("✓" if ev.get("trusted") else "⊘"), 35, f"{ev['target']} is {'trusted' if ev.get('trusted') else 'untrusted: never the lead'}"
-    if k == "lease" and ev.get("renew"):
         return None
     if k == "lease":
         return "♛", 33, p(f"{ev['holder']} is the lead", 33, 1) if ev.get("holder") else "the lead stepped down"

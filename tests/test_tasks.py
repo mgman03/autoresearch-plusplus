@@ -245,12 +245,9 @@ class Tasks(unittest.TestCase):
         self.assertIn("return a * b", self.arpp("lead", "show", "bob-mul"))
         self.assertIn("doesn't hold the lease", self.console("alice", "lead", keys="q\n"))
 
-    def test_succession_and_untrusted_agents(self):
+    def test_succession(self):
         self.arpp("rita", "join", "--role", "reviewer")
         self.assertIn("succession: lead → alice", self.arpp("lead", "succession", "lead", "alice"))
-        self.assertIn("rita is untrusted", self.arpp("lead", "untrust", "rita"))
-        self.assertIn("untrusted", self.arpp("lead", "succession", "rita", ok=False))
-        self.assertIn("untrusted and can't be the lead", self.arpp("lead", "handover", "rita", ok=False))
         self.assertIn("next lead if lead stops: alice", self.arpp("lead", "succession"))
         # the lead's runtime keeps failing: the next in line takes over at once, and everyone hears it
         out = self.console("lead", "stalled", "--fails", "3", "--idle", "1")
@@ -260,7 +257,6 @@ class Tasks(unittest.TestCase):
         board = self.console("lead", "console", keys="q\n")
         self.assertIn("alice     lead       idle", board)                    # roles swapped with the old lead
         self.assertIn("LEAD · #2 in line", board)
-        self.assertIn("rita      reviewer   idle                               untrusted", board)
         feed = self.arpp("lead", "watch", "--no-follow")
         self.assertIn("♛ alice is the lead", feed)
         self.assertIn("⚠ stopped", feed)
@@ -325,25 +321,51 @@ class Tasks(unittest.TestCase):
                 out += data
             elif keys:
                 os.write(fd, keys.pop(0))
-        done, status = os.waitpid(pid, os.WNOHANG)
+        done, status = 0, 0
+        for _ in range(50):                            # the screen closes a moment before the process ends
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                break
+            time.sleep(0.1)
         if not done:                                   # never hang the suite: fail with what it showed
             os.kill(pid, 9)
             os.waitpid(pid, 0)
-        text = out.decode(errors="replace")
+        import re
+        text = re.sub(r"\x1b(\[[0-9;?]*[A-Za-z]|[()][0-9A-Za-z]|[=>])", "", out.decode(errors="replace"))
         self.assertTrue(done, "the console didn't quit on q:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
         for bit in ("NEXT", "TEAM", "WAITING FOR YOUR DECISION", "FEED", "how this works", "does nothing here",
                     "Commands", "Add an agent"):
             self.assertIn(bit, text)
 
+    def test_a_manual_agent_never_counts_as_failing(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + '[[agents]]\nname = "alice"\nrole = "developer"\nruntime = "manual"\n'
+                                            '[[agents]]\nname = "bob"\nrole = "developer"\nruntime = "claude-once"\n')
+        out = self.arpp("lead", "launch", "--print", "--loop", "--only", "alice", "bob")
+        manual, real = out.split("# bob")
+        self.assertIn("manual runtime: nothing runs here", manual)
+        self.assertNotIn("stalled", manual)                                  # it never "fails", so never stalls
+        self.assertIn("stalled --fails", real)
+
+    def test_diff_view_lines(self):
+        sys.path.insert(0, str(REPO))
+        from arpp.core.tui import DIFF, diff_lines
+        patch = ("diff -ruN a/m.py b/m.py\n--- a/m.py\t2026\n+++ b/m.py\t2026\n@@ -1,2 +1,3 @@\n def hi():\n"
+                 "-    return 1\n+    return 2\n+\n")
+        rows = diff_lines(patch)
+        self.assertIn(f"{DIFF}Fm.py   +2 −1", rows)
+        self.assertIn(f"{DIFF}H⋯ line 1", rows)
+        self.assertIn(f"{DIFF}C    1    1   def hi():", rows)
+        self.assertIn(f"{DIFF}D    2      −     return 1", rows)
+        self.assertIn(f"{DIFF}A         2 +     return 2", rows)
+
     def test_the_console_survives_anything(self):
         out = self.console("lead", "console", keys="a 9\nas nobody\ntake nobody\n!bogus\norder zed\n"
-                                                   "untrust lead\nrestart ghost\nfoo\nhelp\nq\n")
+                                                   "restart ghost\nfoo\nhelp\nq\n")
         for bit in ("which one?", "unknown agent 'nobody'", "not an active top-level agent", "invalid choice",
-                    "unknown agent 'zed'", "is the lead; hand over first", "no tmux window 'ghost'",
-                    "unknown command 'foo'", "order A B C"):
+                    "unknown agent 'zed'", "no tmux window 'ghost'", "unknown command 'foo'", "order A B C"):
             self.assertIn(bit, out)
-        self.assertEqual(out.count("arpp console  ·"), 10)                  # still there after every one
+        self.assertEqual(out.count("arpp console  ·"), 9)                  # still there after every one
 
     def test_an_agent_that_keeps_failing_switches_to_manual_mode(self):
         cmd = self.arpp("lead", "launch", "--print", "--loop", "--only", "alice", ok=False) or ""

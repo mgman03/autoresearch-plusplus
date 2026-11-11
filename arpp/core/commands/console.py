@@ -11,9 +11,8 @@ goes wrong in a command (or the server going away) ends it; it says what happene
 Succession: `arpp succession lead alice bob` sets who becomes the lead, in order, when the lead
 stops: at once when its runtime keeps failing (`arpp stalled`), or when it has done nothing
 for [workflow] lease_ttl_minutes (the next agent in line takes over on its next `arpp next`).
-`arpp untrust NAME` marks an agent that may never be the lead (skipped in the order, refused
-by lease give, assign and handover). `arpp handover NAME` makes an agent the lead by hand.
-Every change of lead, stall and change of order or trust is broadcast to all agents.
+Agents not in the order never take over by themselves. `arpp handover NAME` makes an agent the
+lead by hand. Every change of lead, stall and change of order is broadcast to all agents.
 
 Manual mode: when `launch --loop` sees an agent fail several sessions in a row (each under
 20 s: not logged in, a usage limit, a crash), it runs `arpp stalled`: recorded in the ledger
@@ -39,7 +38,7 @@ HELP = """commands:
   a N · o N · r N · d N   accept · accept with override · reject · diff of waiting item N
   w                       follow the live feed (Enter returns)
   take [NAME]             make NAME (default: you) the lead     as NAME   act as NAME
-  order A B C             succession order                       trust NAME · untrust NAME
+  order A B C             succession order
   restart NAME            restart an agent's tmux window         t · p     file a task · post to all
   start [NAME]            start/resume the agents (launch --loop) stop      stop them (their tmux session)
   attach                  the agents' tmux session               arpp sessions: every project here
@@ -94,35 +93,17 @@ def cmd_succession(args, cfg):
     s = replay()
     if not args.order:
         order = s["succession"]
-        print("succession: " + (" → ".join(f"{n}{' (untrusted: skipped)' if n in s['untrusted'] else ''}"
-                                          for n in order) or "none set (a human decides: arpp handover NAME)"))
+        print("succession: " + (" → ".join(order) or "none set (a human decides: arpp handover NAME)"))
         print(f"next lead if {lease_holder(s, cfg) or 'the lead'} stops: "
               f"{successor(s, cfg, {lease_holder(s, cfg)}) or 'nobody (manual mode)'}")
         return
     for n in args.order:
         if n not in s["agents"]:
             raise Fail(f"unknown agent {n!r}")
-        if n in s["untrusted"]:
-            raise Fail(f"{n} is untrusted; `arpp trust {n}` first")
     with locked():
         append("succession", "human", order=args.order)
         broadcast("human", "succession order for the lead: " + " → ".join(args.order))
     print("succession: " + " → ".join(args.order))
-
-
-def cmd_trust(args, cfg, trusted=True):
-    require_init()
-    with locked():
-        s = replay()
-        if args.name not in s["agents"]:
-            raise Fail(f"unknown agent {args.name!r}")
-        if not trusted and lease_holder(s, cfg) == args.name:
-            raise Fail(f"{args.name} is the lead; hand over first (arpp handover <someone else>)")
-        append("trust", "human", target=args.name, trusted=trusted)
-        if not trusted and args.name in s["succession"]:
-            append("succession", "human", order=[n for n in s["succession"] if n != args.name])
-        broadcast("human", f"{args.name} is {'trusted again' if trusted else 'untrusted: never the lead'}")
-    print(f"{args.name} is {'trusted' if trusted else 'untrusted: never the lead'}")
 
 
 def cmd_handover(args, cfg):
@@ -160,8 +141,6 @@ def team(cfg, s, evs, p, me):
             tags.append(p("LEAD", 33, 1))
         if name in order:
             tags.append(f"#{order.index(name) + 1} in line")
-        if name in s["untrusted"]:
-            tags.append(p("untrusted", 31))
         if name in s["stalled"]:
             tags.append(p("STALLED", 31, 1))
         if where.get(name):
@@ -310,8 +289,6 @@ def step(cfg, s, me, items, answer, p, back_to_agent):
             me = target
     elif cmd == "order":
         run("succession", *rest.split())
-    elif cmd in ("trust", "untrust"):
-        run(cmd, rest)
     elif cmd == "restart":
         restart_window(rest)
     elif cmd == "start":
@@ -463,10 +440,6 @@ def register(add):
     add("lead", cmd_lead, "play the lead yourself: the console, acting as the lead")
     p = add("succession", cmd_succession, "show or set who becomes the lead, in order, if the lead stops")
     p.add_argument("order", nargs="*", metavar="NAME")
-    p = add("trust", cmd_trust, "allow an agent to be the lead again")
-    p.add_argument("name")
-    p = add("untrust", lambda a, c: cmd_trust(a, c, trusted=False), "never let this agent be the lead")
-    p.add_argument("name")
     p = add("handover", cmd_handover, "make an agent the lead now (swaps roles if its role can't accept)")
     p.add_argument("name")
     p = add("stalled", cmd_stalled, "used by launch --loop when an agent keeps failing: manual mode")

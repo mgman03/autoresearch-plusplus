@@ -55,7 +55,12 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
     prompt = onboarding(cfg, s, name, loop)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
-    if loop:
+    if loop and tpl.lstrip().startswith("echo"):
+        # A runtime that runs nothing (manual): show the prompt, then again whenever something new
+        # arrives for this agent. It never "fails", so it never stalls.
+        inner = (f"while :; do {inner}; echo 'arpp: manual runtime: nothing runs here (Ctrl-C stops)'; "
+                 f"{ARPP} --as {shlex.quote(name)} wait --max 3600; done")
+    elif loop:
         inner = (f"fails=0; while :; do start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
                  f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ]; then fails=$((fails + 1)); "
                  f"if [ $fails -ge {MANUAL_AFTER} ]; then {ARPP} --as {shlex.quote(name)} stalled --fails $fails; "
