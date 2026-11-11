@@ -333,7 +333,7 @@ class Tasks(unittest.TestCase):
         self.assertTrue(done, "the console didn't quit on q:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
         for bit in ("NEXT", "TEAM", "WAITING FOR YOUR DECISION", "FEED", "how this works", "does nothing here",
-                    "Commands", "Start the agents"):
+                    "Commands", "Add an agent"):
             self.assertIn(bit, text)
 
     def test_the_console_survives_anything(self):

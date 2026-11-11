@@ -449,60 +449,36 @@ about 800 tokens instead of about 15,000 for reading everything, and its numbers
 
 ## Running the team by hand
 
-**Every project on this machine.** Plain `arpp` (or `arpp sessions`) lists the arpp projects
-here, like a list of sessions to resume: the ones you created, connected or used, with whether
-their agents run, whether their server answers, and where the work stands:
+Plain `arpp` lists your arpp projects on this machine (the ones you created, connected or
+used) with whether their agents run and where the work stands. Enter opens one; `n` starts a
+new project, `j` joins someone else's, `d` takes one off the list.
+
+Each project's console runs the team from one screen. The NEXT box always says what needs you
+now and which key does it, so you can follow it step by step:
 
 ```
-arpp projects on this machine (2)
- [1] ● markdown               v3 · 4 agents · 2 open · server up
-       /Users/you/work/markdown  ·  last: bob handoff bob-links, 4 min ago
-       Implement target/SPEC.md in target/md.py, a small Markdown to HTML renderer.
- [2] ○ tsp                    connected as carol to build-box:8766 (answers)
-       /Users/you/tsp
-● agents running  ○ not running
-↑↓ select · Enter open its console · s start/resume · x stop · a attach · w watch · n new project · j join one · f forget · q quit
+ arpp · markdown  ·  v1  ·  lead lead  ·  1 done, 1 in progress, 5 to do               agents ● running
+╭─ NEXT ──────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ➜ alice-lists by alice is ready for your decision.                                    n  review it  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────╯
+─ WAITING FOR YOUR DECISION (1) ──────────────────│─ FEED (live) ────────────────────────────────────────
+ ➜ alice-lists  by alice                          │ 23:27 alice    ✓ alice-lists r1 passing (OK)
+   ✓ passing OK  ·  approved by rita              │ 23:27 alice    → handed alice-lists to lead: lists
+─ TEAM (4) ───────────────────────────────────────│ 23:27 rita     ✔ approved alice-lists
+ ● alice     developer  idle                      │ 23:27 bob      ▶ started bob-code (inline)
+ ● bob       developer  bob-code       @build-box │
+ ● lead      lead       idle           ♛ lead you │
+ Enter open   t task   x stop   / more   ? help   q quit
 ```
 
-Starting again resumes: everything is in the ledger, so `s N` (or `start` in the console)
-just launches the agents, which pick up where they were. Each project runs in its own tmux
-session (`arpp-<directory>`), so several can run at once. The list lives in
-`~/.arpp/projects.json`; projects whose directory is gone drop out.
-
-`arpp console` runs the team from one full screen, on the lead's machine or a connected one
-(plain `arpp` opens the list of your projects first). It is built to guide you: the NEXT box
-under the top bar always says what needs you now, and the key that does it.
-
-```
- arpp · markdown  ·  version v1  ·  lead lead  ·  1 accepted, 1 in progress, 5 on the backlog   server ●  agents ● running
-╭─ NEXT ───────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ➜ alice-lists by alice is ready for your decision.                                                  n  review it    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-─ WAITING FOR YOUR DECISION (1) ──────────────────────────│─ FEED (live) ───────────────────────────────────────────────
- ➜ alice-lists  by alice                                  │ 23:27 alice    ✓ alice-lists r1 passing (OK)
-   ✓ passing OK  ·  approved by rita                      │ 23:27 alice    → handed alice-lists to lead: lists, - and *
-─ TEAM (4) ───────────────────────────────────────────────│ 23:27 rita     ✔ approved alice-lists: matches the spec
- ● alice     developer  idle                              │ 23:27 bob      ▶ started bob-code (inline): code spans
- ● bob       developer  bob-code               @build-box │
- ● lead      lead       idle                   ♛ lead you │
- ● rita      reviewer   idle                              │
- Enter open  ↑↓ select  ? help  q quit  / commands  n next step  t task  x stop  a add agent  p message  Tab pane
-```
-
-The NEXT box walks you through it: add the first tasks, start the agents, decide on finished
-work, pick a lead when there is none, look at an agent that stopped. The common actions are
-single keys that open small dialogs: `t` a task (pick an area or type a new one), `s`/`x`
-start or stop the agents (starting again resumes: their work is in the ledger), `a` add an
-agent (name, role, runtime), `p` a message to everyone, `L` change the lead. Enter opens what
-is selected: finished work with its plan, reviews, change summary and coloured diff (`a`
-accepts after a confirmation, `r` rejects with a reason and a lesson, `o` accepts despite a
-missing review, recorded), or an agent with what it did lately and its terminal, live. `/`
-opens a palette of every command (type to filter), `?` explains the screen. When work becomes ready for
-your decision or an agent stalls, it rings and (on macOS) shows a notification, so it can sit
-in the background (`ARPP_NOTIFY=0` turns that off). It is not an
-agent: an error, a typo or the server going away never ends it. `arpp lead` opens it acting
-as the lead. Outside a terminal (piped, or `ARPP_PLAIN=1`) the same commands work as a
-line-by-line console.
+↑↓ moves through the waiting work and the team; Enter opens it. Waiting work shows its plan,
+reviews and diff (`a` accepts, `r` rejects); an agent shows what it did lately and its
+terminal, live. `t` adds a task, `s`/`x` start and stop the agents (starting again resumes:
+their work is in the ledger), `/` has the rest (add an agent, message everyone, change the
+lead, succession, trust, accepted versions), `?` explains the screen. When work is ready or an
+agent stalls, it rings and (on macOS) notifies, so it can sit in the background
+(`ARPP_NOTIFY=0` turns that off). Nothing that goes wrong ends it. Each project runs in its own
+tmux session; outside a terminal (or with `ARPP_PLAIN=1`) the console is line by line.
 
 **Starting a project.** `arpp new` (or `n` in the project list) asks what kind of work it is
 (a backlog of tasks, or research against a score), the goal, where the code is, how a change

@@ -159,6 +159,15 @@ BACKSPACE = (curses.KEY_BACKSPACE, "\x7f", "\b")
 
 # ---------------------------------------------------------------- dialogs
 
+def wrap(text, width):
+    """Lines of `text` (which may hold newlines) wrapped to `width`, so nothing runs off a box."""
+    import textwrap
+    out = []
+    for para in str(text).split("\n"):
+        out += textwrap.wrap(para, max(10, width), break_long_words=True, break_on_hyphens=False) or [""]
+    return out
+
+
 class Dialogs:
     """Small centred dialogs; each waits for its answer (Esc cancels → None)."""
 
@@ -187,20 +196,24 @@ class Dialogs:
 
     def text(self, title, label, default="", help_=""):
         value = default
-        width = 64
-        lines = [x for x in help_.split("\n") if x] if help_ else []
 
         def draw():
-            top, left, _, w = self.sc.box(4 + len(lines), width, title)
+            width = min(self.sc.size[1] - 8, max(64, len(title) + 6, len(label) + 2,
+                                                   *(len(x) + 2 for x in help_.split("\n"))))
+            lines = wrap(help_, width) if help_ else []
+            heads = wrap(label, width)
+            top, left, _, w = self.sc.box(3 + len(lines) + len(heads), width, title)
             attr = curses.color_pair(BOX)
             for i, ln in enumerate(lines):
-                self.sc.put(top + i, left, ln, attr | curses.A_DIM)
+                self.sc.put(top + i, left, ln, attr | curses.A_DIM, w)
             y = top + len(lines)
-            self.sc.put(y, left, label, attr | curses.A_BOLD)
+            for i, ln in enumerate(heads):
+                self.sc.put(y + i, left, ln, attr | curses.A_BOLD, w)
+            y += len(heads) - 1
             self.sc.put(y + 1, left, " " * w, curses.color_pair(SEL))
             shown = value[-(w - 1):]
             self.sc.put(y + 1, left, shown, curses.color_pair(SEL))
-            self.sc.put(y + 2, left, "Enter ok · Esc cancel", attr | curses.A_DIM)
+            self.sc.put(y + 2, left, "Enter ok · Esc cancel", attr | curses.A_DIM, w)
             return (y + 1, left + len(shown))
         for k in self._wait(draw):
             if k == "\x1b":
@@ -219,8 +232,8 @@ class Dialogs:
         start: the value to select first. new: a label like "new area": Enter on a query that matches
         nothing returns the query itself."""
         sel, query = next((i for i, o in enumerate(options) if o[0] == start), 0), ""
-        width = min(90, max([len(lbl) + len(desc or "") + 6 for _, lbl, desc in options]
-                            + [40, len(title) + 6, len(help_) + 2]))
+        width = min(self.sc.size[1] - 8, 100, max([len(lbl) + len(desc or "") + 6 for _, lbl, desc in options]
+                                                   + [40, len(title) + 6, len(help_) + 2]))
 
         def shown():
             q = query.lower()
@@ -244,7 +257,7 @@ class Dialogs:
             attr = curses.color_pair(BOX)
             y = top
             if help_:
-                self.sc.put(y, left, help_, attr | curses.A_DIM)
+                self.sc.put(y, left, help_, attr | curses.A_DIM, w)
                 y += 1
             if filter_:
                 self.sc.put(y, left, "› " + (query or ""), attr | curses.A_BOLD)
@@ -256,7 +269,7 @@ class Dialogs:
                 on = start + i == sel
                 a = curses.color_pair(SEL) if on else attr
                 self.sc.put(y + i, left, " " * w, a)
-                x = self.sc.put(y + i, left, ("➜ " if on else "  ") + lbl, a | curses.A_BOLD)
+                x = self.sc.put(y + i, left, ("➜ " if on else "  ") + lbl, a | curses.A_BOLD, w)
                 if desc:
                     self.sc.put(y + i, x + 2, desc, a | (0 if on else curses.A_DIM), left + w - x - 2)
             if not items:
@@ -284,13 +297,13 @@ class Dialogs:
                 query, sel = query + k, 0
 
     def confirm(self, title, message, yes="yes"):
-        lines = message.split("\n")
-
         def draw():
-            top, left, _, w = self.sc.box(len(lines) + 2, max(50, max(len(x) for x in lines) + 2), title)
+            width = min(self.sc.size[1] - 8, max(50, *(len(x) + 2 for x in message.split("\n"))))
+            lines = wrap(message, width)
+            top, left, _, w = self.sc.box(len(lines) + 2, width, title)
             attr = curses.color_pair(BOX)
             for i, ln in enumerate(lines):
-                self.sc.put(top + i, left, ln, attr)
+                self.sc.put(top + i, left, ln, attr, w)
             x = self.sc.put(top + len(lines) + 1, left, f" Enter {yes} ", curses.color_pair(BAR) | curses.A_BOLD)
             self.sc.put(top + len(lines) + 1, x + 2, " Esc cancel ", curses.color_pair(KEY))
             return None
@@ -374,7 +387,6 @@ def agent_window(name):
 # ---------------------------------------------------------------- the console
 
 class Console:
-    PANES = ["waiting", "team", "feed"]
 
     def __init__(self, scr, cfg, me):
         self.sc = Screen(scr)
@@ -382,8 +394,8 @@ class Console:
         self.cfg = cfg
         self.me = me
         self.data = Data(cfg)
-        self.focus = "waiting"
-        self.sel = {"team": 0, "waiting": 0, "feed": 0}
+        self.cur = 0                      # one list: the waiting work, then the team
+        self.feed_off = 0                 # lines scrolled back in the feed (PgUp / PgDn)
         self.status, self.status_kind, self.status_at = "", 0, 0
         self.dlg = Dialogs(self.sc, scr, self.draw)
         self.seen_ready, self.seen_stalled = None, None
@@ -492,14 +504,18 @@ class Console:
         holder = self.holder()
         # top bar
         sc.fill(0, curses.color_pair(BAR))
-        x = sc.put(0, 1, f"arpp · {ROOT.name}", curses.color_pair(BAR) | curses.A_BOLD)
+        right = f" agents {'● running' if self.data.agents_up else '○ stopped'} "
+        room = w - len(right) - 2
+        x = sc.put(0, 1, f"arpp · {ROOT.name}", curses.color_pair(BAR) | curses.A_BOLD, room)
         if s:
             done = sum(1 for e in s["experiments"].values() if e["status"] == "accepted")
-            x = sc.put(0, x, f"  ·  version {s['accepted']}  ·  lead {holder or 'nobody'}  ·  {done} accepted, "
-                             f"{sum(1 for e in s['experiments'].values() if e['status'] not in CLOSED)} in progress, "
-                             f"{len(open_backlog(s))} on the backlog", curses.color_pair(BAR))
-        right = f"server {'●' if self.data.server_up else '○'}   agents {'● running' if self.data.agents_up else '○ stopped'} "
-        sc.put(0, max(x + 2, w - len(right) - 1), right, curses.color_pair(BAR) | curses.A_BOLD)
+            doing = sum(1 for e in s["experiments"].values() if e["status"] not in CLOSED)
+            for text in (f"  ·  {s['accepted']}  ·  lead {holder or 'nobody'}  ·  {done} done, {doing} in progress, "
+                         f"{len(open_backlog(s))} to do", f"  ·  {s['accepted']}  ·  lead {holder or 'nobody'}"):
+                if x + len(text) <= room:
+                    x = sc.put(0, x, text, curses.color_pair(BAR))
+                    break
+        sc.put(0, w - len(right) - 1, right, curses.color_pair(BAR) | curses.A_BOLD)
         # NEXT box
         lines, key, label, _ = self.next_step()
         if self.data.error:
@@ -527,7 +543,7 @@ class Console:
         y = top
         items = self.waiting()
         sc.rule(y - 1, 0, left_w, f"WAITING FOR YOUR DECISION ({len(items)})" if self.me == holder
-                else f"WAITING FOR THE LEAD ({len(items)})", self.title_attr("waiting"))
+                else f"WAITING FOR THE LEAD ({len(items)})", curses.A_BOLD)
         if not items:
             sc.put(y, 2, "nothing yet: finished work appears here", curses.color_pair(DIM_PAIR))
             y += 1
@@ -539,7 +555,7 @@ class Console:
             need = self.cfg["review"]["min_approvals"] if self.cfg["review"]["required"] else 0
             gate, col = ((f"changes asked by {', '.join(no)}", 1) if no else (f"approved by {', '.join(ok)}", 2) if ok
                          else ("waiting for a review", 3) if need else ("ready", 2))
-            on = self.focus == "waiting" and i == self.sel["waiting"]
+            on = self.cur == i
             base = curses.color_pair(SEL) if on else 0
             if on:
                 sc.fill(y, base, 0, left_w)
@@ -555,7 +571,7 @@ class Console:
         # TEAM
         y += 1
         team = self.team()
-        sc.rule(y, 0, left_w, f"TEAM ({len(team)})", self.title_attr("team"))
+        sc.rule(y, 0, left_w, f"TEAM ({len(team)})", curses.A_BOLD)
         y += 1
         where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
         order = s["succession"] if s else []
@@ -564,7 +580,7 @@ class Console:
                 break
             a = s["agents"][name]
             work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
-            on = self.focus == "team" and i == self.sel["team"]
+            on = self.cur == len(items) + i
             base = curses.color_pair(SEL) if on else 0
             if on:
                 sc.fill(y, base, 0, left_w)
@@ -600,11 +616,13 @@ class Console:
         if wide:
             for yy in range(top - 1, bottom):
                 sc.put(yy, left_w, "│", curses.color_pair(DIM_PAIR))
-        sc.rule(fy - 1, fx, fw, "FEED (live)", self.title_attr("feed"))
+        sc.rule(fy - 1, fx, fw, "FEED (live)", curses.A_BOLD)
         p = Paint(False)
-        rows = [(ev, d) for ev in self.data.evs for d in [describe(ev, p)] if d]
+        rows = [(ev, d) for ev in self.data.evs if not (ev["kind"] == "msg" and ev.get("to"))  # notes between agents
+                for d in [describe(ev, p)] if d]
         space = bottom - fy
-        start = max(0, len(rows) - space - self.sel["feed"])
+        self.feed_off = min(self.feed_off, max(0, len(rows) - space))
+        start = max(0, len(rows) - space - self.feed_off)
         from .util import parse_iso
         for i, (ev, (sym, color, text)) in enumerate(rows[start:start + space]):
             yy = fy + i
@@ -619,24 +637,17 @@ class Console:
             attr = curses.color_pair(3) | curses.A_BOLD if ev["kind"] == "accept" else (
                 curses.color_pair(DIM_PAIR) if color == 2 else 0)
             sc.put(yy, xx, text, attr, fx + fw - xx)
-        if self.sel["feed"]:
-            sc.put(bottom - 1, fx + fw - 22, f" ↓ {self.sel['feed']} newer below ", curses.color_pair(KEY))
+        if self.feed_off:
+            sc.put(bottom - 1, fx + fw - 24, " PgDn: newer below ", curses.color_pair(KEY))
         # status and footer
         if self.status and time.time() - self.status_at < 12:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-        pane = {"waiting": [("Enter", "open"), ("↑↓", "select")],
-                "team": [("Enter", "open agent"), ("↑↓", "select"), ("r", "restart"), ("L", "make lead")],
-                "feed": [("↑↓", "scroll")]}[self.focus]
-        common = [("?", "help"), ("q", "quit"), ("/", "commands"), ("n", "next step"), ("t", self.unit()),
-                  ("s" if not self.data.agents_up else "x", "start" if not self.data.agents_up else "stop"),
-                  ("a", "add agent"), ("p", "message"), ("Tab", "pane")]
-        sc.keys(h - 1, 0, pane + common)
+        running = self.data.agents_up
+        sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit()), ("x" if running else "s", "stop" if running else "start"),
+                           ("/", "more"), ("?", "help"), ("q", "quit")])
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
-
-    def title_attr(self, pane):
-        return (curses.color_pair(ACCENT) | curses.A_BOLD) if self.focus == pane else curses.A_BOLD
 
     # ---- full-screen views
     def page(self, title, lines, keys=(), live=None):
@@ -904,37 +915,19 @@ class Console:
             self.act("succession", "succession", *order)
 
     def palette(self):
-        unit = self.unit()
         cmds = [
-            ("next", "Next step", "do what the NEXT box suggests"),
-            ("task", f"New {unit}", "file work for the agents"),
-            ("start", "Start the agents", "launch them (resumes where they were)"),
-            ("stop", "Stop the agents", "their work stays in the ledger"),
-            ("attach", "Show the agents' terminals", "their tmux session (Ctrl-b d comes back)"),
             ("add", "Add an agent", "a new member of the team"),
-            ("post", "Message every agent", "appears in their next session"),
+            ("post", "Message every agent", "they see it in their next session"),
             ("lead", "Change the lead", "who accepts or rejects work"),
-            ("order", "Set the succession order", "who leads if the lead stops"),
-            ("status", "Full status", "everything, as text"),
+            ("order", "Succession order", "who leads if the lead stops"),
+            ("trust", "Trust or untrust an agent", "untrusted agents never lead"),
             ("history", "Accepted versions", "what each version added"),
-            ("plain", "Any arpp command ...", "type it, e.g. show v2"),
-            ("help", "Help", "how this screen works"),
-            ("quit", "Quit", "the agents keep running"),
+            ("plain", "Run an arpp command", "e.g. show v2"),
         ]
         what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds])
         if not what:
             return
-        if what == "next":
-            self.run_next()
-        elif what == "task":
-            self.add_task()
-        elif what == "start":
-            self.start_agents()
-        elif what == "stop":
-            self.stop_agents()
-        elif what == "attach":
-            self.suspend(attach_tmux)
-        elif what == "add":
+        if what == "add":
             self.add_agent()
         elif what == "post":
             self.post()
@@ -942,9 +935,12 @@ class Console:
             self.choose_lead()
         elif what == "order":
             self.succession()
-        elif what == "status":
-            _, out = run_arpp("--as", self.me or self.holder(), "status", "--full")
-            self.page("status", out.splitlines())
+        elif what == "trust":
+            s = self.data.s
+            who = self.dlg.choose("Trust or untrust", [(n, n, "untrusted: never leads" if n in s["untrusted"]
+                                                        else "trusted") for n in self.team()], filter_=False)
+            if who:
+                self.trust(who)
         elif what == "history":
             self.history()
         elif what == "plain":
@@ -954,10 +950,6 @@ class Console:
                 argv = shlex.split(text)
                 _, out = run_arpp(*(["--as", self.me] if self.me and "--as" not in argv else []), *argv)
                 self.page(f"arpp {text}", out.splitlines() or ["(no output)"])
-        elif what == "help":
-            self.help()
-        elif what == "quit":
-            raise KeyboardInterrupt
 
     def history(self):
         s = self.data.s
@@ -975,26 +967,19 @@ class Console:
         unit = self.unit()
         self.page("how this works", [
             "▌ The idea",
-            f"  Agents take {unit}s from the backlog, change the code in their own copy, check it, and hand the",
-            "  result to the lead. The lead (you, or an agent) accepts it as the next version or rejects it.",
+            f"  Agents take {unit}s from the backlog, change the code in their own copy, check it and hand it to",
+            "  the lead, who accepts it as the next version or rejects it.",
             "",
             "▌ The screen",
-            "  NEXT      what needs you now; press the key shown on its right.",
-            "  WAITING   finished work for the lead. Enter opens it: the plan, the reviews and the diff,",
-            "            then a accepts, r rejects, o accepts despite a missing review (the reason is kept).",
-            "  TEAM      every agent: ● running here, ○ not running, ⚠ stalled; its current work.",
-            "            Enter shows what it did lately and its terminal, live.",
-            "  FEED      everything that happens, newest at the bottom.",
+            "  NEXT      what needs you now, and the key that does it.",
+            "  WAITING   finished work. Enter shows the plan, reviews and diff; a accepts, r rejects.",
+            "  TEAM      the agents: ● running, ○ stopped, ⚠ stalled. Enter shows what one does, live.",
+            "  FEED      everything that happens; PgUp / PgDn scroll it.",
             "",
             "▌ Keys",
-            f"  n  next step        t  new {unit}         s / x  start / stop the agents",
-            "  a  add an agent     p  message everyone   L  change the lead      r  restart an agent",
-            "  Tab  switch pane    ↑↓  select           Enter  open             /  every command",
-            "  q  quit (the agents keep running; `arpp` brings you back here)",
+            f"  ↑↓ select   Enter open   t new {unit}   s / x start / stop the agents   / more   q quit",
             "",
-            "▌ Tips",
-            "  Agents read program.md and roles/<role>.md in the project: that is where you shape how they",
-            "  work. Keep them short. Settings are in arpp.toml.",
+            "  Agents follow program.md and roles/<role>.md in the project: edit those to shape how they work.",
         ])
 
     def run_next(self):
@@ -1014,32 +999,24 @@ class Console:
             self.scr.refresh()
             self.data.slow_refresh(force=True)
 
-    def open_selected(self):
-        if self.focus == "waiting":
-            items = self.waiting()
-            if items:
-                self.open_item(items[min(self.sel["waiting"], len(items) - 1)][0])
-            else:
-                self.say("nothing is waiting yet")
-        elif self.focus == "team":
-            team = self.team()
-            if team:
-                self.open_agent(team[min(self.sel["team"], len(team) - 1)])
+    def entries(self):
+        return [("item", it[0]) for it in self.waiting()] + [("agent", n) for n in self.team()]
+
+    def selected(self):
+        e = self.entries()
+        return e[min(self.cur, len(e) - 1)] if e else (None, None)
 
     def key(self, k):
-        n = {"waiting": len(self.waiting()), "team": len(self.team())}
-        if k == "\t":
-            self.focus = self.PANES[(self.PANES.index(self.focus) + 1) % 3]
-        elif k == curses.KEY_BTAB:
-            self.focus = self.PANES[(self.PANES.index(self.focus) - 1) % 3]
-        elif k in (curses.KEY_UP, curses.KEY_DOWN):
-            d = -1 if k == curses.KEY_UP else 1
-            if self.focus == "feed":
-                self.sel["feed"] = max(0, self.sel["feed"] - d)
-            elif n[self.focus]:
-                self.sel[self.focus] = max(0, min(n[self.focus] - 1, self.sel[self.focus] + d))
+        kind, what = self.selected()
+        if k in (curses.KEY_UP, curses.KEY_DOWN):
+            self.cur = max(0, min(len(self.entries()) - 1, self.cur + (-1 if k == curses.KEY_UP else 1)))
+        elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            self.feed_off = max(0, self.feed_off + (10 if k == curses.KEY_PPAGE else -10))
         elif k in ENTER:
-            self.open_selected()
+            if kind == "item":
+                self.open_item(what)
+            elif kind == "agent":
+                self.open_agent(what)
         elif k == "n":
             self.run_next()
         elif k == "t":
@@ -1053,22 +1030,15 @@ class Console:
         elif k == "p":
             self.post()
         elif k == "L":
-            if self.focus == "team" and self.team():
-                self.take_lead(self.team()[min(self.sel["team"], n["team"] - 1)])
-            else:
-                self.choose_lead()
-        elif k == "r" and self.focus == "team" and self.team():
-            self.restart(self.team()[min(self.sel["team"], n["team"] - 1)])
+            self.take_lead(what) if kind == "agent" else self.choose_lead()
         elif k in ("/", ":"):
             self.palette()
         elif k == "?":
             self.help()
         elif k in ("q", "Q"):
             raise KeyboardInterrupt
-        elif k == curses.KEY_RESIZE:
-            pass
         elif isinstance(k, str) and k.isprintable():
-            self.say(f"'{k}' does nothing here; the bottom line shows the keys, ? explains them")
+            self.say(f"'{k}' does nothing here; ? lists the keys")
 
     def loop(self):
         self.scr.timeout(500)
@@ -1149,8 +1119,8 @@ class Picker:
                 "n", "new project"
         else:
             cur = self.items[self.sel]
-            lines = [f"{Path(cur[0]).name}: " + ("its agents are running. Enter opens its console." if cur[2]
-                     else "its agents are stopped. Enter opens its console, s starts them.")]
+            lines = [f"{Path(cur[0]).name}: " + ("its agents are running." if cur[2] else "its agents are stopped.")
+                     + " Enter opens it."]
             key, label = "Enter", "open it"
         sc.put(1, 0, "╭─ NEXT " + "─" * (w - 9) + "╮", curses.color_pair(ACCENT))
         sc.put(1, 3, "NEXT", curses.color_pair(ACCENT) | curses.A_BOLD)
@@ -1188,9 +1158,8 @@ class Picker:
         if self.status and time.time() - self.status_at < 12:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-        keys = ([("Enter", "open"), ("s", "start"), ("x", "stop"), ("a", "show agents"), ("w", "watch")]
-                if self.items else []) + [("n", "new project"), ("j", "join one")] + \
-            ([("f", "forget")] if self.items else []) + [("q", "quit")]
+        keys = ([("Enter", "open")] if self.items else []) + [("n", "new project"), ("j", "join one")] + \
+            ([("d", "remove from list")] if self.items else []) + [("q", "quit")]
         sc.keys(h - 1, 0, keys)
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
@@ -1314,21 +1283,9 @@ class Picker:
                             self.outside(lambda: sessions.join_project(line, folder or None))
                 elif cur and k in ENTER:
                     self.outside(lambda: sessions.arpp_in(cur[0], "console"))
-                elif cur and k == "s":
-                    _, out = capture(sessions.start, cur[0])
-                    self.say(out.strip().splitlines()[-1] if out.strip() else "started", 2)
-                    self.load()
-                elif cur and k == "x":
-                    if self.dlg.confirm("Stop", f"Stop the agents of {Path(cur[0]).name}? Their work is kept.", "stop"):
-                        _, out = capture(sessions.stop, cur[0], cur[1])
-                        self.say(out.strip().splitlines()[0] if out.strip() else "stopped", 2)
-                        self.load()
-                elif cur and k == "a":
-                    self.outside(lambda: sessions.attach(cur[1]))
-                elif cur and k == "w":
-                    self.outside(lambda: sessions.arpp_in(cur[0], "watch"))
-                elif cur and k == "f":
-                    if self.dlg.confirm("Forget", f"Take {Path(cur[0]).name} off this list? Its files stay.", "forget"):
+                elif cur and k == "d":
+                    if self.dlg.confirm("Remove from the list", f"Take {Path(cur[0]).name} off this list? "
+                                                                f"Its files and agents are untouched.", "remove"):
                         reg = sessions.load()
                         reg.pop(cur[0], None)
                         sessions.save(reg)
