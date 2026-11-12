@@ -7,7 +7,9 @@ Haiku 5.5"). A project can add or correct scores in arpp.toml:
     [models]
     "my-local-model" = 31.0
 
-An agent's model is its [[agents]] `model = "..."`, or the --model / -m its runtime command names.
+An agent's model is its [[agents]] `model = "..."`, or the --model / -m its runtime command names,
+or else the default its CLI is set to (~/.codex/config.toml, ~/.claude/settings.json,
+~/.gemini/settings.json). Ranking is by that model's own score, never by who makes it.
 """
 import json
 import re
@@ -32,14 +34,62 @@ def tokens(name):
     return tuple(t for t in re.split(r"[^a-z0-9]+", name) if t)
 
 
-def model_of(cfg, name):
-    """The model id an agent runs, or ""."""
+# what the CLIs' short model names mean today
+ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+           "fable": "claude-fable-5-1", "default": ""}
+VENDOR = {"claude": "Claude", "codex": "GPT", "gemini": "Gemini"}
+_defaults = {}
+
+
+def cli_default(tool):
+    """The model a CLI uses when none is named, from its own settings, or ""."""
+    if tool in _defaults:
+        return _defaults[tool]
+    home, model = Path.home(), ""
+    try:
+        if tool == "codex":
+            import tomllib
+            model = tomllib.loads((home / ".codex" / "config.toml").read_text()).get("model", "")
+        elif tool == "claude":
+            model = json.loads((home / ".claude" / "settings.json").read_text()).get("model", "")
+        elif tool == "gemini":
+            model = (json.loads((home / ".gemini" / "settings.json").read_text()).get("model") or {}).get("name", "")
+    except (OSError, ValueError, AttributeError):
+        model = ""
+    model = str(model or "").split("[")[0]
+    _defaults[tool] = ALIASES.get(model, model)
+    return _defaults[tool]
+
+
+def tool_of(command):
+    return Path(command.split()[0]).name if command.split() else ""
+
+
+def model_of(cfg, name, default=True):
+    """The model id an agent runs, or "". default: fall back to its CLI's configured default."""
     entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
     if entry.get("model"):
-        return entry["model"]
+        return ALIASES.get(entry["model"], entry["model"])
     command = cfg["runtimes"].get(entry.get("runtime", ""), "")
     m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", command)
-    return m.group(1).strip("'\"") if m else ""
+    if m:
+        return ALIASES.get(m.group(1).strip("'\""), m.group(1).strip("'\""))
+    return cli_default(tool_of(command)) if default else ""
+
+
+def model_id(tool, name):
+    """The id a CLI takes for a benchmark name: "Claude Opus 5.5" -> claude-opus-5-5, "GPT-6.1 Sol" -> gpt-6.1-sol."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", name.lower()).strip("-")
+    return slug.replace(".", "-") if tool == "claude" else slug
+
+
+def choices(tool):
+    """[(model id, benchmark name, score)] a CLI can run, best first."""
+    vendor = VENDOR.get(tool)
+    if not vendor:
+        return []
+    rows = [(model_id(tool, n), n, v) for n, v in table()["scores"].items() if n.split()[0].startswith(vendor)]
+    return sorted(rows, key=lambda r: -r[2])
 
 
 def score(cfg, model):

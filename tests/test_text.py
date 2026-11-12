@@ -59,5 +59,19 @@ class CliLogin(unittest.TestCase):
             clis._cache.clear()
 
 
+class Models(unittest.TestCase):
+    def test_ids_and_choices_follow_the_actual_model(self):
+        from arpp.core import models
+        self.assertEqual(models.model_id("claude", "Claude Opus 5.5"), "claude-opus-5-5")
+        self.assertEqual(models.model_id("codex", "GPT-6.1 Sol"), "gpt-6.1-sol")
+        picks = models.choices("codex")
+        self.assertTrue(picks and all(n.startswith("GPT") for _, n, _ in picks))
+        self.assertEqual([v for *_, v in picks], sorted((v for *_, v in picks), reverse=True))
+        cfg = {"agents": [{"name": "a", "runtime": "c", "model": "sonnet"}], "runtimes": {"c": "claude {prompt_q}"},
+               "models": {}}
+        self.assertEqual(models.model_of(cfg, "a"), "claude-sonnet-5-5")
+        self.assertEqual(models.score(cfg, models.model_of(cfg, "a"))[1], "Claude Sonnet 5.5")
+
+
 if __name__ == "__main__":
     unittest.main()

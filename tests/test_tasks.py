@@ -335,7 +335,7 @@ class Tasks(unittest.TestCase):
         text = re.sub(r"\x1b(\[[0-9;?]*[A-Za-z]|[()][0-9A-Za-z]|[=>])", "", out.decode(errors="replace"))
         self.assertTrue(done, "the console didn't quit on Esc:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
-        for bit in ("NEXT", "TEAM", "WAITING FOR YOUR DECISION", "FEED", "how this works", "does nothing here",
+        for bit in ("YOUR TURN", "TEAM", "PROGRESS", "FEED", "How it works", "does nothing here",
                     "Commands", "Add an agent", "tasks ·", "MANUAL"):
             self.assertIn(bit, text)
 
