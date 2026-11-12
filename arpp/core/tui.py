@@ -1064,11 +1064,29 @@ class Console:
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
 
+    def style(self, name):
+        """curses attributes for a style name: acc, dim, ok, bad, warn, bold, head, key, c<ANSI>, agent:<name>."""
+        if isinstance(name, int):
+            return curses.color_pair(ANSI.get(name, 0)) if name else 0
+        attr = 0
+        for part in (name or "").split("+"):
+            if part.startswith("agent:"):
+                attr |= curses.color_pair(agent_pair(part[6:])) | curses.A_BOLD
+            elif part.startswith("c") and part[1:].isdigit():
+                attr |= curses.color_pair(ANSI.get(int(part[1:]), 0))
+            else:
+                attr |= {"acc": curses.color_pair(ACCENT), "dim": curses.color_pair(DIM_PAIR),
+                         "ok": curses.color_pair(2), "bad": curses.color_pair(1), "warn": curses.color_pair(3),
+                         "bold": curses.A_BOLD, "head": curses.color_pair(ACCENT) | curses.A_BOLD,
+                         "key": curses.color_pair(KEY) | curses.A_BOLD, "alert": curses.color_pair(1) | curses.A_REVERSE
+                         | curses.A_BOLD}.get(part, 0)
+        return attr
+
     # ---- full-screen views
-    def page(self, title, lines, keys=(), live=None):
+    def page(self, title, lines, keys=(), live=None, follow=None):
         """A scrollable view. keys: [(key, label)] that close it and are returned. live: () -> lines, refreshed."""
         sc = self.sc
-        top, follow = 0, live is not None
+        top, follow = 0, (live is not None) if follow is None else follow
         self.scr.timeout(1000 if live else -1)
         self.scr.redrawwin()
         try:
@@ -1077,11 +1095,11 @@ class Console:
                     with contextlib.suppress(Exception):
                         lines = live()
                 lines = [x for item in lines for x in (
-                    [item] if str(item).startswith(DIFF) else str(item).split("\n"))]
+                    [item] if isinstance(item, list) or str(item).startswith(DIFF) else str(item).split("\n"))]
                 h, w = sc.size
                 wrapped = []                      # long lines wrap (indented) instead of running off the screen
                 for ln in lines:
-                    if ln.startswith(DIFF) or len(ln) <= w - 3:
+                    if isinstance(ln, list) or ln.startswith(DIFF) or len(ln) <= w - 3:
                         wrapped.append(ln)
                         continue
                     pad = len(ln) - len(ln.lstrip())
@@ -1098,6 +1116,13 @@ class Console:
                 sc.fill(0, curses.color_pair(BAR))
                 sc.put(0, 1, title, curses.color_pair(BAR) | curses.A_BOLD)
                 for i, ln in enumerate(lines[top:top + body]):
+                    if isinstance(ln, list):          # styled segments: [(text, style), ...]
+                        x = 1
+                        for text, style in ln:
+                            if x >= w - 1:
+                                break
+                            x = sc.put(1 + i, x, clip(text, w - 1 - x), self.style(style))
+                        continue
                     if ln.startswith(DIFF):
                         kind, text = ln[1:2], ln[2:]
                         style = {"F": curses.color_pair(FILEBAR) | curses.A_BOLD, "A": curses.color_pair(ADDED),
@@ -1353,70 +1378,117 @@ class Console:
 
         def lines():
             self.data.refresh()
-            width = max(30, self.sc.size[1] - 28)
-            out = []
-            for ev, (sym, _, text) in self.feed_rows(full=True):
+            width = max(30, self.sc.size[1] - 30)
+            out, prev_when, prev_agent, prev_day = [], None, None, None
+            for ev, (sym, color, text) in self.feed_rows(full=True):
                 try:
-                    when = parse_iso(ev["ts"]).astimezone().strftime("%d %b %H:%M")
+                    stamp = parse_iso(ev["ts"]).astimezone()
+                    day, when = stamp.strftime("%A %d %B"), stamp.strftime("%H:%M")
                 except (KeyError, ValueError):
-                    when = "--"
+                    day, when = prev_day, "--:--"
+                if day != prev_day:
+                    out += ([[]] if out else []) + [[("▌ ", "acc"), (day or "", "head")]]
+                    prev_when = prev_agent = None
                 parts = wrap(text, width)
-                out.append(f"{when}  {ev['agent'][:8]:<8} {sym} {parts[0]}")
-                out += [" " * 23 + p for p in parts[1:]]
+                new_agent = ev["agent"] != prev_agent or when != prev_when
+                style = "warn+bold" if ev["kind"] == "accept" else "dim" if color == 2 else ""
+                out.append([(f"  {when if when != prev_when else '':<7}", "dim"),
+                            (f"{ev['agent'][:10] if new_agent else '':<11}", f"agent:{ev['agent']}"),
+                            (f"{sym or ' '} ", color), (parts[0], style)])
+                out += [[(" " * 22, ""), (p, style)] for p in parts[1:]]
+                prev_when, prev_agent, prev_day = when, ev["agent"], day
             return out or ["nothing has happened yet"]
         self.page("feed · live", lines(), live=lines)
 
     def open_agent(self, name):
-        from .commands.watch import Paint, line
+        from .commands.watch import Paint
         from .paths import ROOT, tmux_session_for
-        s = self.data.s
-        a = s["agents"][name]
+        a = self.data.s["agents"][name]
         target = f"{tmux_session_for(ROOT)}:{agent_window(name)}"
-        p = Paint(False)
 
         def lines():
+            from .commands.watch import describe
+            from .models import cost_text, model_of, score
+            from .state import CLOSED
+            from .util import parse_iso
             self.data.refresh()
-            mine = [x for x in (line(ev, p) for ev in self.data.evs if ev["agent"] == name) if x][-12:]
+            s = self.data.s
             runtime, model, command, how = runtime_of(self.cfg, name)
-            from .models import cost_text, model_of
             tool = clis.tool_of(command)
             ok, login_text = clis.check(tool)
-            pinned = model_of(self.cfg, name, default=False)
-            head = [f"▌ {name}  ·  {a['role']}" + ("  ·  ♛ the lead" if name == self.holder() else "")]
             real = tool not in ("", "echo")
-            if name in s["stalled"] and real:
-                head += ["", "  ⚠ STALLED: its CLI exited right away 3 times in a row, so it was stopped.",
-                         f"    Usually {tool} isn't logged in or installed ({login_text}), or its command",
-                         "    is wrong. s starts it again (and checks the login first).", ""]
-            elif name in s["stalled"]:
-                head += ["", "  ⚠ STALLED: its sessions kept ending, so it was stopped. It runs nothing (manual),",
-                         "    so nothing is lost: s starts it again.", ""]
-            head += [f"  CLI      {tool or 'none'} ({runtime or '?'}): {how}",
-                     (f"  model    {model or 'unknown'}" + ("" if pinned or not model else f" ({tool}'s default)")
-                      + "   · M changes it") if real else "  model    none",
-                     f"  score    {score_text(self.cfg, name)} on Terminal-Bench 4.0 (Vals AI)"
-                     if score_text(self.cfg, name) else "  score    unknown for this model, so it ranks last",
-                     f"  cost     {cost_text(model)} on that benchmark (a relative price, not your bill)"
-                     if cost_text(model) else "  cost     unknown",
-                     f"  login    {login_text}",
-                     f"  command  {command.replace('{prompt_q}', '<its prompt>')}" if command else "",
-                     "", "▌ What it did lately"]
-            head += ["  " + x for x in mine] or ["  nothing yet"]
+            running = agent_window(name) in self.data.windows
+            where = next((e.get("host") for e in self.data.evs if e["kind"] == "connected" and e["agent"] == name), None)
+            stalled = name in s["stalled"]
+            state = ("⚠ stalled", "bad+bold") if stalled else ("● running", "ok+bold") if running else \
+                (f"● on {where}", "ok+bold") if where else ("○ stopped", "dim")
+            head = [[(f" {name} ", f"agent:{name}+bold"), ("  ", ""), (a["role"], "dim")]
+                    + ([("   ♛ lead", "warn+bold")] if name == self.holder() else []) + [("   ", ""), state], []]
+            if stalled:
+                why = (f"Its CLI exited right away 3 times in a row, so it was stopped. Usually {tool} isn't logged "
+                       f"in or installed ({login_text}), or its command is wrong." if real else
+                       "Its sessions kept ending, so it was stopped. It runs nothing (manual), so nothing is lost.")
+                head += [[(" STALLED ", "alert"), ("  " + why, "bad")],
+                         [("           s", "key"), (" starts it again" + (", checking the login first" if real else ""),
+                                                    "dim")], []]
+
+            def row(label, value, vstyle="", note="", nstyle="dim"):
+                return [(f"  {label:<10}", "dim"), (f"{value:<26}" if note else value, vstyle)] + \
+                    ([("  " + note, nstyle)] if note else [])
+            value, bench = score(self.cfg, model) if model else (None, None)
+            pinned = model_of(self.cfg, name, default=False)
+            if real:
+                head.append(row("model", bench or model or "unknown", "bold",
+                                ("" if pinned else f"{tool}'s default · ") + "M changes it"))
+                head.append(row("score", f"{value:.0f}%" if value is not None else "unknown",
+                                ("ok" if value >= 50 else "warn" if value >= 30 else "bad") if value is not None
+                                else "dim", "Terminal-Bench 4.0 (Vals AI)" + (", so it ranks last" if value is None else "")))
+                head.append(row("cost", cost_text(model) or "unknown", "",
+                                "on that benchmark: a relative price, not your bill"))
+                head.append(row("login", ("✓ " if ok else "✗ " if ok is False else "? ") + login_text,
+                                "ok" if ok else "bad" if ok is False else "dim", "K sets an API key"))
+            head.append(row("CLI", f"{tool or 'none'}", "bold", f"runtime {runtime or '?'} in arpp.toml"))
+            kind = ("runs nothing" if not real else "fresh session per task" if how.startswith("a fresh")
+                    else "one interactive session")
+            head.append(row("session", kind, "", "" if kind != "one interactive session" else
+                            "it may stop to ask you something: answer in its terminal"))
+            if command:
+                head.append(row("command", command.replace("{prompt_q}", "<its prompt>"), "dim"))
+            work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
+            head.append(row("work", f"{len(work)} open" if work else "nothing open", "bold" if work else "dim"))
+            head += [[("            · ", "dim"), (x, "")] for x in work]
+            head += [[], [("▌ ", "acc"), ("Recently", "head")]]
+            p = Paint(False)
+            prev = None
+            mine = [(ev, d) for ev in self.data.evs if ev["agent"] == name for d in [describe(ev, p)] if d][-14:]
+            for ev, (sym, color, text) in mine:
+                try:
+                    when = parse_iso(ev["ts"]).astimezone().strftime("%H:%M")
+                except (KeyError, ValueError):
+                    when = "--:--"
+                head.append([(f"  {when if when != prev else '':<7}", "dim"), (f"{sym or ' '} ", color),
+                             (text, "warn+bold" if ev["kind"] == "accept" else "dim" if color == 2 else "")])
+                prev = when
+            if not mine:
+                head.append([("  nothing yet", "dim")])
             out = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", target, "-S", "-60"],
                                  capture_output=True, text=True)
+            head += [[]]
             if out.returncode == 0:
                 term = [x.rstrip() for x in out.stdout.splitlines()]
                 while term and not term[-1]:
                     term.pop()
-                head += ["", f"▌ Its terminal right now (tmux {target}; live)"] + ["  " + x for x in term[-40:]]
+                head += [[("▌ ", "acc"), ("Its terminal", "head"), (f"   live · tmux {target}", "dim")]]
+                head += ["  " + x for x in term[-15:]]
             else:
-                head += ["", "▌ Its terminal", "  not running on this machine (s starts the agents here)"]
+                head += [[("▌ ", "acc"), ("Its terminal", "head")],
+                         [("  not running here", "dim")] + ([("   s", "key"), (" starts it", "dim")] if not where else [])]
             return head
         running = agent_window(name) in self.data.windows
         k = self.page(f"agent {name}", lines(), ([("x", "stop it"), ("r", "restart")] if running else
                                                  [("s", "start it")]) + [("M", "model"), ("K", "API key"),
                                                                          ("l", "make lead"), ("d", "remove")],
-                      live=lines)
+                      live=lines, follow=False)
         if k in ("l", "L"):
             self.take_lead(name)
         elif k == "M":
