@@ -182,6 +182,7 @@ class Tasks(unittest.TestCase):
         self.assertIn("asked for a review: bob, rita", out)                          # reviewers hear at once
         self.assertIn(f"please review {exp}", self.arpp("rita", "status"))
         self.assertIn("(needs a review first", self.arpp("lead", "status"))          # the lead isn't tempted early
+        self.assertIn("plan the next work", self.arpp("lead", "next", "--wait", "0"))  # works while it waits
         self.assertIn("Nothing for lead after waiting 0 s", self.arpp("lead", "next", "--wait", "0"))   # needs a review
         review = self.arpp("rita", "next")
         self.assertIn(f"review {exp} by alice", review)
@@ -377,13 +378,25 @@ class Tasks(unittest.TestCase):
         self.assertIn("Nothing for alice", self.arpp("alice", "next", "--wait", "0"))   # not again within the hour
         self.assertIn("the backlog is empty and nothing is in progress", self.arpp("lead", "next", "--wait", "0"))
 
+    def test_researchers_look_first_and_the_lead_keeps_the_backlog_stocked(self):
+        self.arpp("rae", "join", "--role", "researcher")
+        self.arpp("lead", "task", "add mul()", "--area", "features")
+        out = self.arpp("rae", "next", "--wait", "0")
+        self.assertIn("look for missing work: you are a researcher", out)
+        self.assertIn("#1 features: add mul()", out)                          # what's on the backlog already
+        self.assertIn("task #1 (features)", self.arpp("rae", "next"))        # then she takes a task
+        out = self.arpp("lead", "next", "--wait", "0")                       # nothing to decide, backlog low
+        self.assertIn("the backlog is running low: plan the next work", out)
+        self.assertIn("the team: alice (normal), bob (normal), rae (normal)", out)
+
     def test_a_task_that_fails_twice_is_stuck_and_goes_to_the_lead(self):
         self.arpp("lead", "task", "say hello", "--area", "chat")
         for agent in ("alice", "bob"):
             self.arpp(agent, "start", f"{agent}-hello", "--task", "1")
             self.arpp(agent, "reject", f"{agent}-hello", "not a code change", "--lesson", "nothing to build")
         out = self.arpp("alice", "next", "--wait", "0")
-        self.assertNotIn("say hello", out)                                   # no longer handed out
+        self.assertNotIn("started it for you", out)                          # no longer handed out
+        self.assertIn("find work yourself", out)                             # alice looks for other work instead
         out = self.arpp("lead", "next", "--wait", "0")
         self.assertIn("task #1 (chat) failed 2 times and is no longer handed out", out)
         self.assertIn("arpp task --drop 1", out)
@@ -436,8 +449,12 @@ class Tasks(unittest.TestCase):
         out = self.arpp("alice", "next")
         exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
         self.arpp("alice", "reject", exp, "blocked: no links yet", "--lesson", "needs links first")
-        self.assertIn("Nothing for alice after waiting 0 s", self.arpp("alice", "next", "--wait", "0"))  # same version
-        self.assertIn("Nothing for bob", self.arpp("bob", "next", "--wait", "0"))          # for anyone
+        out = self.arpp("alice", "next", "--wait", "0")                    # same version: not handed out again;
+        self.assertIn("find work yourself", out)                             # alice looks for missing work once
+        self.assertIn("alice-escape-link-hrefs: needs links first", out)     # (with what the ledger taught)
+        self.assertIn("Nothing for alice after waiting 0 s", self.arpp("alice", "next", "--wait", "0"))   # then waits
+        self.assertIn("find work yourself", self.arpp("bob", "next", "--wait", "0"))    # bob too, once
+        self.assertIn("Nothing for bob", self.arpp("bob", "next", "--wait", "0"))          # then he waits
         # once something else is accepted, it may be possible: it is handed out again
         self.arpp("bob", "start", "bob-x", "--title", "fix sub", "--area", "arithmetic")
         self.edit("bob", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
@@ -455,7 +472,7 @@ class Tasks(unittest.TestCase):
         self.assertIn("posted to carl, rita", self.arpp("alice", "post", "--to", "reviewer", "please review x"))
         self.assertIn("please review x", self.arpp("rita", "status"))
         self.assertIn("posted to lead", self.arpp("alice", "post", "--to", "lead", "hi"))
-        self.assertIn("roles: lead, developer, reviewer", self.arpp("alice", "post", "--to", "nobody", "hi", ok=False))
+        self.assertIn("roles: lead, developer, researcher, reviewer", self.arpp("alice", "post", "--to", "nobody", "hi", ok=False))
         # help knows roles and program.md; usage errors say where the options are
         (self.dir / "roles").mkdir()
         (self.dir / "roles" / "developer.md").write_text("# Role: developer\nship it\n")

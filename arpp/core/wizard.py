@@ -67,6 +67,7 @@ def toml_str(text):
 
 def write_config(d, a):
     team = [("lead", "lead")] + [(n, a.worker_role) for n in NAMES[:a.workers]] + \
+        [(n, "researcher") for n in ["rae", "rex", "ria", "rob"][:a.researchers or 0]] + \
         ([("rita", "reviewer")] if a.reviewer else [])
     L = ["# arpp.toml, written by `arpp new`. The human edits this (and program.md and roles/); agents never do.", "",
          "[project]", f'kind = "{a.kind}"', "", "[goal]", f"statement = {toml_str(a.goal)}",
@@ -115,6 +116,7 @@ def new_project(argv=None):
     ap.add_argument("--dev", help="research: dev fixtures, comma-separated")
     ap.add_argument("--holdout", help="research: holdout fixtures, comma-separated")
     ap.add_argument("--workers", type=int)
+    ap.add_argument("--researchers", type=int, help="tasks: agents that look for missing work first")
     ap.add_argument("--reviewer", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--runtime")
     ap.add_argument("--yes", action="store_true", help="take the default for everything not given")
@@ -151,6 +153,9 @@ def new_project(argv=None):
         a.worker_role = "researcher"
     if a.workers is None:
         a.workers = int(ask(f"How many {a.worker_role}s?", "2", yes=y) or 2)
+    if a.researchers is None:
+        a.researchers = 0 if a.kind != "tasks" else int(
+            ask("How many researchers (they look for missing work first, then do tasks)?", "0", yes=y) or 0)
     if a.reviewer is None:
         a.reviewer = ask("A reviewer that must approve every change?", "yes",
                          {"yes": "safer, slower", "no": "faster"}, yes=y) == "yes"

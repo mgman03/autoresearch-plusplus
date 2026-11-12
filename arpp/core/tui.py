@@ -504,6 +504,14 @@ def run_arpp(*argv):
     return capture(main, list(argv))
 
 
+ROLE_TEXT = {
+    "developer": "worker: does tasks first; files missing work when nothing suits it",
+    "researcher": "finds missing work in the goal and the ledger first; does tasks too",
+    "reviewer": "only reviews: approves changes or asks for fixes",
+    "analyst": "studies where results are weak; records ideas, changes no code",
+    "lead": "decides what is accepted",
+}
+
 DIFF = "\x01"                             # page() lines starting with this are drawn as a diff (see diff_lines)
 
 
@@ -1406,8 +1414,9 @@ class Console:
             self.say(f"{name} is already in the team", 1)
             return
         roles = self.cfg["roles"]
-        role = self.dlg.choose(f"{name}'s role", [(r, r, ", ".join(spec["can"])) for r, spec in roles.items()
-                                                  if "accept" not in spec["can"]], filter_=False)
+        role = self.dlg.choose(f"{name}'s role", [(r, r, ROLE_TEXT.get(r, ", ".join(spec["can"])))
+                                                  for r, spec in roles.items() if "accept" not in spec["can"]],
+                               filter_=False, start=next((r for r in ("developer", "researcher") if r in roles), None))
         if not role:
             return
         import re
@@ -1471,8 +1480,9 @@ class Console:
         if name in self.data.s["agents"]:
             self.say(f"{name} already exists; pick another name", 1)
             return
-        role = self.dlg.choose(f"{name}'s role", [(r, r, ", ".join(spec["can"])) for r, spec in self.cfg["roles"].items()
-                                                  if "accept" not in spec["can"]], filter_=False)
+        role = self.dlg.choose(f"{name}'s role", [(r, r, ROLE_TEXT.get(r, ", ".join(spec["can"])))
+                                                  for r, spec in self.cfg["roles"].items() if "accept" not in spec["can"]],
+                               filter_=False)
         if not role:
             return
         if not self.cfg["server"]["listen"]:
@@ -1898,13 +1908,20 @@ class Picker:
         workers = d.choose("New project 6/6 · the team: how many " +
                            ("developers?" if kind == "tasks" else "researchers?"),
                            [(str(n), str(n), "") for n in (1, 2, 3, 4, 6)], filter_=False, start="2")
+        researchers = "0"
+        if workers and kind == "tasks":
+            researchers = d.choose("And researchers? They look for missing work first, then do tasks.",
+                                   [(str(n), str(n), "") for n in (0, 1, 2)], filter_=False, start="0")
+            if researchers is None:
+                return
         reviewer = workers and d.choose("And a reviewer who must approve every change?", [
             ("yes", "yes", "safer, slower"), ("no", "no", "faster")], filter_=False)
         runtime = reviewer and d.choose("Which agent CLI runs them?",
                                         [(r, r, desc) for r, desc in RUNTIMES.items()], filter_=False)
         if not runtime:
             return
-        flags += ["--workers", workers, "--reviewer" if reviewer == "yes" else "--no-reviewer", "--runtime", runtime]
+        flags += ["--workers", workers, "--researchers", researchers,
+                  "--reviewer" if reviewer == "yes" else "--no-reviewer", "--runtime", runtime]
         if not d.confirm("Create it", f"{root}\n{kind} · goal: {summary}" + (f"\nreads: {', '.join(docs)}" if docs else "")
                          + f"\ncode in {target}/ · {workers} {'developers' if kind == 'tasks' else 'researchers'}"
                          f"{' + a reviewer' if reviewer == 'yes' else ''} · {runtime}", "create"):

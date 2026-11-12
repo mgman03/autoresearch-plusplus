@@ -225,6 +225,10 @@ def next_start(cfg, s, agent):
 
     stuck = [i for i in open_backlog(s).values() if len(i.get("tried", [])) >= STUCK_AFTER]
     from ..core.state import lease_holder
+    role = s["agents"][agent]["role"]
+    if role == "researcher" and ideas_due(s, agent) and not backlog_full(cfg, s):
+        return ideas_packet(cfg, s, agent, f"look for missing work: you are a researcher, and {s['accepted']} is "
+                                           "new to you.")
     if stuck and lease_holder(s, cfg) == agent:
         i = min(stuck, key=lambda i: i["n"])
         return "\n".join([f"NEXT for {agent}: task #{i['n']} ({i['area']}) failed {len(i['tried'])} times and is no "
@@ -273,33 +277,82 @@ def next_start(cfg, s, agent):
                                   f"`arpp reject {exp_id} \"<why>\" --lesson \"<one line>\"` puts it back; if other "
                                   f"work already does it, `arpp reject {exp_id} \"<why>\" --superseded-by <that id>` "
                                   f"closes the task as done."])
-    return None if any(len(i.get("tried", [])) < STUCK_AFTER for i in open_backlog(s).values()) \
-        else idle_ideas(cfg, s, agent)
-
-
-def idle_ideas(cfg, s, agent):
-    """Nothing on the backlog fits this agent: once an hour, ask it to find missing work itself."""
-    import datetime as dt
-    from ..core.ledger import append, events, locked
-    from ..core.state import lease_holder, tier_of
-    from ..core.util import now, parse_iso
-    if lease_holder(s, cfg) == agent:
-        return None                       # the lead plans the work instead (next_plan)
-    recent = now() - dt.timedelta(hours=1)
-    if any(e.get("agent") == agent and e["kind"] in ("idea", "idle_ask") and parse_iso(e["ts"]) > recent
-           for e in events()[-400:]):
+    lead = lease_holder(s, cfg) == agent
+    if not ideas_due(s, agent, ("idle_ask",) if lead else ("idea", "idle_ask")) or backlog_full(cfg, s):
         return None
+    if lead:
+        empty = not open_backlog(s) and not any(e["status"] not in CLOSED for e in s["experiments"].values())
+        why = ("the backlog is empty and nothing is in progress, so the team is waiting." if empty
+               else "nothing needs your decision, and the backlog is running low: plan the next work.")
+        return ideas_packet(cfg, s, agent, why)
+    return ideas_packet(cfg, s, agent, "nothing on the backlog fits you right now, so find work yourself.")
+
+
+def ideas_due(s, agent, kinds=("idea", "idle_ask")):
+    """Has `agent` not proposed work (or been asked to) since the last accepted version? Then it's its
+    turn: once per version. For the lead only being asked counts: filing a task doesn't mean it planned."""
+    from ..core.ledger import events
+    last_accept, last_mine = -1, -1
+    for k, e in enumerate(events()):
+        if e["kind"] in ("accept", "init", "rollback"):
+            last_accept = k
+        elif e.get("agent") == agent and e["kind"] in kinds:
+            last_mine = k
+    return last_mine < last_accept
+
+
+def backlog_full(cfg, s):
+    """Enough open work for the team already (two per worker): more proposals would only pile up."""
+    from ..core.state import open_backlog
+    workers = sum(1 for a in s["agents"].values() if not a["retired"] and not a["parent"]
+                  and "prereg" in cfg["roles"].get(a["role"], {}).get("can", []))
+    ready = [i for i in open_backlog(s).values() if len(i.get("tried", [])) < STUCK_AFTER]
+    return len(ready) >= 2 * max(1, workers)
+
+
+def ledger_digest(cfg, s):
+    """What the shared ledger says, for someone looking for missing work."""
+    from ..core.state import open_backlog
+    L = [f"  goal: {' '.join(cfg['goal']['statement'].split())}", f"  accepted: {s['accepted']}"]
+    done = [e for e in s["experiments"].values() if e["status"] == "accepted"][-6:]
+    if done:
+        L += ["  done so far:"] + [f"    {e['id']}: {clip(e.get('title', ''), 90)}" for e in done]
+    bad = [e for e in s["experiments"].values() if e["status"] == "rejected" and (e.get("lesson") or e.get("reason"))][-5:]
+    if bad:
+        L += ["  failed, with what was learned:"] + [f"    {e['id']}: {clip(e.get('lesson') or e.get('reason'), 110)}"
+                                                    for e in bad]
+    todo = sorted(open_backlog(s).values(), key=lambda i: i["n"])
+    if todo:
+        L += ["  already on the backlog (don't file these again):"] + [
+            f"    #{i['n']} {i['area']}: {clip(i['text'], 90)}" for i in todo[:12]]
+    return L
+
+
+def ideas_packet(cfg, s, agent, why):
+    """Find missing work in the ledger and the goal, and file it (sized). Recorded, so it comes once per version."""
+    from ..core.ledger import append, locked
+    from ..core.state import lease_holder, tier_of
     with locked():
         append("idle_ask", agent)
-    goal = " ".join(cfg["goal"]["statement"].split())
+    lead = lease_holder(s, cfg) == agent
     tier = tier_of(cfg, agent)
+    team = [f"{n} ({tier_of(cfg, n)})" for n, a in sorted(s["agents"].items())
+            if not a["retired"] and not a["parent"] and n != agent
+            and "prereg" in cfg["roles"].get(a["role"], {}).get("can", [])]
     size = {"strong": "hard or normal", "fast": "easy", "normal": "normal or easy"}[tier]
-    return "\n".join([f"NEXT for {agent}: nothing on the backlog fits you right now, so find work yourself.",
-                      f"  goal: {goal}", f"  accepted: {s['accepted']}", "",
-                      "Do: compare the goal (and the files it names) with the accepted code. File up to two "
-                      f"missing pieces of work that suit you ({size}): `arpp task \"<one line>\" --area <area> "
-                      "--size <easy|normal|hard> --details \"<how to tell it is done>\"`. Check `arpp search` first "
-                      "so you don't file what exists. Then run `arpp next` again."])
+    L = [f"NEXT for {agent}: {why}", *ledger_digest(cfg, s)]
+    if lead:
+        L += ["  the team: " + (", ".join(team) or "nobody yet"), "",
+              "Do: compare the goal (and the files it names) with what is done, and file the work that is still "
+              "missing as small, independent tasks: `arpp task \"<one line>\" --area <area> --size <easy|normal|hard> "
+              "--details \"<how to tell it is done>\"`. Hard ones go to strong models, easy ones to fast ones; "
+              "`--for <name>` gives one to a particular agent. If the goal is reached, say so: `arpp post \"<why>\"`."]
+    else:
+        L += ["", "Do: from the goal and the ledger above, find work that is missing (a gap, a follow-up to a failure, "
+              f"a weak spot) and file one to three tasks, preferably ones that suit you ({size}): `arpp task \"<one "
+              "line>\" --area <area> --size <easy|normal|hard> --details \"<how to tell it is done>\"`. `arpp search` "
+              "first, so you don't file what exists. Then `arpp next` again: it may give you one of them."]
+    return "\n".join(L)
 
 
 def next_plan(cfg, s, agent):
