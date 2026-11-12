@@ -19,6 +19,8 @@ their output captured. Used only on a real terminal; otherwise the line console 
 """
 import contextlib
 import curses
+
+from . import clis
 import io
 import locale
 import os
@@ -262,7 +264,7 @@ class Dialogs:
         nothing returns the query itself."""
         sel, query = next((i for i, o in enumerate(options) if o[0] == start), 0), ""
         width = min(self.sc.size[1] - 8, 100, max([len(lbl) + len(desc or "") + 6 for _, lbl, desc in options]
-                                                   + [40, len(title) + 6, len(help_) + 2]))
+                                                   + [40, len(title) + 6, *(len(x) + 2 for x in help_.split("\n"))]))
 
         def shown():
             q = query.lower()
@@ -282,11 +284,13 @@ class Dialogs:
         def draw():
             items = shown()
             rows = min(len(items), max(3, self.sc.size[0] - 12)) or 1
-            top, left, _, w = self.sc.box(rows + 3 + (1 if help_ else 0), width, title)
+            helps = wrap(help_, width) if help_ else []
+            rows = max(1, min(rows, self.sc.size[0] - 8 - len(helps)))
+            top, left, _, w = self.sc.box(rows + 3 + len(helps), width, title)
             attr = curses.color_pair(BOX)
             y = top
-            if help_:
-                self.sc.put(y, left, help_, attr | curses.A_DIM, w)
+            for ln in helps:
+                self.sc.put(y, left, ln, attr | curses.A_DIM, w)
                 y += 1
             if filter_:
                 self.sc.put(y, left, "› " + (query or ""), attr | curses.A_BOLD)
@@ -305,7 +309,7 @@ class Dialogs:
                 self.sc.put(y, left, f"  Enter: {new} \"{query}\"" if new and query else "  nothing matches",
                             attr | (curses.A_BOLD if new and query else curses.A_DIM))
             self.sc.put(y + rows + 1, left, "↑↓ choose · Enter ok · Esc cancel", attr | curses.A_DIM)
-            return (top + (1 if help_ else 0), left + 2 + len(query)) if filter_ else None
+            return (top + len(helps), left + 2 + len(query)) if filter_ else None
         for k in self._wait(draw):
             items = shown()
             if k == "\x1b":
@@ -1258,6 +1262,7 @@ class Console:
             self.data.refresh()
             mine = [x for x in (line(ev, p) for ev in self.data.evs if ev["agent"] == name) if x][-12:]
             runtime, model, command, how = runtime_of(self.cfg, name)
+            ok, login_text = clis.check(clis.tool_of(command))
             head = [f"▌ {name}  ·  {a['role']}" + ("  ·  ♛ the lead" if name == self.holder() else "")
                     + ("  ·  ⚠ stalled" if name in s["stalled"] else ""),
                     f"  runs {runtime or '?'}" + (f" with {model}" if model else
@@ -1265,6 +1270,7 @@ class Console:
             f"  benchmark: {score_text(self.cfg, name)} on Terminal-Bench 4.0 (Vals AI)" if score_text(self.cfg, name)
             else "  benchmark: unknown model; set model = \"...\" in its [[agents]] entry to rank it",
                     f"  command: {command.replace('{prompt_q}', '<its prompt>')}" if command else "",
+                    f"  login: {login_text}" + ("  ← l logs in" if ok is False else ""),
                     "", "▌ What it did lately"]
             head += ["  " + x for x in mine] or ["  nothing yet"]
             out = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", target, "-S", "-60"],
@@ -1278,12 +1284,16 @@ class Console:
                 head += ["", "▌ Its terminal", "  not running on this machine (s starts the agents here)"]
             return head
         running = agent_window(name) in self.data.windows
+        tool = clis.tool_of(runtime_of(self.cfg, name)[2])
         k = self.page(f"agent {name}", lines(), ([("x", "stop it"), ("r", "restart")] if running else
-                                                 [("s", "start it")]) + [("L", "make lead"), ("d", "remove from team")],
-                      live=lines)
+                                                 [("s", "start it")]) + [("L", "make lead"), ("d", "remove from team")]
+                      + ([("l", f"log in to {tool}")] if tool in clis.LOGIN else []), live=lines)
+        if k == "l":
+            self.suspend(lambda: clis.login(tool))
+            return
         if k == "L":
             self.take_lead(name)
-        elif k == "r":
+        elif k == "r" and self.logins_ok([name]):
             self.restart(name)
         elif k == "x":
             from .paths import ROOT, tmux_session_for
@@ -1291,7 +1301,7 @@ class Console:
                            capture_output=True)
             self.say(f"stopped {name}; its work stays in the ledger (s in its view starts it again)", 2)
             self.data.slow_refresh(force=True)
-        elif k == "s":
+        elif k == "s" and self.logins_ok([name]):
             self.act(f"start {name}", "launch", "--loop", "--only", name)
         elif k == "d":
             self.remove_agent(name)
@@ -1382,16 +1392,48 @@ class Console:
         if not roster:
             self.say("nobody to start: a adds an agent", 1)
             return
-        rows = [f"{n:<9} {runtime_label(self.cfg, n)}: {runtime_of(self.cfg, n)[3]}" for n in roster]
+        if not self.logins_ok(roster):
+            return
+        rows = []
+        for n in roster:
+            ok, text = clis.check(clis.tool_of(runtime_of(self.cfg, n)[2]))
+            rows.append(f"{'✓' if ok else '✗' if ok is False else '·'} {n:<9} {runtime_label(self.cfg, n)}: "
+                        f"{runtime_of(self.cfg, n)[3]}  [{text}]")
         if not self.dlg.confirm("Start the agents",
-                                "Each runs in its own window of tmux session " + tmux_session_for(ROOT)
-                                + ", as its own process:\n" + "\n".join(rows)
+                                "Each agent is its own run of its CLI, in its own window of tmux session "
+                                + tmux_session_for(ROOT) + ", as you: with the same login as when you run that CLI "
+                                "yourself.\n" + "\n".join(rows)
                                 + "\nThey pick up where they were: their work is in the ledger.", "start"):
             return
         self.say("starting the agents ...")
         self.draw()
         self.scr.refresh()
         self.act("start", "launch", "--loop")
+
+    def logins_ok(self, names):
+        """Every CLI these agents use is installed and logged in, or the human chose to go on anyway."""
+        while True:
+            missing = {}
+            for n in names:
+                tool = clis.tool_of(runtime_of(self.cfg, n)[2])
+                ok, text = clis.check(tool)
+                if ok is False:
+                    missing.setdefault(tool, (text, []))[1].append(n)
+            if not missing:
+                return True
+            opts = [(f"login:{tool}", f"Log in to {tool} now", f"{text}; used by {', '.join(who)}")
+                    for tool, (text, who) in missing.items() if tool in clis.LOGIN]
+            opts += [("go", "Start anyway", "their sessions will fail and they stall after 3 tries"),
+                     ("", "Cancel", "")]
+            pick = self.dlg.choose("Some agents can't run yet", opts, filter_=False,
+                                   help_="Agents run their CLI as you, so it must be installed and logged in on "
+                                         "this machine.\n" + "\n".join(f"✗ {tool}: {text} (used by {', '.join(who)})"
+                                                                      for tool, (text, who) in missing.items()))
+            if not pick:
+                return False
+            if pick == "go":
+                return True
+            self.suspend(lambda: clis.login(pick.split(":", 1)[1]))
 
     def stop_agents(self):
         from .commands.console import stop_agents
@@ -1431,6 +1473,12 @@ class Console:
                                         f"Runtimes (and models) are defined under [runtimes] in arpp.toml.")
         if not runtime:
             return
+        tool = clis.tool_of(self.cfg["runtimes"].get(runtime, ""))
+        ok, text = clis.check(tool)
+        if ok is False and tool in clis.LOGIN:
+            if self.dlg.confirm(f"{tool}: {text}", f"{name} runs {tool} as you, with your login. Log in now?",
+                                "log in"):
+                self.suspend(lambda: clis.login(tool))
         with open(CONFIG, "a") as f:
             f.write(f'\n[[agents]]\nname = "{name}"\nrole = "{role}"\nruntime = "{runtime}"\n')
         self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime})

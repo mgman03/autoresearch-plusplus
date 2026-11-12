@@ -39,5 +39,25 @@ class Tidy(unittest.TestCase):
         self.assertEqual(text.tidy("use DisengageGuard here")[0], "use DisengageGuard here")
 
 
+class CliLogin(unittest.TestCase):
+    def test_reads_login_state(self):
+        from arpp.core import clis
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "codex"), "w") as f:
+            f.write('#!/bin/sh\n[ "$1 $2" = "login status" ] && { echo "Not logged in"; exit 1; }\n')
+        os.chmod(os.path.join(d, "codex"), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = d + os.pathsep + old
+        try:
+            clis._cache.clear()
+            self.assertEqual(clis.check("codex"), (False, "Not logged in"))
+            self.assertFalse(clis.check("no-such-cli-xyz")[0])
+            self.assertIsNone(clis.check("echo")[0])
+            self.assertEqual(clis.tool_of("/usr/local/bin/claude -p {prompt_q}"), "claude")
+        finally:
+            os.environ["PATH"] = old
+            clis._cache.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

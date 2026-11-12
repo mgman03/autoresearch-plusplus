@@ -122,6 +122,15 @@ more, and an idle agent waits until something new arrives for it. Follow along i
 window `watch` (or run `arpp watch` anywhere), on the dashboard at http://127.0.0.1:8765/,
 or with `arpp status`.
 
+Starting an agent runs its CLI (`claude`, `codex`, `gemini`: its runtime command in arpp.toml)
+in its own tmux window, as you. Nothing is copied or pasted, and there is no separate account:
+the agent uses the same login as when you run that CLI yourself. So the CLI must be installed
+and logged in on the machine the agent runs on. Before starting agents, the console checks
+this (`claude auth status`, `codex login status`, the Gemini credentials file) and offers to
+run the CLI's own login (`claude auth login`, `codex login`) right there; `l` in an agent's view
+does the same. An agent whose CLI can't run exits at once, and after three quick exits it is
+marked stalled.
+
 Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
 you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
 session reads it again; details are one `arpp help <topic>` away.
