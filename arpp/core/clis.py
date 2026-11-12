@@ -12,7 +12,54 @@ import time
 from pathlib import Path
 
 LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}
+# API keys, instead of a login: kept in ~/.arpp/keys.env (only you can read it), loaded by every agent's window
+KEY_VARS = {"claude": ["ANTHROPIC_API_KEY"], "codex": ["OPENAI_API_KEY", "CODEX_API_KEY"], "gemini": ["GEMINI_API_KEY"]}
+KEY_NAMES = {"claude": "Anthropic", "codex": "OpenAI", "gemini": "Gemini"}
 _cache = {}
+
+
+def keys_file():
+    from .paths import HOME
+    return HOME / "keys.env"
+
+
+def saved_keys():
+    """{VAR: value} from keys.env."""
+    out = {}
+    try:
+        for line in keys_file().read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                out[k.strip().removeprefix("export ").strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return out
+
+
+def save_key(tool, value):
+    """Store (or with "" remove) the API key for a CLI."""
+    import shlex
+    keys = {k: v for k, v in saved_keys().items() if k not in KEY_VARS[tool]}
+    if value:
+        keys.update({var: value for var in KEY_VARS[tool]})
+    path = keys_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+    os.chmod(path, 0o600)
+    path.write_text("# API keys for arpp's agents (arpp console: an agent's view, K). Loaded by every agent window.\n"
+                    + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in keys.items()))
+    _cache.pop(tool, None)
+
+
+def has_key(tool):
+    return any(saved_keys().get(v) or os.environ.get(v) for v in KEY_VARS.get(tool, []))
+
+
+def load_keys_shell():
+    """Shell code that loads the saved keys, for the start of an agent's command."""
+    import shlex
+    path = shlex.quote(str(keys_file()))
+    return f"[ -f {path} ] && . {path}; "
 
 
 def tool_of(command):
@@ -34,6 +81,8 @@ def _check(tool):
         return None, "runs nothing"
     if not shutil.which(tool):
         return False, f"{tool} is not installed (not on PATH)"
+    if has_key(tool):
+        return True, "API key"
     try:
         if tool == "claude":
             p = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=20)

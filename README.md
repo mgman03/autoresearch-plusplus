@@ -127,9 +127,11 @@ in its own tmux window, as you. Nothing is copied or pasted, and there is no sep
 the agent uses the same login as when you run that CLI yourself. So the CLI must be installed
 and logged in on the machine the agent runs on. Before starting agents, the console checks
 this (`claude auth status`, `codex login status`, the Gemini credentials file) and offers to
-run the CLI's own login (`claude auth login`, `codex login`) right there; `l` in an agent's view
-does the same. An agent whose CLI can't run exits at once, and after three quick exits it is
-marked stalled.
+run the CLI's own login (`claude auth login`, `codex login`) right there. Or give it an API key
+instead (`K` in an agent's view, or `/` → API keys): keys are kept in `~/.arpp/keys.env`, which
+only you can read and which is never in the project, and every agent window loads them
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`), so those agents bill that key. An agent
+whose CLI can't run exits at once, and after three quick exits it is marked stalled.
 
 Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
 you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
@@ -231,9 +233,13 @@ agent (`--for NAME`). Agents are ranked by their model's score on a public agent
 benchmark: Terminal-Bench 4.0 as run by [Vals AI](https://www.vals.ai/benchmarks/terminal-bench-4)
 (one harness for all 63 models, November 2026; shipped in `arpp/core/data/models.json`). From
 50% a model counts as strong, below 30% as fast. Names matter less than you'd think: Gemini 3.1
-Pro Preview scores 2.5% there, Claude Haiku 5.5 36%. An agent's model is `model = "..."` in its
-`[[agents]]` entry (arpp passes it to the CLI) or the `--model` its runtime names; `[models]` in
-`arpp.toml` adds or corrects scores. `arpp next` hands an agent the work meant for it first,
+Pro Preview scores 2.5% there, Claude Haiku 5.5 36%. The same table has each model's cost per
+benchmark task, which the console shows next to the score when you pick a model (a relative
+price: compare models with it, it is not your bill). An agent's model is `model = "..."` in its
+`[[agents]]` entry (arpp passes it to the CLI; `M` in an agent's view changes it), the `--model`
+its runtime names, or else the default its CLI is set to (`~/.codex/config.toml`,
+`~/.claude/settings.json`, `~/.gemini/settings.json`); `[models]` in `arpp.toml` adds or
+corrects scores. `arpp next` hands an agent the work meant for it first,
 then by size: strong models get the hard tasks, fast ones the easy ones (never the hard ones).
 Without a succession order, the best-scoring running agent takes over as lead when the lead
 stops. A task that fails twice is no longer handed out; the lead is asked to rewrite or drop
@@ -392,6 +398,7 @@ runtime = "codex"
 [review]
 required = true
 min_approvals = 1
+lead_after_minutes = 20    # nobody reviewed it this long (or nobody can): the lead reviews it itself
 
 # Teams: let researchers run sub-agents on a shared budget
 [workflow]

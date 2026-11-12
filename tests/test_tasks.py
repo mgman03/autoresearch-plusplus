@@ -465,6 +465,21 @@ class Tasks(unittest.TestCase):
         self.arpp("lead", "accept", "bob-x")
         self.assertIn("task #1 (links)", self.arpp("alice", "next"))
 
+    def test_the_lead_reviews_itself_when_no_reviewer_can(self):
+        (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")
+        self.arpp("bob", "start", "bob-x", "--title", "fix sub", "--area", "arithmetic")
+        self.edit("bob", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
+        self.arpp("bob", "check", "bob-x")
+        self.arpp("bob", "handoff", "bob-x", "--to", "lead", "fixed")
+        # alice could still review it: the lead waits for her
+        self.assertIn("another reviewer can still review bob-x (alice)",
+                      self.arpp("lead", "accept", "bob-x", "--reviewed", "read it", ok=False))
+        self.assertNotIn("review bob-x", self.arpp("lead", "next", "--wait", "0"))
+        # after [review] lead_after_minutes without a review, the lead reviews it itself
+        (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\nlead_after_minutes = 0\n")
+        self.assertIn("review bob-x by bob yourself", self.arpp("lead", "next"))
+        self.assertIn("ACCEPTED bob-x", self.arpp("lead", "accept", "bob-x", "--reviewed", "read the diff, ran tests"))
+
     def test_things_agents_got_wrong_in_trials(self):
         self.arpp("rita", "join", "--role", "reviewer")
         self.arpp("carl", "join", "--role", "reviewer")

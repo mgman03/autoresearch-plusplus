@@ -32,6 +32,7 @@ from pathlib import Path
 
 ANSI = {31: 1, 32: 2, 33: 3, 34: 4, 35: 5, 36: 6, 91: 1, 92: 2, 93: 3, 95: 5, 96: 6}
 ACCENT, DIM_PAIR, BAR, SEL, KEY, BOX, ADDED, REMOVED, FILEBAR = 7, 8, 9, 10, 11, 12, 13, 14, 15
+BOX_ACC, BOX_DIM, BOX_OK, BOX_BAD = 16, 17, 18, 19      # colours on a dialog's background
 TWIN = 20                                 # pair n + TWIN looks exactly like pair n (see setup_colors)
 
 
@@ -58,8 +59,13 @@ def setup_colors():
     curses.init_pair(ADDED, 255 if rich else curses.COLOR_BLACK, 22 if rich else curses.COLOR_GREEN)
     curses.init_pair(REMOVED, 255 if rich else curses.COLOR_BLACK, 52 if rich else curses.COLOR_RED)
     curses.init_pair(FILEBAR, 255 if rich else curses.COLOR_BLACK, 238 if rich else curses.COLOR_WHITE)
+    box_bg = 236 if rich else curses.COLOR_BLACK
+    curses.init_pair(BOX_ACC, orange, box_bg)
+    curses.init_pair(BOX_DIM, 245 if rich else curses.COLOR_WHITE, box_bg)
+    curses.init_pair(BOX_OK, 114 if rich else curses.COLOR_GREEN, box_bg)
+    curses.init_pair(BOX_BAD, 203 if rich else curses.COLOR_RED, box_bg)
     curses.init_pair(TWIN, -1, -1)
-    for pair in range(1, FILEBAR + 1):
+    for pair in range(1, BOX_BAD + 1):
         fg, bg = curses.pair_content(pair)
         curses.init_pair(pair + TWIN, fg, bg)
 
@@ -135,15 +141,17 @@ class Screen:
     def box(self, height, width, title=""):
         """A centred box; returns (top, left, height, width) of its inside."""
         h, w = self.size
-        width, height = min(width, w - 4), min(height, h - 2)
-        top, left = max(1, (h - height) // 2), max(2, (w - width) // 2)
-        attr = curses.color_pair(BOX)
-        self.put(top - 1, left - 2, "╭" + "─" * (width + 2) + "╮", attr)
-        for y in range(top, top + height):
-            self.put(y, left - 2, "│ " + " " * width + " │", attr)
-        self.put(top + height, left - 2, "╰" + "─" * (width + 2) + "╯", attr)
+        width, height = min(width, w - 8), min(height, h - 4)
+        top, left = max(2, (h - height) // 2), max(4, (w - width) // 2)
+        edge, fill = curses.color_pair(BOX_DIM), curses.color_pair(BOX)
+        self.put(top - 2, left - 3, "╭" + "─" * (width + 4) + "╮", edge)
+        for y in range(top - 1, top + height + 1):           # a blank row above and below, two columns aside
+            self.put(y, left - 3, "│", edge)
+            self.put(y, left - 2, " " * (width + 4), fill)
+            self.put(y, left + width + 2, "│", edge)
+        self.put(top + height + 1, left - 3, "╰" + "─" * (width + 4) + "╯", edge)
         if title:
-            self.put(top - 1, left, f" {title} ", attr | curses.A_BOLD)
+            self.put(top - 2, left - 1, f" {title} ", curses.color_pair(BOX_ACC) | curses.A_BOLD)
         return top, left, height, width
 
 
@@ -230,7 +238,7 @@ class Dialogs:
             self.scr.redrawwin()
             self.scr.timeout(500)
 
-    def text(self, title, label, default="", help_=""):
+    def text(self, title, label, default="", help_="", secret=False):
         value = default
 
         def draw():
@@ -238,7 +246,7 @@ class Dialogs:
                                                    *(len(x) + 2 for x in help_.split("\n"))))
             lines = wrap(help_, width) if help_ else []
             heads = wrap(label, width)
-            top, left, _, w = self.sc.box(3 + len(lines) + len(heads), width, title)
+            top, left, _, w = self.sc.box(2 + len(lines) + len(heads), width, title)
             attr = curses.color_pair(BOX)
             for i, ln in enumerate(lines):
                 self.sc.put(top + i, left, ln, attr | curses.A_DIM, w)
@@ -247,7 +255,7 @@ class Dialogs:
                 self.sc.put(y + i, left, ln, attr | curses.A_BOLD, w)
             y += len(heads) - 1
             self.sc.put(y + 1, left, " " * w, curses.color_pair(SEL))
-            shown = value[-(w - 1):]
+            shown = ("•" * len(value) if secret else value)[-(w - 1):]
             self.sc.put(y + 1, left, shown, curses.color_pair(SEL))
             self.sc.put(y + 2, left, "Enter ok · Esc cancel", attr | curses.A_DIM, w)
             return (y + 1, left + len(shown))
@@ -428,6 +436,48 @@ class Dialogs:
                 query, sel = query[:-1], 0
             elif isinstance(k, str) and k.isprintable():
                 query, sel = query + k, 0
+
+    def table(self, title, intro, header, rows, notes="", yes="yes"):
+        """Confirm, showing rows in aligned columns. rows: [[(text, colour pair), ...]]. → True / False."""
+        def draw():
+            cols = [max(len(c[0]) for c in col) for col in zip(header, *[[(c, 0) if isinstance(c, str) else c
+                                                                          for c in r] for r in rows])]
+            want = sum(cols) + 3 * (len(cols) - 1)
+            width = min(self.sc.size[1] - 10, max(56, want, len(title) + 6))
+            top_lines, foot = wrap(intro, width), wrap(notes, width) if notes else []
+            height = len(top_lines) + 1 + 1 + len(rows) + (1 + len(foot) if foot else 0) + 2
+            top, left, _, w = self.sc.box(height, width, title)
+            y = top
+            for ln in top_lines:
+                self.sc.put(y, left, ln, curses.color_pair(BOX), w)
+                y += 1
+            y += 1
+            x = left
+            for (text, _), cw in zip(header, cols):
+                self.sc.put(y, x, text, curses.color_pair(BOX_DIM) | curses.A_BOLD, left + w - x)
+                x += cw + 3
+            y += 1
+            for r in rows:
+                x = left
+                for (text, pair), cw in zip(r, cols):
+                    self.sc.put(y, x, text, curses.color_pair(pair or BOX) | (curses.A_BOLD if pair == BOX_ACC
+                                                                             else 0), max(0, left + w - x))
+                    x += cw + 3
+                y += 1
+            if foot:
+                y += 1
+                for ln in foot:
+                    self.sc.put(y, left, ln, curses.color_pair(BOX_DIM), w)
+                    y += 1
+            y += 1
+            x = self.sc.put(y, left, f" Enter {yes} ", curses.color_pair(BAR) | curses.A_BOLD)
+            self.sc.put(y, x + 2, " Esc cancel ", curses.color_pair(KEY))
+            return None
+        for k in self._wait(draw):
+            if k in ENTER or k in ("y", "Y"):
+                return True
+            if k in ("\x1b", "n", "N"):
+                return False
 
     def confirm(self, title, message, yes="yes"):
         def draw():
@@ -768,10 +818,17 @@ class Console:
                    and len(it[1]) < self.cfg["review"]["min_approvals"] and not self.reviewers_running(it[0])]
 
         def deadlock():
-            self.mood = "stuck"
+            from .permissions import lead_may_review
             e = blocked[0]
-            many = f"{len(blocked)} changes need" if len(blocked) > 1 else "A change needs"
-            return [f"{many} a review, but no reviewer is running. Review it yourself, or start a reviewer."], \
+            what = f"{len(blocked)} changes need a review" if len(blocked) > 1 else f"{e['id']} needs a review"
+            if self.auto():
+                self.mood = "ok"
+                when = "now" if lead_may_review(self.cfg, s, e) else \
+                    f"once it has waited {self.cfg['review'].get('lead_after_minutes', 20)} min"
+                return [f"Auto mode: {what} and no reviewer is running, so {holder} (the lead) reviews it itself "
+                        f"{when}. Or start a reviewer (s)."], "s", "start a reviewer", self.start_agents
+            return [f"Manual mode, so you are the lead ({holder}). {what} and no reviewer is running: review it "
+                    f"yourself (n), start a reviewer (s), or let {holder}'s agent lead and review (m)."], \
                 "n", "review it", lambda: self.open_item(e)
         if blocked and self.auto():
             return deadlock()
@@ -1118,12 +1175,22 @@ class Console:
                 lines += diff_lines(tree_diff(version_dir(last["base"]), candidate_dir(last["candidate"])))
             except Exception as err:
                 lines += ["", f"(no change to show: {err})"]
-        keys = [("a", "accept"), ("r", "reject"), ("o", "accept anyway")] \
-            if is_lead and not self.auto() and e["status"] == "handed-off" else []
-        if e["status"] == "handed-off":
+        manual = is_lead and not self.auto() and e["status"] == "handed-off"
+        from .permissions import review_state
+        short = bool(e["evals"]) and self.cfg["review"]["required"] and \
+            len(review_state(self.cfg, self.data.s, e, last_eval(e)["rev"])[0]) < self.cfg["review"]["min_approvals"]
+        as_reviewer = manual and short and not self.reviewers_running(e)
+        if as_reviewer:
+            lines[1:1] = ["  No reviewer is running, so as the lead you review it yourself: a records what you "
+                          "checked and accepts it."]
+        keys = ([("a", "review + accept" if as_reviewer else "accept"), ("r", "reject"), ("o", "accept anyway")]
+                if manual else [])
+        if e["status"] == "handed-off" and not as_reviewer:
             keys = keys + [("v", "review it yourself")]
         k = self.page(f"{e['id']} · {last_eval(e)['verdict'] if e['evals'] else e['status']}", lines, keys)
-        if k == "a":
+        if k == "a" and as_reviewer:
+            self.accept_as_reviewer(e)
+        elif k == "a":
             self.accept(e)
         elif k == "r":
             self.reject(e)
@@ -1311,7 +1378,7 @@ class Console:
             self.data.refresh()
             mine = [x for x in (line(ev, p) for ev in self.data.evs if ev["agent"] == name) if x][-12:]
             runtime, model, command, how = runtime_of(self.cfg, name)
-            from .models import model_of
+            from .models import cost_text, model_of
             tool = clis.tool_of(command)
             ok, login_text = clis.check(tool)
             pinned = model_of(self.cfg, name, default=False)
@@ -1329,6 +1396,8 @@ class Console:
                       + "   · M changes it") if real else "  model    none",
                      f"  score    {score_text(self.cfg, name)} on Terminal-Bench 4.0 (Vals AI)"
                      if score_text(self.cfg, name) else "  score    unknown for this model, so it ranks last",
+                     f"  cost     {cost_text(model)} on that benchmark (a relative price, not your bill)"
+                     if cost_text(model) else "  cost     unknown",
                      f"  login    {login_text}",
                      f"  command  {command.replace('{prompt_q}', '<its prompt>')}" if command else "",
                      "", "▌ What it did lately"]
@@ -1345,12 +1414,19 @@ class Console:
             return head
         running = agent_window(name) in self.data.windows
         k = self.page(f"agent {name}", lines(), ([("x", "stop it"), ("r", "restart")] if running else
-                                                 [("s", "start it")]) + [("M", "model"), ("l", "make lead"),
-                                                                         ("d", "remove")], live=lines)
+                                                 [("s", "start it")]) + [("M", "model"), ("K", "API key"),
+                                                                         ("l", "make lead"), ("d", "remove")],
+                      live=lines)
         if k in ("l", "L"):
             self.take_lead(name)
         elif k == "M":
             self.change_model(name)
+        elif k == "K":
+            tool = clis.tool_of(runtime_of(self.cfg, name)[2])
+            if tool in clis.KEY_VARS:
+                self.enter_key(tool)
+            else:
+                self.say(f"{name} runs {tool or 'nothing'}: no API key to set", 1)
         elif k == "r" and self.logins_ok([name]):
             self.restart(name)
         elif k == "x":
@@ -1389,6 +1465,14 @@ class Console:
                                       f"Check: {last['verdict']}. Work based on an older version is merged and "
                                       f"re-checked first.", "accept"):
             self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"])
+
+    def accept_as_reviewer(self, e):
+        note = self.dlg.text(f"Review {e['id']} as the lead", "What did you check?", "the diff and the tests",
+                             help_="No reviewer is running, so your review stands in for one. It is recorded "
+                                   "with the accept.")
+        if note:
+            self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"], "--reviewed", f"{note} (by the human)",
+                     "--override", "the lead reviewed it: no reviewer was running")
 
     def reject(self, e):
         why = self.dlg.text(f"Reject {e['id']}", "Why? (the author and the lead see it)")
@@ -1452,16 +1536,32 @@ class Console:
             return
         if not self.logins_ok(roster):
             return
-        rows = []
+        rows, interactive = [], False
         for n in roster:
-            ok, text = clis.check(clis.tool_of(runtime_of(self.cfg, n)[2]))
-            rows.append(f"{'✓' if ok else '✗' if ok is False else '·'} {n:<9} {runtime_label(self.cfg, n)}: "
-                        f"{runtime_of(self.cfg, n)[3]}  [{text}]")
-        if not self.dlg.confirm("Start the agents",
-                                "Each agent is its own run of its CLI, in its own window of tmux session "
-                                + tmux_session_for(ROOT) + ", as you: with the same login as when you run that CLI "
-                                "yourself.\n" + "\n".join(rows)
-                                + "\nThey pick up where they were: their work is in the ledger.", "start"):
+            runtime, _, command, how = runtime_of(self.cfg, n)
+            tool = clis.tool_of(command)
+            ok, text = clis.check(tool)
+            if tool in ("", "echo"):
+                session, login = "runs nothing", ("—", BOX_DIM)
+            elif how.startswith("a fresh"):
+                session, login = "fresh session per task", None
+            else:
+                session, login, interactive = "one interactive session", None, True
+            if login is None:
+                login = (("✓ " if ok else "✗ " if ok is False else "? ") + text.replace("Logged in using ", "")
+                         .replace("logged in (", "").rstrip(")"), BOX_OK if ok else BOX_BAD if ok is False else BOX_DIM)
+            from .models import cost_text
+            rows.append([(n, BOX_ACC), (self.data.s["agents"].get(n, {}).get("role", "?"), BOX_DIM),
+                         (runtime_label(self.cfg, n), 0), (cost_text(runtime_of(self.cfg, n)[1]) or "—", BOX_DIM),
+                         (session, BOX_DIM), login])
+        rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
+        n_real = sum(1 for r in rows if r[4][0] != "runs nothing")
+        if not self.dlg.table(f"Start {len(roster)} agents", f"Each agent runs its own CLI in its own window of tmux "
+                              f"session {tmux_session_for(ROOT)}, as you, with your login. "
+                              f"{n_real} of them run a model; they pick up where they left off.",
+                              [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SESSION", 0), ("LOGIN", 0)], rows,
+                              "An interactive session may stop to ask you something: answer in its window "
+                              "(Enter on the agent shows it)." if interactive else "", "start"):
             return
         self.say("starting the agents ...")
         self.draw()
@@ -1481,6 +1581,8 @@ class Console:
                 return True
             opts = [(f"login:{tool}", f"Log in to {tool} now", f"{text}; used by {', '.join(who)}")
                     for tool, (text, who) in missing.items() if tool in clis.LOGIN]
+            opts += [(f"key:{tool}", f"Use an {clis.KEY_NAMES[tool]} API key for {tool}", "paste it here; billed to "
+                      "that key") for tool in missing if tool in clis.KEY_VARS]
             opts += [("go", "Start anyway", "their sessions will fail and they stall after 3 tries"),
                      ("", "Cancel", "")]
             pick = self.dlg.choose("Some agents can't run yet", opts, filter_=False,
@@ -1491,7 +1593,26 @@ class Console:
                 return False
             if pick == "go":
                 return True
-            self.suspend(lambda: clis.login(pick.split(":", 1)[1]))
+            what, tool = pick.split(":", 1)
+            if what == "key":
+                self.enter_key(tool)
+            else:
+                self.suspend(lambda: clis.login(tool))
+
+    def enter_key(self, tool):
+        """Ask for an API key for a CLI's agents (empty removes it)."""
+        name = clis.KEY_NAMES.get(tool, tool)
+        had = any(clis.saved_keys().get(v) for v in clis.KEY_VARS[tool])
+        ask = "Paste the key" + (" (empty removes the saved one)" if had else "") + ":"
+        key = self.dlg.text(f"{name} API key for {tool}", ask, secret=True,
+                            help_=f"Saved in {clis.keys_file()} (only you can read it), never in the project. "
+                                  f"Every {tool} agent started from now on uses it instead of your {tool} login, "
+                                  f"and is billed to it.")
+        if key is None or (not key and not had):
+            return
+        clis.save_key(tool, key.strip())
+        self.say(f"{name} key saved; {tool} agents use it from their next start" if key else
+                 f"{name} key removed; {tool} agents use your login again", 2)
 
     def stop_agents(self):
         from .commands.console import stop_agents
@@ -1554,15 +1675,18 @@ class Console:
 
     def pick_model(self, who, tool, current=""):
         """A model for `tool` from the benchmark list, best first; "" = the CLI's default; None = cancelled."""
-        from .models import choices, cli_default
+        from .models import choices, cli_default, cost_text, score
         default = cli_default(tool)
-        opts = [("=default", f"{tool}'s default", default or "whatever it is set to")]
-        opts += [(mid, name, f"{v:.0f}%  ({mid})") for mid, name, v in choices(tool)]
+        dv = score({}, default)[0] if default else None
+        opts = [("=default", f"{tool}'s default".ljust(20), f"{dv:>3.0f}%   {cost_text(default) or '?':<12}  {default}"
+                 if dv is not None else (default or "whatever it is set to"))]
+        opts += [(mid, name.ljust(20), f"{v:>3.0f}%   {cost_text(mid) or '?':<12}  {mid}") for mid, name, v in choices(tool)]
         if not choices(tool):
             opts += [("=type", "type a model id", f"passed to {tool}")]
         pick = self.dlg.choose(f"{who}: which model?", opts, start=current or "=default", new="use model id",
-                               help_="Best first, by Terminal-Bench 4.0 (Vals AI). Type to filter, or type any "
-                                     "model id the CLI takes.")
+                               help_="Best first: Terminal-Bench 4.0 score, then the cost of one benchmark task "
+                                     "(Vals AI, the same harness for all: compare them, they aren't your bill). "
+                                     "Type to filter, or type any model id the CLI takes.")
         if pick is None:
             return None
         if pick == "=type":
@@ -1607,10 +1731,10 @@ class Console:
 
     def choose_lead(self):
         s = self.data.s
-        from .models import agent_score
+        from .models import agent_score, cost_text, model_of
         last = (s["lease"] or {}).get("holder")
         ranked = sorted(self.team(), key=lambda n: -(agent_score(self.cfg, n) or -1))
-        opts = [(n, f"{n:<10}", f"{s['agents'][n]['role']:<11}{runtime_label(self.cfg, n)}" + ("  (the lead now)" if n == last
+        opts = [(n, f"{n:<10}", f"{s['agents'][n]['role']:<11}{runtime_label(self.cfg, n):<24}{cost_text(model_of(self.cfg, n))}" + ("  (the lead now)" if n == last
                                                                                   else "")) for n in ranked]
         who = self.dlg.choose("Who should lead?", opts, filter_=False, start=last,
                               help_="Best model first (Terminal-Bench 4.0 score). The lead accepts or rejects work.")
@@ -1743,6 +1867,7 @@ class Console:
             ("add", "Add an agent", "a new member of the team, on this machine"),
             ("remote", "Add an agent on another machine", "shows the one line to run there"),
             ("post", "Message every agent", "they see it in their next session"),
+            ("keys", "API keys", "let agents use an API key instead of your CLI login"),
             ("lead", "Change the lead", "who accepts or rejects work"),
             ("order", "Succession order", "who leads if the lead stops"),
             ("history", "Accepted versions", "what each version added"),
@@ -1757,6 +1882,14 @@ class Console:
             self.add_remote_agent()
         elif what == "post":
             self.post()
+        elif what == "keys":
+            opts = [(tool, f"{clis.KEY_NAMES[tool]} key for {tool}",
+                     "saved" if any(clis.saved_keys().get(v) for v in vars_) else "not set")
+                    for tool, vars_ in clis.KEY_VARS.items()]
+            tool = self.dlg.choose("API keys", opts, filter_=False,
+                                   help_="Agents normally use your CLI login. A key here is used instead.")
+            if tool:
+                self.enter_key(tool)
         elif what == "lead":
             self.choose_lead()
         elif what == "order":
@@ -1799,7 +1932,7 @@ class Console:
                 ("f", "the whole feed"), ("PgUp PgDn", "scroll the feed"),
                 ("/", "more: add an agent, message everyone, succession, history"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
-            ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"),
+            ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "give its CLI an API key"),
                           ("l", "make it the lead"), ("d", "remove it from the team")]),
             ("Shaping the agents", [("", "program.md and roles/<role>.md in the project; settings in arpp.toml")]),
         ]

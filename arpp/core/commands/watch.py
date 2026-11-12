@@ -85,7 +85,8 @@ def describe(ev, p, full=False):
         return ("✔" if ok else "✎"), (32 if ok else 33), \
             f"{'approved' if ok else 'asked for changes to'} {p(x, 1)}: {clip(ev.get('text'), 70)}"
     if k == "accept":
-        extra = f" (override: {clip(ev['override'], 40)})" if ev.get("override") else ""
+        extra = (f" (reviewed by the lead: {clip(ev['lead_review'], 50)})" if ev.get("lead_review") else
+                 f" (override: {clip(ev['override'], 40)})" if ev.get("override") else "")
         return "★", 33, p(f"ACCEPTED {x} by {ev.get('author', '?')} as {ev['version']}", 33, 1) + extra
     if k == "reject":
         sup = f" (superseded by {ev['superseded_by']})" if ev.get("superseded_by") else ""

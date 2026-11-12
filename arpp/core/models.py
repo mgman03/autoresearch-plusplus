@@ -96,11 +96,25 @@ def score(cfg, model):
     """(score, the benchmark's name for it) for a model id, or (None, None) if unknown."""
     if not model:
         return None, None
-    want = tokens(model)
     scores = dict(table()["scores"])
     scores.update({k: float(v) for k, v in (cfg.get("models") or {}).items()})
+    return lookup(scores, model)
+
+
+def cost(model):
+    """US dollars per benchmark task (Vals AI, same harness for every model), or None if unknown."""
+    return lookup(table().get("costs", {}), model)[0] if model else None
+
+
+def cost_text(model):
+    value = cost(model)
+    return "" if value is None else f"${value:.2f}/task"
+
+
+def lookup(values, model):
+    want = tokens(model)
     best = None
-    for name, value in scores.items():
+    for name, value in values.items():
         t = tokens(name)
         if t == want:
             return value, name

@@ -18,7 +18,7 @@ import time
 from .. import profile
 from ..changes import change_summary, model_summary
 from ..ledger import client, require_init, size, wait_change
-from ..permissions import caps_of, require_agent, review_state
+from ..permissions import caps_of, lead_may_review, require_agent, review_state
 from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
 from ..util import Fail
@@ -100,11 +100,20 @@ def pick(cfg, s, agent):
         for e in sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"
                          and e["handoffs"] and e["handoffs"][-1]["to"] == agent), key=lambda e: e["active"]):
             ok, no = review_state(cfg, s, e, last_eval(e)["rev"])
-            if no or (cfg["review"]["required"] and len(ok) < cfg["review"]["min_approvals"]):
+            short = cfg["review"]["required"] and len(ok) < cfg["review"]["min_approvals"]
+            if no or (short and not lead_may_review(cfg, s, e)):
                 continue
             if last_eval(e)["base"] != s["accepted"] and stale_conflicts(s, e, e["agent"]):
                 continue                          # its author has to resolve that first (their next says so)
             h = e["handoffs"][-1]
+            if short:
+                return "\n".join([f"NEXT for {agent}: review {e['id']} by {e['agent']} yourself, then accept or "
+                                  f"reject it: no other reviewer can review it right now.",
+                                  *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}", "",
+                                  *change_block(cfg, e, with_diff=True), "",
+                                  "Do: check that it does what the plan says, with tests that fail without it, and "
+                                  f"breaks nothing else. Then `arpp accept {e['id']} --reviewed \"<what you checked>\"`,"
+                                  f" or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
             return "\n".join([f"NEXT for {agent}: accept or reject {e['id']} by {e['agent']}.",
                               *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}",
                               f"  approved by: {', '.join(ok) or 'nobody (review is optional)'}", "",

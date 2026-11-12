@@ -38,7 +38,7 @@ DEFAULTS = {
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
                  "claim_ttl_minutes": 120, "max_open_ideas": 5, "idea_ttl_hours": 72,
                  "default_role": "researcher", "max_subagents": 3},
-    "review": {"required": False, "min_approvals": 1},
+    "review": {"required": False, "min_approvals": 1, "lead_after_minutes": 20},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
     "server": {"autostart": True, "port": 8765, "listen": ""},

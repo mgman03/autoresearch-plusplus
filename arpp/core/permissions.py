@@ -139,6 +139,30 @@ def same_change(e, old_rev, new_rev):
 _same = {}
 
 
+def other_reviewers(cfg, s, e):
+    """Agents besides the lead that may review e and can (not retired, not stalled)."""
+    holder = lease_holder(s, cfg)
+    return [n for n, a in s["agents"].items() if not a["retired"] and n != holder and n not in s["stalled"]
+            and n not in family(s, e["agent"]) and "review" in caps_of(s, cfg, n)]
+
+
+def lead_may_review(cfg, s, e, running=None):
+    """The lead may review e itself, in place of a reviewer, when nobody else can: no other agent
+    may review it (or all are stalled), none of them runs (`running`, when the caller knows), or
+    nobody has reviewed it for [review] lead_after_minutes since it was handed off."""
+    from .util import now, parse_iso
+    others = other_reviewers(cfg, s, e)
+    if running is not None:
+        others = [n for n in others if n in running]
+    if not others:
+        return True
+    since = e["handoffs"][-1]["ts"] if e["handoffs"] else e["ts"]
+    rev = e["evals"][-1]["rev"] if e["evals"] else 0
+    reviewed = [r for r in e["reviews"] if r["rev"] == rev]
+    waited = (now() - parse_iso(since)).total_seconds() / 60
+    return not reviewed and waited >= cfg["review"].get("lead_after_minutes", 20)
+
+
 def review_state(cfg, s, e, rev):
     """Latest verdict per reviewer on revision `rev`, excluding the author's family and the lease
     holder. A review of an earlier revision still counts if `rev` is the same change rebased onto a

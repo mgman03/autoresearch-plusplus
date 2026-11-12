@@ -4,15 +4,16 @@ from pathlib import Path
 
 from .. import history, profile
 from ..ledger import append, locked, require_init
-from ..permissions import caps_of, require, require_agent, require_lease, review_state
+from ..permissions import caps_of, lead_may_review, other_reviewers, require, require_agent, require_lease, review_state
 from ..state import CLOSED, last_eval, lease_holder, replay, role_seats
 from ..util import Fail
 from ..work import refresh
 from ..workspace import candidate_dir, contains_change, snapshot, tree_hash, version_dir
 
 
-def acceptance_gates(cfg, s, e, override, allow_stale=False):
-    """Everything that must hold before the holdout is run. Returns the review approvals."""
+def acceptance_gates(cfg, s, e, override, allow_stale=False, reviewed=None):
+    """Everything that must hold before the holdout is run. Returns the review approvals.
+    reviewed: the lead's own review, which stands in for a reviewer when nobody else can review."""
     last = last_eval(e)
     if e.get("class") != "good" and not override:
         raise Fail(f"last verdict is '{last['verdict']}'; only good results are accepted "
@@ -26,7 +27,14 @@ def acceptance_gates(cfg, s, e, override, allow_stale=False):
     approvals, objections = review_state(cfg, s, e, last["rev"])
     if objections and not override:
         raise Fail(f"changes requested by {', '.join(objections)} (see `arpp show {e['id']}`)")
-    if cfg["review"]["required"] and len(approvals) < cfg["review"]["min_approvals"] and not override:
+    short = cfg["review"]["required"] and len(approvals) < cfg["review"]["min_approvals"]
+    if short and reviewed and lead_may_review(cfg, s, e):
+        return approvals
+    if short and reviewed:
+        raise Fail(f"another reviewer can still review {e['id']} (" + ", ".join(other_reviewers(cfg, s, e))
+                   + f"); the lead reviews it itself only when nobody else can, or after "
+                   f"{cfg['review'].get('lead_after_minutes', 20)} min without a review")
+    if short and not override:
         then = ("The reviewers were asked when it was handed off; `arpp next` offers it to you once it is "
                 "approved (do something else meanwhile)" if e["handoffs"] else
                 f"Ask a reviewer: `arpp post --to reviewer \"please review {e['id']}\"`")
@@ -64,13 +72,13 @@ def cmd_accept(args, cfg):
         if e["status"] in CLOSED:
             raise Fail(f"{args.exp} is already {e['status']}")
         stale = last_eval(e)["base"] != s["accepted"] and prof.check_tree
-        acceptance_gates(cfg, s, e, args.override, allow_stale=stale)   # fail early, before any re-check
+        acceptance_gates(cfg, s, e, args.override, allow_stale=stale, reviewed=args.reviewed)   # fail early
     if stale:
         refresh(cfg, agent, e, s["accepted"])
     with locked():
         s = replay()
         e = s["experiments"][args.exp]
-        approvals = acceptance_gates(cfg, s, e, args.override)
+        approvals = acceptance_gates(cfg, s, e, args.override, reviewed=args.reviewed)
         base_v, last = s["accepted"], last_eval(e)
     try:
         data = prof.accept_check(cfg, agent, e, base_v) or {}
@@ -96,7 +104,7 @@ def cmd_accept(args, cfg):
         commit = history.record_version(v, version_dir(v), f"accept {args.exp} by {e['agent']}: {summary}",
                                         agent, candidate=f"refs/candidates/{Path(last['candidate']).name}")
         append("accept", agent, exp=args.exp, version=v, hash=h, commit=commit, previous=base_v, author=e["agent"],
-               approvals=approvals, override=args.override, superseded=superseded, rivals=rivals,
+               approvals=approvals, override=args.override, lead_review=args.reviewed, superseded=superseded, rivals=rivals,
                may_stack=may_stack, **data)
     print(f"ACCEPTED {args.exp} as {v} (rollback target: {base_v})")
     if superseded:
@@ -216,6 +224,7 @@ def register(add):
     p = add("accept", cmd_accept, "lease holder: final checks, then adopt as the next version")
     p.add_argument("exp")
     p.add_argument("--override", help="bypass verdict/review gates, recording why")
+    p.add_argument("--reviewed", help="the lead's own review (what you checked), when no reviewer can review it")
     p = add("rollback", cmd_rollback, "lease holder: return to an earlier version")
     p.add_argument("reason")
     p.add_argument("--version")

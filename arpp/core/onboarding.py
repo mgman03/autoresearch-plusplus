@@ -78,7 +78,8 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop and oneshot:
         secret += " ARPP_LOOP=1"
-    return (f"cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
+    from .clis import load_keys_shell
+    return (f"{load_keys_shell()}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
             f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
 
 
