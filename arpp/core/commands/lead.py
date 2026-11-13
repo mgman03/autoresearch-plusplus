@@ -146,7 +146,7 @@ def cmd_lease(args, cfg):
         from ..permissions import token_holder
         if args.action in ("give", "release") and token_holder():
             raise Fail("only the human changes who leads (arpp console: l, or `arpp handover NAME`); "
-                       "if you stop, the succession order takes over")
+                       "if you stop, the best other model takes over")
         if args.action == "take":
             require(s, cfg, agent, "accept")
             if holder and holder != agent:

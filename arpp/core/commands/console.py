@@ -1,18 +1,17 @@
-"""The human's console (`arpp console`, or `arpp lead`), the lead's succession, and manual mode.
+"""The human's console (`arpp console`, or `arpp lead`), who leads next, and manual mode.
 
 `arpp console` is one place to run the team from, on the lead's machine or a connected one:
-who is who (role, lead, trust, succession order, where, stalled), what waits for the lead, the
+who is who (role, lead, where, stalled), what waits for the lead, the
 latest events, and short commands: follow the live feed, decide handed-off work, take over as
-the lead or hand it to an agent, set the succession order and trust, restart an agent's tmux
+the lead or hand it to an agent, restart an agent's tmux
 window, post, file a task, or run any arpp command. Decisions run the ordinary commands as the
 identity you act as, so every gate still applies. The console is not an agent: nothing that
 goes wrong in a command (or the server going away) ends it; it says what happened and goes on.
 
-Succession: `arpp succession lead alice bob` sets who becomes the lead, in order, when the lead
-stops: at once when its runtime keeps failing (`arpp stalled`), or when it has done nothing
-for [workflow] lease_ttl_minutes (the next agent in line takes over on its next `arpp next`).
-Agents not in the order never take over by themselves. `arpp handover NAME` makes an agent the
-lead by hand. Every change of lead, stall and change of order is broadcast to all agents.
+Who leads next: when the lead stops (its runtime keeps failing, `arpp stalled`; or it has done
+nothing for [workflow] lease_ttl_minutes), the agent with the best-scoring model that runs takes
+over (state.default_order). Agents that run nothing never do. `arpp handover NAME` makes an agent
+the lead by hand. Every change of lead and every stall is broadcast to all agents.
 
 Manual mode: when `launch --loop` sees an agent fail several sessions in a row (each under
 20 s: not logged in, a usage limit, a crash), it runs `arpp stalled`: recorded in the ledger
@@ -38,7 +37,6 @@ HELP = """commands:
   a N · o N · r N · d N   accept · accept with override · reject · diff of waiting item N
   w                       follow the live feed (Enter returns)
   take [NAME]             make NAME (default: you) the lead     as NAME   act as NAME
-  order A B C             succession order
   restart NAME            restart an agent's tmux window         t · p     file a task · post to all
   start [NAME]            start/resume the agents (launch --loop) stop      stop them (their tmux session)
   attach                  the agents' tmux session               arpp sessions: every project here
@@ -81,30 +79,12 @@ def broadcast(by, text):
 
 
 def as_human(kind, **data):
-    """Something only the human decides (succession, trust), recorded as 'human'."""
+    """Something only the human decides, recorded as 'human'."""
     with locked():
         append(kind, "human", **data)
 
 
-# ---------------------------------------------------------------- succession and trust (also plain commands)
-
-def cmd_succession(args, cfg):
-    require_init()
-    s = replay()
-    if not args.order:
-        order = s["succession"]
-        print("succession: " + (" → ".join(order) or "none set (a human decides: arpp handover NAME)"))
-        print(f"next lead if {lease_holder(s, cfg) or 'the lead'} stops: "
-              f"{successor(s, cfg, {lease_holder(s, cfg)}) or 'nobody (manual mode)'}")
-        return
-    for n in args.order:
-        if n not in s["agents"]:
-            raise Fail(f"unknown agent {n!r}")
-    with locked():
-        append("succession", "human", order=args.order)
-        broadcast("human", "succession order for the lead: " + " → ".join(args.order))
-    print("succession: " + " → ".join(args.order))
-
+# ---------------------------------------------------------------- the lead (also plain commands)
 
 def cmd_handover(args, cfg):
     from .lead import transfer_lead
@@ -129,7 +109,6 @@ def waiting(cfg, s, lead):
 def team(cfg, s, evs, p, me):
     holder = lease_holder(s, cfg)
     where = {e["agent"]: e.get("host") for e in evs if e["kind"] == "connected"}
-    order = s["succession"]
     rows = []
     for name, a in sorted(s["agents"].items()):
         if a["retired"]:
@@ -139,8 +118,6 @@ def team(cfg, s, evs, p, me):
         tags = []
         if name == holder:
             tags.append(p("LEAD", 33, 1))
-        if name in order:
-            tags.append(f"#{order.index(name) + 1} in line")
         if name in s["stalled"]:
             tags.append(p("STALLED", 31, 1))
         if where.get(name):
@@ -287,8 +264,6 @@ def step(cfg, s, me, items, answer, p, back_to_agent):
         else:
             take(cfg, target)
             me = target
-    elif cmd == "order":
-        run("succession", *rest.split())
     elif cmd == "restart":
         restart_window(rest)
     elif cmd == "start":
@@ -419,13 +394,13 @@ def cmd_stalled(args, cfg):
     print("  Its last output is above (Ctrl-b [ scrolls). Usual causes: not logged in (run the agent's CLI once\n"
           "  by hand), a usage limit (wait for it to reset), a wrong [runtimes] command in arpp.toml.")
     if passed:
-        print(f"  {passed} is next in the succession order and is the lead now (everyone was told).")
+        print(f"  {passed} (the best model still running) is the lead now (everyone was told).")
     print(f"  Fix it, then {'type `restart` in the console below' if was_lead and not passed else 'press Enter'} "
           f"and the agent starts again here.")
     if args.idle:
         print(f"  With no answer in {args.idle // 60} min, it is tried again automatically.")
     if was_lead and not passed:
-        print("  Meanwhile you are the lead (no succession order to pass it on): decide what's waiting below.\n")
+        print("  Meanwhile you are the lead (no other agent can take over): decide what's waiting below.\n")
         console(cfg, me, args.idle, back_to_agent=True)
     else:
         ask("  Enter restarts it now ", args.idle)
@@ -438,8 +413,6 @@ def cmd_stalled(args, cfg):
 def register(add):
     add("console", cmd_console, "run the team: who is who, what waits, the live feed, take over, order, trust")
     add("lead", cmd_lead, "play the lead yourself: the console, acting as the lead")
-    p = add("succession", cmd_succession, "show or set who becomes the lead, in order, if the lead stops")
-    p.add_argument("order", nargs="*", metavar="NAME")
     p = add("handover", cmd_handover, "make an agent the lead now (swaps roles if its role can't accept)")
     p.add_argument("name")
     p = add("stalled", cmd_stalled, "used by launch --loop when an agent keeps failing: manual mode")

@@ -263,9 +263,9 @@ def lease_holder(s, cfg):
 
 
 def successor(s, cfg, exclude=()):
-    """Who takes over as lead: the first agent in the succession order that is active, not stalled
+    """Who takes over as lead: the best-scoring agent (see default_order) that is active, not stalled
     and not excluded. Without an order set, the agents by their model's benchmark score, best first."""
-    for name in s["succession"] or default_order(cfg, s):
+    for name in default_order(cfg, s):
         a = s["agents"].get(name)
         if a and not a["retired"] and not a["parent"] and name not in s["stalled"] and name not in exclude:
             return name
@@ -286,7 +286,7 @@ def tier_of(cfg, name):
 
 
 def default_order(cfg, s):
-    """Who leads next when no succession order is set: the agents by their model's score, best first
+    """Who leads next if the lead stops: the agents by their model's score, best first
     (unknown models last; agents whose runtime runs nothing never)."""
     from .models import agent_score, runs_nothing
     out = []

@@ -1064,6 +1064,12 @@ class Console:
         if holder is None:
             self.mood = "stuck"
             return ["Nobody is the lead, so no work can be accepted."], "l", "choose a lead", self.choose_lead
+        if not d.agents_up and team and (s["experiments"] or open_backlog(s)):
+            self.mood = "idle"                    # stopped comes first: nothing moves until they run
+            n = len(items)
+            waits = f": {n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for a decision (n opens one)" \
+                if n else ""
+            return [f"The agents are stopped{waits}. s starts them."], "s", "start them", self.start_agents
         blocked = [it[0] for it in items if not it[2] and self.cfg["review"]["required"]
                    and len(it[1]) < self.cfg["review"]["min_approvals"] and not self.reviewers_running(it[0])]
 
@@ -1155,7 +1161,8 @@ class Console:
         holder = self.holder()
         auto = self.auto()
         # top bar: the project, and who decides
-        sc.topbar(f"arpp · {ROOT.name}", f"{'AUTO' if auto else 'MANUAL'} · lead {holder or 'none'}")
+        sc.topbar(f"arpp · {ROOT.name}", f"{'AUTO' if auto else 'MANUAL' if self.data.agents_up else 'STOPPED'}"
+                                          f" · lead {holder or 'none'}")
         lines, key, label, _ = self.next_step()
         mood = self.mood
         if self.data.error:
@@ -1166,7 +1173,7 @@ class Console:
         team_n = len(self.team())
         items_n = len(self.waiting())
         # the team is shown whole; the waiting list gets what it needs up to a few; the feed the rest (5 at least)
-        feed_room = max(5, bottom - y - team_n - 4 - (min(items_n, 6) + 2 if items_n else 0))
+        feed_room = max(3, bottom - y - team_n - 4 - (min(items_n, 6) + 2 if items_n else 0))
 
         def heading(y, text, count=None, note=""):
             x = sc.put(y, 1, text, curses.color_pair(ACCENT) | curses.A_BOLD)
@@ -2358,43 +2365,16 @@ class Console:
         _, out = capture(restart_window, name)
         self.say(out.strip() or "restarted", 2)
 
-    def succession(self):
-        s = self.data.s
-        holder = self.holder()
-        order = []
-        while True:
-            opts = [(n, n, f"{s['agents'][n]['role']} · {runtime_label(self.cfg, n)}") for n in self.team()
-                    if n != holder and n not in order]
-            if not opts:
-                break
-            nth = ["first", "second", "third"][len(order)] if len(order) < 3 else f"#{len(order) + 1}"
-            pick = self.dlg.choose(f"If {holder or 'the lead'} stops, who leads {nth}?",
-                                   ([("", "✓ that's the order", " → ".join(order))] if order else []) + opts,
-                                   filter_=False,
-                                   help_="Only agents in this order ever take over by themselves." +
-                                         (f" Now: {' → '.join(s['succession'])}" if s["succession"] else ""))
-            if pick is None:
-                if not order:
-                    return
-                order.pop()                           # Esc: back one pick
-                continue
-            if not pick:
-                break
-            order.append(pick)
-        if order:
-            self.act("succession", "succession", *order)
-
     def palette(self):
         cmds = [
             ("add", "Add an agent", "a new member of the team, on this machine"),
             ("remote", "Add an agent on another machine", "shows the one line to run there"),
             ("post", "Message every agent", "they see it in their next session"),
             ("lead", "Change the lead", "who accepts or rejects work"),
-            ("order", "Succession order", "who leads if the lead stops"),
             ("history", "Accepted versions", "what each version added"),
         ]
         actions = {"add": self.add_agent, "remote": self.add_remote_agent, "post": self.post,
-                   "lead": self.choose_lead, "order": self.succession, "history": self.history}
+                   "lead": self.choose_lead, "history": self.history}
         last = None
         while True:
             what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds], start=last)
@@ -2433,7 +2413,7 @@ class Console:
                 ("t", f"{unit}s: add, look at, delete"), ("s / x", "start / stop the agents"),
                 ("m", "auto (an agent leads) / manual (you decide)"), ("l", "choose the lead"),
                 ("f", "the whole feed"), ("PgUp PgDn", "scroll the feed"),
-                ("/", "more: add an agent, message everyone, succession, history"), ("Esc", "quit")]),
+                ("/", "more: add an agent, message everyone, change the lead, history"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
             ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "how it signs in: your login or an API key"),
                           ("l", "make it the lead"), ("d", "remove it from the team")]),

@@ -246,29 +246,31 @@ class Tasks(unittest.TestCase):
         self.assertIn("return a * b", self.arpp("lead", "show", "bob-mul"))
         self.assertIn("doesn't hold the lease", self.console("alice", "lead", keys="q\n"))
 
-    def test_succession(self):
-        self.arpp("rita", "join", "--role", "reviewer")
-        self.assertIn("succession: lead → alice", self.arpp("lead", "succession", "lead", "alice"))
-        self.assertIn("next lead if lead stops: alice", self.arpp("lead", "succession"))
-        # the lead's runtime keeps failing: the next in line takes over at once, and everyone hears it
+    TEAM = (CONFIG + '[runtimes]\nfake = "true {prompt_q}"\n'
+            + "".join(f'[[agents]]\nname = "{n}"\nrole = "{r}"\nruntime = "fake"\nmodel = "{m}"\n'
+                      for n, r, m in (("lead", "lead", "claude-haiku-5-5"), ("alice", "developer", "claude-opus-5-5"),
+                                      ("bob", "developer", "gpt-5.4-mini"))))
+
+    def test_the_best_model_takes_over_when_the_lead_stops(self):
+        (self.dir / "arpp.toml").write_text(self.TEAM)
+        # the lead's runtime keeps failing: the best other model (alice, Opus) takes over at once
         out = self.console("lead", "stalled", "--fails", "3", "--idle", "1")
-        self.assertIn("alice is next in the succession order and is the lead now", out)
+        self.assertIn("alice (the best model still running) is the lead now", out)
         self.assertIn("lease holder: alice", self.arpp("bob", "lease", "show"))
         self.assertIn("alice is the lead now (lead's runtime keeps failing); hand off to alice", self.arpp("bob", "status"))
         board = self.console("lead", "console", keys="q\n")
         self.assertIn("alice     lead       idle", board)                    # roles swapped with the old lead
-        self.assertIn("LEAD · #2 in line", board)
         feed = self.arpp("lead", "watch", "--no-follow")
         self.assertIn("♛ alice is the lead", feed)
         self.assertIn("⚠ stopped", feed)
 
-    def test_a_quiet_lead_is_succeeded_on_the_next_agents_next(self):
-        (self.dir / "arpp.toml").write_text(CONFIG + "[workflow]\nlease_ttl_minutes = 0.02\n")
-        self.arpp("lead", "succession", "alice")
+    def test_a_quiet_lead_is_succeeded_by_the_best_model(self):
+        (self.dir / "arpp.toml").write_text(self.TEAM + "[workflow]\nlease_ttl_minutes = 0.02\n")
         import time
         time.sleep(1.5)                                                    # the lead does nothing for a while
+        self.assertNotIn("lead now", self.arpp("bob", "next", "--wait", "0"))   # bob's model is weaker: not him
         out = self.arpp("alice", "next", "--wait", "0")
-        self.assertIn("you are next in the succession order, so you are the lead now", out)
+        self.assertIn("you are the best model to take over, so you are the lead now", out)
         self.assertIn("alice is the lead now", self.arpp("bob", "status"))
 
     def test_new_sets_a_project_up_from_a_few_answers(self):

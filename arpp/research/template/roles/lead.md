@@ -31,4 +31,4 @@ waiting slows down every other agent.
   exists, ask one.
 - `--override` exists for real exceptions. Its reason is recorded and everyone sees it.
 - If an accepted version turns out bad, `arpp rollback "<reason>"` straight away.
-- Stay the lead: only the human changes who leads (if you stop, the succession order takes over).
+- Stay the lead: only the human changes who leads (if you stop, the best other model takes over).
