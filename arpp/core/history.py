@@ -33,7 +33,16 @@ from .util import Fail
 EXCLUDE = "__pycache__/\n*.pyc\n.DS_Store\n"
 
 
+def mend():
+    """Before any git use: a repository whose HEAD or config vanished is made whole again."""
+    if HISTORY.exists() and not ((HISTORY / "HEAD").exists() and (HISTORY / "config").exists()):
+        ensure_repo()
+
+
 def git(*args, tree=None, index=None, agent="arpp"):
+    mend()
+    if any(str(a).startswith("ext::") for a in args):   # the arpp bridge (remote.bridge_url)
+        args = ("-c", "protocol.ext.allow=always", *args)
     env = {**os.environ, "GIT_DIR": str(HISTORY), "GIT_AUTHOR_NAME": agent, "GIT_COMMITTER_NAME": agent,
            "GIT_AUTHOR_EMAIL": f"{agent.replace('/', '.')}@arpp.local", "GIT_COMMITTER_EMAIL": "arpp@arpp.local"}
     if tree:
@@ -47,16 +56,23 @@ def git(*args, tree=None, index=None, agent="arpp"):
 
 
 def ensure_repo():
-    if not HISTORY.exists():
+    """The bare repository, made when missing, and mended when its small files are gone (macOS empties
+    /tmp of files it thinks unused; git then calls the folder 'not a git repository'). `git init` on an
+    existing repository only adds what is missing: objects and branches stay."""
+    if not HISTORY.exists() or not (HISTORY / "HEAD").exists() or not (HISTORY / "config").exists():
         subprocess.run(["git", "init", "--bare", "--quiet", "--initial-branch=main", str(HISTORY)],
                        check=True, capture_output=True)
-        (HISTORY / "info" / "exclude").write_text(EXCLUDE)
+    exclude = HISTORY / "info" / "exclude"
+    if not exclude.exists():
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text(EXCLUDE)
 
 
 def resolve(ref):
     """The commit a ref points to, or None."""
     if not HISTORY.exists():
         return None
+    mend()
     p = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                        env={**os.environ, "GIT_DIR": str(HISTORY)}, capture_output=True, text=True)
     return p.stdout.strip() or None
@@ -92,6 +108,7 @@ def commit_tree(tree_dir, ref, message, parents=(), agent="arpp"):
 def merge(base_dir, ours_dir, theirs_dir):
     """git's three-way merge of three directories: (merged tree, ours tree, conflicted paths).
     Conflicted files hold <<<<<<< / >>>>>>> markers in the merged tree."""
+    mend()
     base, ours, theirs = (git("commit-tree", tree_of(d), "-m", "merge input") for d in (base_dir, ours_dir, theirs_dir))
     env = {**os.environ, "GIT_DIR": str(HISTORY)}
     p = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
@@ -111,6 +128,7 @@ def changed_paths(old_tree, new_tree):
 
 
 def blob(tree, path):
+    mend()
     p = subprocess.run(["git", "cat-file", "blob", f"{tree}:{path}"], env={**os.environ, "GIT_DIR": str(HISTORY)},
                        capture_output=True)
     if p.returncode:
@@ -154,6 +172,7 @@ def record_candidate(name, tree_dir, base_version, message, agent="arpp", exp=No
 
 
 def is_ancestor(a, b):
+    mend()
     p = subprocess.run(["git", "merge-base", "--is-ancestor", a, b], env={**os.environ, "GIT_DIR": str(HISTORY)},
                        capture_output=True)
     return p.returncode == 0
@@ -203,6 +222,7 @@ def sync(force=False):
 def materialize(ref, dest):
     """Unpack the commit at `ref` into the snapshot directory `dest` (read-only, like snapshot()).
     Returns dest, or None if the ref exists nowhere."""
+    mend()
     dest = Path(dest)
     if dest.exists():
         return dest

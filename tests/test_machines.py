@@ -68,7 +68,7 @@ class TwoMachines(unittest.TestCase):
         out = self.run_in(self.a, "remote", "carol", "--role", "researcher" if research else "developer")
         self.assertIn("Shared with connected machines:", out)
         line = next(l.strip() for l in out.splitlines() if l.strip().startswith("arpp connect"))
-        return line.split()[2:]                                     # HOST:PORT TOKEN [--git URL]
+        return line.split()[2:]                                     # HOST:PORT TOKEN
 
     def tearDown(self):
         if self.server:
@@ -208,17 +208,18 @@ class TwoMachines(unittest.TestCase):
         self.assertIn("GOOD", (v2 / "b.txt").read_text())
 
     def test_the_leads_own_history_can_be_the_git_remote(self):
-        address, token, flag, url = self.start(git_remote=False)
-        self.assertEqual(flag, "--git")                              # suggested: the lead's history over ssh
-        self.assertTrue(url.endswith(str(self.a / ".arpp" / "history.git")))
+        address, token = self.start(git_remote=False)
         self.connect(address, token, "--git", str(self.a / ".arpp" / "history.git"))   # a local path here
         self.fix_sub("carol-sub")
         self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
 
-    def test_without_a_way_to_the_code_connect_says_what_to_do(self):
-        address, token, *_ = self.start(git_remote=False)
-        out = self.run_in(self.b, "connect", address, token, "--no-launch", ok=False)
-        self.assertIn("--git URL", out)
+    def test_without_a_git_remote_the_code_comes_through_the_leads_port(self):
+        address, token = self.start(git_remote=False)
+        self.assertNotIn("--git", " ".join([address, token]))       # the line is just HOST:PORT TOKEN
+        self.connect(address, token)
+        self.assertTrue((self.b / "src" / "calc.py").exists())     # the code came through arpp's port, no ssh
+        self.fix_sub("carol-sub")                                    # and her candidate goes back the same way
+        self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
 
 
 if __name__ == "__main__":

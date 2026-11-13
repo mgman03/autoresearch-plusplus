@@ -15,6 +15,7 @@ machine is the truth, so the agent always works on the newest config and checks.
 through git: [git] remote on the lead's side, or `--git` here (for example the lead's own
 .arpp/history.git over ssh, then no other git host is needed).
 """
+import contextlib
 import json
 import os
 import shutil
@@ -25,7 +26,7 @@ import threading
 from pathlib import Path
 
 from . import history
-from .paths import HISTORY, ROOT, STATE, TOOL
+from .paths import ROOT, STATE, TOOL
 from .util import Fail
 
 REMOTE = STATE / "remote.json"
@@ -109,7 +110,9 @@ def sync(info):
     """Before a command on a connected machine: same project files and versions as the lead."""
     r = json.loads(REMOTE.read_text())
     changed = False
-    for key, value in (("agent", info.get("agent")), ("git", r.get("git") or info.get("git"))):
+    # the code: --git if given, else the lead's [git] remote, else through the lead's arpp port
+    git_url = r.get("git") or info.get("git") or bridge_url(r["server"])
+    for key, value in (("agent", info.get("agent")), ("git", git_url)):
         if value and r.get(key) != value:
             r[key] = value
             changed = True
@@ -153,6 +156,57 @@ def sync(info):
           f"({want[:8]})", file=sys.stderr)
 
 
+def local_address(address):
+    """host:port, with this machine's own name turned into 127.0.0.1 (it may not resolve here, and the
+    lead and the agent can be the same computer)."""
+    host, _, port = address.rpartition(":")
+    names = {socket.gethostname().lower(), socket.gethostname().split(".")[0].lower(), "localhost"}
+    if host.lower() in names or host.split(".")[0].lower() in names:
+        return f"127.0.0.1:{port}"
+    return address
+
+
+def bridge_url(address):
+    """The git URL that fetches and pushes code through the lead's arpp port (no ssh needed)."""
+    cmd = [*arpp_command(), "git-bridge", address, "%S"]
+    return "ext::" + " ".join(c.replace(" ", "% ") for c in cmd)
+
+
+def cmd_git_bridge(args):
+    """Used by git (ext:: URL): connect to the lead's arpp port with this machine's token and pipe."""
+    import threading as th
+    load_env()
+    host, _, port = args.address.rpartition(":")
+    sock = socket.create_connection((host, int(port)), timeout=15)
+    f = sock.makefile("rwb")
+    f.write(json.dumps({"git": args.service, "token": os.environ.get("ARPP_TOKEN", "")}).encode() + b"\n")
+    f.flush()
+    reply = json.loads(f.readline() or b"{}")
+    if not reply.get("ok"):
+        print(f"arpp: {reply.get('error', 'the lead refused')}", file=sys.stderr)
+        sys.exit(1)
+    sock.settimeout(None)
+
+    def down():
+        while True:
+            data = f.read1(65536)
+            if not data:
+                break
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+    t = th.Thread(target=down, daemon=True)
+    t.start()
+    while True:
+        data = sys.stdin.buffer.read1(65536)
+        if not data:
+            break
+        f.write(data)
+        f.flush()
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_WR)
+    t.join()
+
+
 def arpp_command():
     exe = TOOL / "arpp.py"
     return [sys.executable, str(exe)] if exe.exists() else [shutil.which("arpp") or "arpp"]
@@ -160,23 +214,41 @@ def arpp_command():
 
 def cmd_connect(args):
     """Set this directory up as a connected copy of the lead's project and start the agent."""
-    d = Path(args.dir or os.getcwd()).resolve()
+    address = local_address(args.address)
+    d = Path(args.dir).expanduser().resolve() if args.dir else Path.cwd()
+    from .paths import HOME as ARPP_HOME
+    if not args.dir and any(d.iterdir()):         # never set up in a folder that holds other things
+        d = d / f"arpp-{args.address.rpartition(':')[0].split('.')[0].lower() or 'project'}"
+    if d in (Path.home().resolve(), ARPP_HOME.resolve()) or ARPP_HOME.resolve() in d.parents:
+        raise Fail(f"not in {d}: pick a folder for the project (--dir PATH)")
+    d.mkdir(parents=True, exist_ok=True)
+    host, _, port = address.rpartition(":")
+    print(f"── reaching the lead at {address} ...", flush=True)
+    try:
+        socket.create_connection((host, int(port)), timeout=6).close()
+    except (OSError, ValueError) as e:
+        raise Fail(f"can't reach the lead at {address} ({e}). Is its project open with other machines "
+                   f"allowed ([server] listen in its arpp.toml, set by 'Add an agent on another machine')? "
+                   f"Is a firewall in the way?") from None
     (d / ".arpp").mkdir(parents=True, exist_ok=True)
-    r = {"server": args.address, "token": args.token}
-    if args.git:
-        r["git"] = args.git
+    r = {"server": address, "token": args.token} | ({"git": args.git} if args.git else {})
     path = d / ".arpp" / "remote.json"
     path.write_text(json.dumps(r, indent=1))
     path.chmod(0o600)
     env = {k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"} | {"ARPP_ROOT": str(d)}
-    p = subprocess.run([*arpp_command(), "status"], env=env, capture_output=True, text=True, cwd=d)
+    print("── getting the project and the code ...", flush=True)
+    try:
+        p = subprocess.run([*arpp_command(), "status"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           text=True, cwd=d, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise Fail("getting the project took over 3 minutes; is the lead's machine still reachable?") from None
     if p.returncode:
         raise Fail(f"connected, but setting up failed:\n{p.stderr.strip()}")
     agent = json.loads(path.read_text()).get("agent")
     from .paths import tmux_session_for
     from .sessions import remember
     remember(d, session=tmux_session_for(d), agent=agent)
-    print(f"connected {d} to {args.address} as {agent}; the project and {agent}'s workspace are here. "
+    print(f"connected {d} to {address} as {agent}; the project and {agent}'s workspace are here. "
           f"Follow the team from here with `arpp watch`.")
     if args.no_launch:
         print(f"start an agent in {d} yourself (it needs no exports there), beginning with `arpp next`, "
@@ -205,5 +277,4 @@ def connect_line(cfg, token):
     host, _, port = listen.rpartition(":")
     if host in ("", "0.0.0.0", "::", "[::]"):
         host = socket.gethostname()
-    git = "" if cfg["git"]["remote"].strip() else f" --git {os.environ.get('USER', 'you')}@{host}:{HISTORY}"
-    return f"arpp connect {host}:{port} {token}{git}"
+    return f"arpp connect {host}:{port} {token}"            # the code comes through the same port

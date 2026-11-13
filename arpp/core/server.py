@@ -108,6 +108,44 @@ def check_remote(holder, req):
     return holder
 
 
+def git_bridge(handler, req):
+    """Code over the arpp port: `git upload-pack` (fetch) or `git receive-pack` (push) on the lead's
+    history, for whoever shows a token issued here. Bytes are piped both ways until git is done."""
+    import subprocess
+    from .paths import HISTORY
+    holder = check_remote(None, {"op": "hello", "token": req.get("token")})
+    service = req.get("git")
+    if service not in ("git-upload-pack", "git-receive-pack"):
+        raise Fail(f"unknown git service {service!r}")
+    proc = subprocess.Popen(["git", service[4:], str(HISTORY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    handler.wfile.write(json.dumps({"ok": True, "result": {"agent": holder}}).encode() + b"\n")
+    handler.wfile.flush()
+
+    def upstream():
+        try:
+            while True:
+                data = handler.rfile.read1(65536)
+                if not data:
+                    break
+                proc.stdin.write(data)
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+    threading.Thread(target=upstream, daemon=True).start()
+    try:
+        while True:
+            data = proc.stdout.read1(65536)
+            if not data:
+                break
+            handler.wfile.write(data)
+            handler.wfile.flush()
+    finally:
+        proc.wait()
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         lock_file = None
@@ -117,6 +155,12 @@ class Handler(socketserver.StreamRequestHandler):
             for line in self.rfile:
                 req = json.loads(line)
                 op = req.get("op")
+                if tcp and holder is None and req.get("git"):
+                    try:
+                        git_bridge(self, req)
+                    except Fail as e:
+                        self.wfile.write(json.dumps({"ok": False, "error": str(e)}).encode() + b"\n")
+                    return
                 self.server.state.requests += 1
                 try:
                     if tcp:
