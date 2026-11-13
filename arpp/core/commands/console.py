@@ -156,7 +156,7 @@ def board(cfg, s, me, p):
         print(p("── latest " + "─" * 62, 2))
         for r in recent:
             print(r)
-    print(p("a N accept · r N reject · d N diff · w live feed · take · order · trust · start · stop · restart · "
+    print(p("a N accept · r N reject · d N diff · w live feed · take · start · stop · restart · "
             "! cmd · help · q", 2))
     return items
 

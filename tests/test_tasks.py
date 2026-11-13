@@ -338,7 +338,7 @@ class Tasks(unittest.TestCase):
         self.assertTrue(done, "the console didn't quit on Esc:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
         for bit in ("YOUR TURN", "TEAM", "PROGRESS", "FEED", "How it works", "does nothing here",
-                    "Commands", "Add an agent", "tasks ·", "MANUAL"):
+                    "Commands", "Add an agent", "tasks ·", "STOPPED · lead lead"):
             self.assertIn(bit, text)
 
     def test_agents_cant_give_the_lead_away_and_interactive_ones_keep_going(self):
@@ -428,7 +428,7 @@ class Tasks(unittest.TestCase):
         out = self.console("lead", "console", keys="a 9\nas nobody\ntake nobody\n!bogus\norder zed\n"
                                                    "restart ghost\nfoo\nhelp\nq\n")
         for bit in ("which one?", "unknown agent 'nobody'", "not an active top-level agent", "invalid choice",
-                    "unknown agent 'zed'", "no tmux window 'ghost'", "unknown command 'foo'", "order A B C"):
+                    "unknown command 'order'", "no tmux window 'ghost'", "unknown command 'foo'", "take [NAME]"):
             self.assertIn(bit, out)
         self.assertEqual(out.count("arpp console  ·"), 9)                  # still there after every one
 
