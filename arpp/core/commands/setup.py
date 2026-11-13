@@ -324,6 +324,7 @@ def register(add):
     p.add_argument("--git", metavar="URL", help="get the code from this git URL instead of the lead's arpp port")
     p.add_argument("--runtime", help="the runtime to start the agent with (default: its [[agents]] entry)")
     p.add_argument("--no-launch", action="store_true", help="set up only; start the agent yourself")
+    add("usage-tap", None, "used by Claude Code's status line in agent windows: notes subscription usage and cost")
     p = add("git-bridge", None, "used by git on a connected machine: fetch and push code over the lead's port")
     p.add_argument("address", metavar="HOST:PORT")
     p.add_argument("service")

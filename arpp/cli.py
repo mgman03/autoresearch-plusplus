@@ -94,7 +94,7 @@ HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", 
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"git-bridge", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
+QUIET = {"git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
          "handover"}   # commands whose output is the notice, or machine-read
 
 
@@ -162,6 +162,10 @@ def main(argv=None):
     try:
         if args.cmd == "connect":                 # sets a project up, so it can't need one
             remote.cmd_connect(args)
+            return 0
+        if args.cmd == "usage-tap":               # Claude Code's status line in arpp's agent windows
+            from .core import usage
+            usage.cmd_usage_tap(args)
             return 0
         if args.cmd == "git-bridge":              # git runs it: the code over the lead's arpp port
             remote.cmd_git_bridge(args)

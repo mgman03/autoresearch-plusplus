@@ -1259,6 +1259,16 @@ class Console:
                 x = sc.put(y, x, "━" * (size - done), curses.color_pair(DIM_PAIR)) + 2
             sc.put(y, x, clip(rest, w - x - 1), 0, w - x - 1)
             y += 1
+        # USAGE: subscriptions (share of the 5-hour window and the week) and API-key cost
+        rows = self.usage_rows()
+        if rows and y + len(rows) + 4 < bottom:
+            y += 1
+            heading(y, "USAGE")
+            for i, row in enumerate(rows):
+                x = 12
+                for text, attr in row:
+                    x = sc.put(y + i, x, text, attr, w - x - 1)
+            y += len(rows)
         # FEED: newest at the bottom; the time and the agent only when they change
         y += 1
         heading(y, "FEED", note="f shows everything · PgUp / PgDn scroll")
@@ -1566,6 +1576,54 @@ class Console:
         finally:
             self.scr.redrawwin()
             self.scr.timeout(500)
+
+    def usage_rows(self):
+        """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
+        from . import usage
+        if time.time() - getattr(self, "_usage_at", 0) < 30:
+            return self._usage
+        self._usage_at = time.time()
+        tools, keyed = [], []
+        for a in self.cfg["agents"]:
+            if a["name"] not in (self.data.s or {}).get("agents", {}):
+                continue
+            tool = clis.tool_of(runtime_of(self.cfg, a["name"])[2])
+            if tool in NOTHING:
+                continue
+            if a.get("auth") == "api-key":
+                keyed.append((a["name"], tool))
+            elif tool not in tools:
+                tools.append(tool)
+        rows = []
+
+        def meter(label, pct, reset):
+            col = 2 if pct < 70 else 3 if pct < 90 else 1
+            size = 10
+            done = max(0, min(size, round(pct / 100 * size)))
+            return [(f"{label} ", curses.color_pair(DIM_PAIR)), ("━" * done, curses.color_pair(col) | curses.A_BOLD),
+                    ("━" * (size - done), curses.color_pair(DIM_PAIR)), (f" {pct:>3.0f}%", curses.color_pair(col)
+                                                                          | curses.A_BOLD),
+                    (f" ↻{usage.until(reset)}   " if reset else "   ", curses.color_pair(DIM_PAIR))]
+        for tool in tools:
+            reading = {"codex": usage.codex, "claude": usage.claude}.get(tool, lambda: None)()
+            row = [(f"{tool:<8}", curses.A_BOLD)]
+            if reading:
+                for key, label in (("short", "5h"), ("week", "week")):
+                    if key in reading:
+                        row += meter(label, *reading[key])
+            else:
+                row.append(("no reading yet: it shows once one of its agents has run", curses.color_pair(DIM_PAIR)))
+            rows.append(row)
+        if keyed:
+            from .paths import ROOT
+            row = [("API keys ", curses.A_BOLD)]
+            for name, tool in keyed:
+                cost = usage.claude_cost(ROOT / "work" / name) if tool == "claude" else None
+                row.append((f"{name} " + (f"${cost:.2f}" if cost is not None else "(tokens only)") + "   ",
+                            curses.color_pair(DIM_PAIR)))
+            rows.append(row)
+        self._usage = rows
+        return rows
 
     def progress(self, width):
         """(fraction done or None, text): how far the work has come: the metric over versions (research) or

@@ -1,4 +1,5 @@
 """The onboarding prompt every agent starts from, and launching agents in any runtime."""
+import json
 import shlex
 import shutil
 import subprocess
@@ -59,9 +60,15 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     tpl = model_flag(tpl, entry.get("model", ""))         # [[agents]] model = "..." reaches the CLI
     # One-shot runtimes (claude -p, codex exec) end after each piece of work and the loop starts a fresh
     # session; interactive ones (claude, codex) stay open, so their agent keeps asking `arpp next` itself.
-    from .models import runs_nothing, session_kind
+    from .models import runs_nothing, session_kind, tool_of
     oneshot = session_kind(runtime, tpl) == "fresh"
     prompt = onboarding(cfg, s, name, loop and oneshot)
+    if tool_of(tpl) == "claude" and "--settings" not in tpl:   # its status line notes usage and cost for arpp
+        from .remote import arpp_command
+        line = json.dumps({"statusLine": {"type": "command", "command": " ".join(map(shlex.quote,
+                                                                                    [*arpp_command(), "usage-tap"]))}})
+        settings = shlex.quote(line).replace("{", "{{").replace("}", "}}")   # tpl is formatted below
+        tpl = tpl.replace("claude", f"claude --settings {settings}", 1)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
     if loop and runs_nothing(tpl):
         # A runtime that runs nothing (manual): show the prompt, then again whenever something new
