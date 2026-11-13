@@ -324,7 +324,7 @@ class Dialogs:
     def editor(self, title, help_="", text="", head="Title", body="Details"):
         """A small form: a one-line title and optional details. Only Enter, Tab and Esc:
         in the title Enter saves and Tab goes to the details; in the details Enter is a new line and Tab
-        goes to Save; Esc goes back (→ None). Ctrl-E opens the details in your $EDITOR (vim by default).
+        goes to Save, then "Edit in vim" (your $EDITOR; also Ctrl-E); Esc goes back (→ None).
         → "title\ndetails"."""
         first, _, rest = text.partition("\n")
         name, tc = first, len(first)
@@ -340,20 +340,31 @@ class Dialogs:
             return shlex.split(cmd)
 
         def in_editor():
+            """The details in your editor. Lines starting with # are left out (like a git commit message).
+            If the editor fails or exits with an error (vim :cq), nothing changes."""
             import tempfile
+            tool = Path(external()[0]).name
+            how = (["# Save and come back: Esc, then :wq and Enter.", "# Come back without changes: Esc, then :q! and Enter."]
+                   if tool in ("vim", "vi", "nvim") else [f"# Save and close {tool} to come back."])
+            head_lines = [f"# {title}: {head} = {name or '(not set yet)'}", f"# Write the {body.lower()} below.",
+                          *how, "# Lines starting with # are left out.", ""]
             with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False) as tmp:
-                tmp.write("\n".join(lines) + "\n")
+                tmp.write("\n".join(head_lines + lines) + "\n")
             curses.def_prog_mode()
             curses.endwin()
             try:
-                subprocess.run([*external(), tmp.name])
-                return Path(tmp.name).read_text().rstrip("\n").split("\n")
-            except OSError:
+                ok = subprocess.run([*external(), tmp.name]).returncode == 0
+                text = Path(tmp.name).read_text()
+                return [x for x in text.rstrip("\n").split("\n") if not x.startswith("#")] if ok else None
+            except (OSError, ValueError):
                 return None
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
                 curses.reset_prog_mode()
-                self.scr.redrawwin()
+                with contextlib.suppress(curses.error):
+                    curses.curs_set(0)
+                self.scr.clear()
+                self.scr.refresh()
 
         def draw():
             nonlocal top_line
@@ -394,18 +405,31 @@ class Dialogs:
                 self.sc.put(*at, lines[r][c:c + 1] or " ", cursor)
             y += rows + 1
             # Save, and the keys that work where you are
+            tool = Path(external()[0]).name
             x = self.sc.put(y, left, " Save ", (cursor if focus == "save" else curses.color_pair(KEY) | curses.A_BOLD))
+            x = self.sc.put(y, x + 2, f" Edit in {tool} ", (cursor if focus == "vim" else curses.color_pair(KEY)
+                                                            | curses.A_BOLD))
             hints = {"title": "Enter saves · Tab: details · Esc back",
-                     "body": "Enter: new line · Tab: Save · Ctrl-E: " + Path(external()[0]).name + " · Esc back",
-                     "save": "Enter saves · Tab: title · Esc back"}[focus]
+                     "body": "Enter: new line · Tab: Save · Ctrl-E: " + tool + " · Esc back",
+                     "save": "Enter saves · Tab: next · Esc back",
+                     "vim": f"Enter opens the details in {tool} · Esc back"}[focus]
             self.sc.put(y, x + 3, hints, dim, left + w - x - 3)
             return at
-        order = ["title", "body", "save"]
+        order = ["title", "body", "save", "vim"]
         for k in self._wait(draw):
             if k == "\x1b":
                 return None
             if k in ("\t", curses.KEY_BTAB):
-                focus = order[(order.index(focus) + (1 if k == "\t" else -1)) % 3]
+                focus = order[(order.index(focus) + (1 if k == "\t" else -1)) % len(order)]
+                continue
+            if (k in ENTER and focus == "vim") or k == "\x05":
+                got = in_editor()
+                if got is not None:
+                    while got and not got[0].strip():
+                        got.pop(0)
+                    lines = got or [""]
+                    r, c = len(lines) - 1, len(lines[-1])
+                focus = "body"
                 continue
             done = k in ENTER and focus in ("title", "save")
             if done:
@@ -430,17 +454,14 @@ class Dialogs:
                 elif isinstance(k, str) and k.isprintable():
                     name, tc = name[:tc] + k + name[tc:], tc + len(k)
                 continue
-            if focus == "save":
+            if focus in ("save", "vim"):
                 if k == curses.KEY_UP:
                     focus = "body"
+                elif k in (curses.KEY_LEFT, curses.KEY_RIGHT):
+                    focus = "vim" if focus == "save" else "save"
                 continue
             # the details
-            if k == "\x05":
-                got = in_editor()
-                if got is not None:
-                    lines = got or [""]
-                    r, c = len(lines) - 1, len(lines[-1])
-            elif k in ENTER:
+            if k in ENTER:
                 lines[r:r + 1] = [lines[r][:c], lines[r][c:]]
                 r, c = r + 1, 0
             elif k in BACKSPACE:
@@ -476,6 +497,21 @@ class Dialogs:
                 c = len(lines[r])
             elif isinstance(k, str) and k.isprintable():
                 lines[r], c = lines[r][:c] + k + lines[r][c:], c + len(k)
+
+    def new_file(self, root, typed=""):
+        """Write a new .md file in `root` with the form; → its name, or None."""
+        typed = typed.strip()
+        name = typed if typed.endswith((".md", ".txt")) else (typed + ".md" if typed else "GOAL.md")
+        n = 2
+        while (root / name).exists():
+            name, n = f"{Path(name).stem.rsplit('-', 1)[0]}-{n}{Path(name).suffix}", n + 1
+        text = self.editor(f"New file: {name}", f"Saved as {root.name}/{name}.", head="Heading",
+                               body="What it should do, and how to tell it works")
+        if not text:
+            return None
+        first, _, rest = text.partition("\n")
+        (root / name).write_text(f"# {first.lstrip('# ')}\n\n{rest.strip()}\n")
+        return name
 
     def choose(self, title, options, help_="", filter_=True, start=None, new=None, back=None):
         """options: [(value, label, description)]. Typing filters (when filter_), best matches first.
@@ -1786,6 +1822,35 @@ class Console:
         unit, s = self.unit(), self.data.s
         d = self.dlg
 
+        def source(st):
+            st["source"] = d.choose(f"New {unit}", [
+                ("here", "Write it here", "a title and, if you like, details"),
+                ("files", "From files in the project", "a spec or notes (.md, .txt) the agents should follow")],
+                filter_=False, start=st.get("source"))
+            return bool(st["source"]) or None
+
+        def from_files(st):
+            if st["source"] != "files":
+                return "skip"
+            from .paths import ROOT
+            pick = d.files(f"New {unit} · which files describe it?", ROOT, preselect=st.get("files", []),
+                           new="write a new file", help_="Tick the files the agents should read for it. Space ticks · "
+                                                          "Enter done")
+            if pick is None:
+                return None
+            if isinstance(pick, tuple):
+                made = d.new_file(ROOT, pick[1])
+                if made:
+                    st["files"] = sorted(set(st.get("files", [])) | {made})
+                return False
+            if not pick:
+                return False
+            st["files"] = pick
+            heading = next((ln.lstrip("# ").strip() for f in pick for ln in (ROOT / f).read_text(errors="replace")
+                            .splitlines() if ln.strip()), "") if pick else ""
+            st["text"] = f"{heading or 'Do what ' + ', '.join(pick) + ' describe'}\nRead: {', '.join(pick)}"
+            return True
+
         def title(st):
             text = d.editor(f"New {unit}", text=st.get("text", ""), head="What should be done?",
                             body="Details" if unit == "task" else "Why it may help")
@@ -1836,7 +1901,7 @@ class Console:
             st["who"] = pick
             return True
 
-        st = steps(title, area, size, who)
+        st = steps(source, from_files, title, area, size, who)
         if not st:
             return
         extra = (["--size", st["size"]] + (["--for", st["who"]] if st.get("who") else [])) if unit == "task" else []
@@ -2714,17 +2779,9 @@ class Picker:
                            new="write a new file", help_="Tick the spec, README or notes the agents should follow, "
                                                           "or write one. Space ticks · Enter done")
             if isinstance(pick, tuple):           # write a new one, then tick it
-                typed = pick[1].strip()
-                name = typed if typed.endswith((".md", ".txt")) else (typed + ".md" if typed else "GOAL.md")
-                n = 2
-                while (root / name).exists():
-                    name, n = f"{Path(name).stem.rsplit('-', 1)[0]}-{n}{Path(name).suffix}", n + 1
-                text = d.editor(f"New file: {name}", f"Saved as {root.name}/{name}: what the agents should "
-                                f"achieve.", head="Heading", body="What it should do, and how to tell it works")
-                if text:
-                    first, _, rest = text.partition("\n")
-                    (root / name).write_text(f"# {first.lstrip('# ')}\n\n{rest.strip()}\n")
-                    st["docs"] = sorted(set(guess) | {name})
+                made = d.new_file(root, pick[1])
+                if made:
+                    st["docs"] = sorted(set(guess) | {made})
                 return False                      # back to the list, with it ticked
             st["docs"] = pick
             return st["docs"] is not None or None
