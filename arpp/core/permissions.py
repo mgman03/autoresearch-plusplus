@@ -146,14 +146,31 @@ def other_reviewers(cfg, s, e):
             and n not in family(s, e["agent"]) and "review" in caps_of(s, cfg, n)]
 
 
+def running_agents(s, minutes=30):
+    """Agents that run now, as far as this machine can tell: a window in this project's tmux session
+    here, or any sign of life in the ledger in the last `minutes` (agents elsewhere, or by hand)."""
+    import datetime as dt
+    import subprocess
+    from .paths import tmux_session_for
+    from .util import now, parse_iso
+    try:
+        out = subprocess.run(["tmux", "list-windows", "-t", tmux_session_for(ROOT), "-F", "#W"],
+                             capture_output=True, text=True, timeout=5)
+        here = {w.replace("--", "/") for w in out.stdout.split()} if out.returncode == 0 else set()
+    except (OSError, subprocess.TimeoutExpired):
+        here = set()
+    cutoff = now() - dt.timedelta(minutes=minutes)
+    recent = {n for n, ts in s.get("seen", {}).items() if parse_iso(ts) >= cutoff}
+    return here | recent
+
+
 def lead_may_review(cfg, s, e, running=None):
-    """The lead may review e itself, in place of a reviewer, when nobody else can: no other agent
-    may review it (or all are stalled), none of them runs (`running`, when the caller knows), or
-    nobody has reviewed it for [review] lead_after_minutes since it was handed off."""
+    """The lead reviews e itself, in place of a reviewer, when nobody else can: no other agent may
+    review it, none of those runs (now; see running_agents), or the ones that run haven't reviewed it
+    for [review] lead_after_minutes since it was handed off."""
     from .util import now, parse_iso
     others = other_reviewers(cfg, s, e)
-    if running is not None:
-        others = [n for n in others if n in running]
+    others = [n for n in others if n in (running_agents(s) if running is None else running)]
     if not others:
         return True
     since = e["handoffs"][-1]["ts"] if e["handoffs"] else e["ts"]

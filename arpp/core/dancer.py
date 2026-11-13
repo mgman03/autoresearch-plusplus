@@ -8,7 +8,7 @@ where there is room, SMALL (12 x 20) otherwise.
 import curses
 import time
 
-PALETTE = {"W": 180, "L": 223, "g": 137, "d": 94, "E": 255, "P": 25, "p": 17, "H": 255, "w": 137, "b": 217,
+PALETTE = {"T": 223, "t": 186, "W": 180, "L": 223, "g": 137, "d": 94, "E": 255, "P": 25, "p": 17, "H": 255, "w": 137, "b": 217,
            "m": 131, "S": 255, "s": 252, "N": 18, "n": 17, "C": 255, "R": 160, "K": 180, "B": 236, "D": 117}
 
 # ---------------------------------------------------------------- big
@@ -63,6 +63,8 @@ BIG_LYING = [                     # on his back, seen from the side: nose up, le
     "WWWmmWWWWNSSSSNKKB",
     "WWWWWWWWWNNNNNNKKB",
     ".WgWWWWg.NnNNnN...",
+    "gTTTTTTTgWWWW.....",
+    ".gggggggg.........",
 ]
 BIG_NOSE = (0, 4)                 # where the bubble grows from, in BIG_LYING
 
@@ -100,13 +102,14 @@ SMALL_LYING = [
     "WddWWNNNN...",
     "WWmWWNRSSKKB",
     ".WWW.NNNN...",
+    "gTTTTgWWW...",
 ]
 SMALL_NOSE = (0, 3)
 
 # the dance: (pose, head shift, bounce)
 STEPS = [("down", 0, 0), ("left", -1, 1), ("up", 0, 0), ("right", 1, 1),
          ("down", 0, 0), ("right", 1, 1), ("up", 0, 0), ("left", -1, 1)]
-SIZES = {"big": (18, 16), "small": (14, 11)}       # (width, height) in cells, with room to bounce
+SIZES = {"big": (20, 16), "small": (16, 11)}       # (width, height) in cells, with room to bounce
 WIDTH, HEIGHT = SIZES["small"]
 _pairs = {}
 
@@ -148,18 +151,27 @@ def frame(step, size="small"):
     width = len(head[0])
     rows = [list(r) for r in ["." * width] * (2 - 2 * bounce) + _shift(head, shift) + ["".join(r) for r in body]
             + ["." * width] * (2 * bounce)]
-    # his wooden stick, in the right hand: raised when that arm is up, hanging when it is down
+    # his wooden bat, in the right hand: the club end up when that arm is raised, down when it hangs
+    for r in rows:
+        r.extend(["."] * 3)
     top = (2 - 2 * bounce) + len(head)                # the first body row
     raised = pose in ("up", "right")
-    col = width - 1
-    length = 6 if size == "big" else 4
-    span = range(top - length, top + 1) if raised else range(top + (6 if size == "big" else 3),
-                                                               top + (6 if size == "big" else 3) + length)
-    for i, r in enumerate(span):
+    if size == "big":
+        bat = [".g.", "gTg", "gTg", "gTg", "gtg", ".W.", ".W.", ".W."]
+        col = width - 1
+        start = top - len(bat) + 1 if raised else top + 6
+    else:
+        bat = ["gTg", "gtg", ".W.", ".W.", ".W."]
+        col = width - 1
+        start = top - len(bat) + 1 if raised else top + 3
+    if not raised:
+        bat = bat[::-1]
+    for i, line in enumerate(bat):
+        r = start + i
         if 0 <= r < len(rows):
-            rows[r][col] = "d" if (raised and i < 2) or (not raised and i >= length - 2) else "g"
-            if size == "big" and ((raised and i < 2) or (not raised and i >= length - 2)):
-                rows[r][col - 1] = "d"                # the thick end
+            for j, ch in enumerate(line):
+                if ch != "." and col + j < len(rows[r]):
+                    rows[r][col + j] = ch
     return ["".join(r) for r in rows]
 
 

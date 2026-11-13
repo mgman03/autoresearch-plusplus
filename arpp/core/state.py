@@ -42,6 +42,7 @@ def replay(evs=None):
     for seq, ev in enumerate(events() if evs is None else evs):
         ev["seq"] = seq                                       # position in the ledger: orders reads and messages
         APPLY.get(ev["kind"], lambda s, ev: None)(s, ev)
+        s.setdefault("seen", {})[ev["agent"]] = ev["ts"]          # each agent's last sign of life
         if s["lease"] and ev["agent"] == s["lease"]["holder"] and ev["kind"] != "stalled":
             s["lease"]["renewed"] = ev["ts"]                  # a lead that does anything is alive
         e = s["experiments"].get(ev.get("exp"))

@@ -1087,17 +1087,14 @@ class Console:
                    and len(it[1]) < self.cfg["review"]["min_approvals"] and not self.reviewers_running(it[0])]
 
         def deadlock():
-            from .permissions import lead_may_review
             e = blocked[0]
             what = f"{len(blocked)} changes need a review" if len(blocked) > 1 else f"{e['id']} needs a review"
             if self.auto():
                 self.mood = "ok"
-                when = "now" if lead_may_review(self.cfg, s, e) else \
-                    f"once it has waited {self.cfg['review'].get('lead_after_minutes', 20)} min"
-                return [f"Auto mode: {what} and no reviewer is running, so {holder} (the lead) reviews it itself "
-                        f"{when}. Or start a reviewer (s)."], "s", "start a reviewer", self.start_agents
-            return [f"Manual mode: you decide as {holder}. {what} and no reviewer is running, so look at it and "
-                    f"decide yourself, or start the agents (s)."], "n", "look at it", lambda: self.open_item(e)
+                return [f"Auto mode: {what} and no reviewer is running, so {holder} (the lead) reviews it itself."], \
+                    "n", "look at it", lambda: self.open_item(e)
+            return [f"Manual mode: you decide as {holder}. {what} and no reviewer is running, so you review it "
+                    f"as you decide."], "n", "look at it", lambda: self.open_item(e)
         if blocked and self.auto():
             return deadlock()
         running = [n for n in team if agent_window(n) in d.windows]
