@@ -223,6 +223,7 @@ def read_key(scr, after=500):
     return ESCAPES.get(seq[-1:], "") if seq else "\x1b"
 
 
+TICK = 330                                 # ms between screen updates (also the dancer's beat)
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACKSPACE = (curses.KEY_BACKSPACE, "\x7f", "\b")
 
@@ -286,7 +287,7 @@ class Dialogs:
             with contextlib.suppress(curses.error):
                 curses.curs_set(0)
             self.scr.redrawwin()
-            self.scr.timeout(500)
+            self.scr.timeout(TICK)
 
     def text(self, title, label, default="", help_="", secret=False):
         value = default
@@ -790,8 +791,8 @@ class Data:
             self.server_up = False
         out = subprocess.run(["tmux", "list-windows", "-t", tmux_session_for(ROOT), "-F", "#W"],
                              capture_output=True, text=True)
-        self.agents_up = out.returncode == 0
         self.windows = set(out.stdout.split()) if out.returncode == 0 else set()
+        self.agents_up = bool(self.windows - {"server", "watch"})     # the session alone isn't agents running
 
 
 def capture(fn, *args):
@@ -896,7 +897,9 @@ def runtime_kind(runtime, command):
 def runtime_label(cfg, name):
     """Short: the runtime, and the model when the runtime pins one (else the CLI's default model)."""
     from .models import score
-    runtime, model, _, _ = runtime_of(cfg, name)
+    runtime, model, command, _ = runtime_of(cfg, name)
+    if not command and not model:
+        return "another machine"
     value, bench = score(cfg, model)
     if value is not None:
         return f"{bench} {value:.0f}%"
@@ -1239,12 +1242,18 @@ class Console:
             tags = [t for t in (("♛ lead", 3) if name == holder else None, (f"@{remote}", 6) if remote else None,
                                 ("you", DIM_PAIR) if name == self.me and name != holder else None) if t]
             tag_w = sum(len(t) + 2 for t, _ in tags)
-            sc.put(y, x, text, base | (0 if on else curses.color_pair(tcol)) | (curses.A_BOLD if bold else 0),
-                   max(4, w - x - tag_w - 2))
-            tx = w - tag_w - 1
+            room = max(4, w - x - tag_w - 2)
+            sc.put(y, x, clip(text, room), base | (0 if on else curses.color_pair(tcol)) | (curses.A_BOLD if bold else 0),
+                   room)
+            tx = min(w - tag_w - 1, x + min(len(text), room) + 3)   # just after the status
             for t, c in tags:
                 tx = sc.put(y, tx, t, base | curses.A_BOLD | (0 if on else curses.color_pair(c))) + 2
             y += 1
+        # the dancer gets a column on the right of everything below the team, when it fits
+        from . import dancer
+        dance = (w >= 100 and bottom - y >= dancer.HEIGHT + 1 and curses.COLORS >= 256
+                 and self.cfg.get("console", {}).get("dancer", True))
+        right = w - (dancer.WIDTH + 3 if dance else 0)  # where text below stops
         # PROGRESS
         prog = self.progress(w)
         if prog:
@@ -1257,7 +1266,7 @@ class Console:
                 done = int(bar * size)
                 x = sc.put(y, x, "━" * done, curses.color_pair(2) | curses.A_BOLD)
                 x = sc.put(y, x, "━" * (size - done), curses.color_pair(DIM_PAIR)) + 2
-            sc.put(y, x, clip(rest, w - x - 1), 0, w - x - 1)
+            sc.put(y, x, clip(rest, right - x - 1), 0, right - x - 1)
             y += 1
         # USAGE: subscriptions (share of the 5-hour window and the week) and API-key cost
         rows = self.usage_rows()
@@ -1267,7 +1276,7 @@ class Console:
             for i, row in enumerate(rows):
                 x = 12
                 for text, attr in row:
-                    x = sc.put(y + i, x, text, attr, w - x - 1)
+                    x = sc.put(y + i, x, text, attr, max(0, right - x - 1))
             y += len(rows)
         # FEED: newest at the bottom; the time and the agent only when they change
         y += 1
@@ -1282,6 +1291,7 @@ class Console:
                 when = "--:--"
             rows.append((ev, sym, color, when, text))
         space = bottom - fy
+        text_w = right - 21
         self.feed_off = min(self.feed_off, max(0, len(rows) - space))
         start = max(0, len(rows) - space - self.feed_off)
         prev_when, prev_agent = None, None
@@ -1296,7 +1306,13 @@ class Console:
             sc.put(yy, 18, sym or " ", (curses.color_pair(pair) if pair else 0) | curses.A_BOLD)
             attr = curses.color_pair(3) | curses.A_BOLD if ev["kind"] == "accept" else (
                 curses.color_pair(DIM_PAIR) if color == 2 else 0)
-            sc.put(yy, 20, clip(text, w - 21), attr, w - 21)
+            sc.put(yy, 20, clip(text, text_w), attr, text_w)
+        if dance and self.data.agents_up:        # a little pixel dancer, while the agents work
+            dancer.draw(sc.put, bottom - dancer.HEIGHT, w - dancer.WIDTH - 2)
+            sc.put(bottom - 1 - dancer.HEIGHT, w - dancer.WIDTH - 2, "♪" if int(time.time() * 3) % 2 else " ♫",
+                   curses.color_pair(ACCENT) | curses.A_BOLD)
+        elif dance:                               # and asleep while they don't
+            dancer.sleep(sc.put, bottom - dancer.HEIGHT, w - dancer.WIDTH - 2, curses.color_pair(DIM_PAIR))
         if self.feed_off:
             sc.put(bottom - 1, w - 24, " PgDn: newer below ", curses.color_pair(KEY))
         # status and footer
@@ -1423,7 +1439,7 @@ class Console:
                     return k
         finally:
             self.scr.redrawwin()
-            self.scr.timeout(500)
+            self.scr.timeout(TICK)
 
     def open_item(self, e):
         """Finished work; a dialog cancelled from it comes back to it."""
@@ -1575,7 +1591,7 @@ class Console:
                     self.scr.timeout(1000)
         finally:
             self.scr.redrawwin()
-            self.scr.timeout(500)
+            self.scr.timeout(TICK)
 
     def usage_rows(self):
         """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
@@ -1611,6 +1627,10 @@ class Console:
                 for key, label in (("short", "5h"), ("week", "week")):
                     if key in reading:
                         row += meter(label, *reading[key])
+                age = time.time() - float(reading.get("at", time.time()))
+                if age > 600:                       # the CLI writes it only while one of its sessions runs here
+                    row.append((f"as of {time.strftime('%H:%M' if age < 86400 else '%d %b %H:%M', time.localtime(time.time() - age))}"
+                                " (updates when one of its agents runs)", curses.color_pair(DIM_PAIR)))
             else:
                 row.append(("no reading yet: it shows once one of its agents has run", curses.color_pair(DIM_PAIR)))
             rows.append(row)
@@ -1672,7 +1692,7 @@ class Console:
         p = Paint(False)
         quiet = () if full else ("eval_start", "rebase")    # bookkeeping: only in the full feed
         return [(ev, d) for ev in self.data.evs if not (ev["kind"] == "msg" and ev.get("to"))  # notes between agents
-                and ev["kind"] not in quiet for d in [describe(ev, p, full)] if d]
+                and ev["kind"] not in quiet for d in [describe(ev, p, True)] if d]       # whole; the screen cuts
 
     def open_feed(self):
         """The feed full-screen: every line in full (wrapped), live, newest at the bottom."""
@@ -2502,7 +2522,7 @@ class Console:
         try:
             read_key(self.scr, -1)
         finally:
-            self.scr.timeout(500)
+            self.scr.timeout(TICK)
             self.scr.redrawwin()
 
     def run_next(self):
@@ -2568,7 +2588,7 @@ class Console:
             self.say(f"'{k}' does nothing here; ? lists the keys")
 
     def loop(self):
-        self.scr.timeout(500)
+        self.scr.timeout(TICK)
         self.data.refresh(force=True)
         self.data.slow_refresh(force=True)
         if os.environ.pop("ARPP_CONSOLE_DO", "") == "start":        # the project list's s
@@ -2582,7 +2602,7 @@ class Console:
                 self.draw()
                 self.scr.refresh()
                 try:
-                    k = read_key(self.scr, 500)
+                    k = read_key(self.scr, TICK)
                 except curses.error:
                     continue
                 self.key(k)
