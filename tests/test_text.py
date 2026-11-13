@@ -10,7 +10,8 @@ import unittest
 from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
 from arpp.core import text  # noqa: E402
 
 os.environ.setdefault("ARPP_HOME", tempfile.mkdtemp(prefix="arpp-home-"))   # never the real ~/.arpp
@@ -71,6 +72,42 @@ class Models(unittest.TestCase):
                "models": {}}
         self.assertEqual(models.model_of(cfg, "a"), "claude-sonnet-5-5")
         self.assertEqual(models.score(cfg, models.model_of(cfg, "a"))[1], "Claude Sonnet 5.5")
+
+
+class DialogFlows(unittest.TestCase):
+    # Functions that open more than one dialog but don't need steps(), and why.
+    NOT_A_FLOW = {
+        "folder": "a browser: each choice opens the next folder; Esc closes it",
+        "toggle_mode": "one confirm or the other, never both",
+        "tasks_view": "a list that shows itself again after each dialog",
+        "pick_model": "typing an id: Esc returns to the list (it asks again)",
+        "choose_auth": "a loop: Esc on the key comes back to this choice",
+        "loop": "the project list: each key opens one flow, then the list comes back",
+        "area": "a step of add_task: a new area's name falls back to the list",
+        "docs": "a step of new_project: writing a new file returns to the list",
+    }
+    DIALOGS = {"text", "choose", "confirm", "folder", "files", "editor", "table"}
+
+    def test_every_flow_of_dialogs_goes_back_one_step_on_esc(self):
+        import ast
+        tree = ast.parse((REPO / "arpp" / "core" / "tui.py").read_text())
+        bad = []
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef) or fn.name in self.NOT_A_FLOW:
+                continue
+            own = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                   and n.func.attr in self.DIALOGS and not isinstance(n.func.value, ast.Name)
+                   or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in self.DIALOGS
+                   and isinstance(n.func.value, ast.Name) and n.func.value.id in ("d", "self")]
+            inner = {id(n) for sub in ast.walk(fn) if isinstance(sub, ast.FunctionDef) and sub is not fn
+                     for n in ast.walk(sub)}
+            own = [n for n in own if id(n) not in inner]           # dialogs inside steps count for those steps
+            uses_steps = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "steps"
+                             for n in ast.walk(fn))
+            if len(own) >= 2 and not uses_steps:
+                bad.append(f"{fn.name} (line {fn.lineno})")
+        self.assertEqual(bad, [], "these open several dialogs in a row: run them through steps() so Esc goes "
+                                  "back one, or add them to NOT_A_FLOW with the reason")
 
 
 if __name__ == "__main__":

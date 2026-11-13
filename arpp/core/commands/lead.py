@@ -30,7 +30,7 @@ def acceptance_gates(cfg, s, e, override, allow_stale=False, reviewed=None):
     short = cfg["review"]["required"] and len(approvals) < cfg["review"]["min_approvals"]
     if short and reviewed and lead_may_review(cfg, s, e):
         return approvals
-    if short and reviewed:
+    if short and reviewed and not override:      # an override (the human lead's decision) still goes through
         raise Fail(f"another reviewer can still review {e['id']} (" + ", ".join(other_reviewers(cfg, s, e))
                    + f"); the lead reviews it itself only when nobody else can, or after "
                    f"{cfg['review'].get('lead_after_minutes', 20)} min without a review")

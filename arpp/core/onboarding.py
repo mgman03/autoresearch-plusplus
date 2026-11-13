@@ -59,10 +59,11 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     tpl = model_flag(tpl, entry.get("model", ""))         # [[agents]] model = "..." reaches the CLI
     # One-shot runtimes (claude -p, codex exec) end after each piece of work and the loop starts a fresh
     # session; interactive ones (claude, codex) stay open, so their agent keeps asking `arpp next` itself.
-    oneshot = runtime.endswith("-once") or " -p " in f" {tpl} " or " exec " in f" {tpl} "
+    from .models import runs_nothing, session_kind
+    oneshot = session_kind(runtime, tpl) == "fresh"
     prompt = onboarding(cfg, s, name, loop and oneshot)
     inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
-    if loop and tpl.lstrip().startswith("echo"):
+    if loop and runs_nothing(tpl):
         # A runtime that runs nothing (manual): show the prompt, then again whenever something new
         # arrives for this agent. It never "fails", so it never stalls.
         inner = (f"while :; do {inner}; echo 'arpp: manual runtime: nothing runs here (Ctrl-C stops)'; "
@@ -78,8 +79,9 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop and oneshot:
         secret += " ARPP_LOOP=1"
-    from .clis import load_keys_shell
-    return (f"{load_keys_shell()}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
+    from .clis import key_loader, tool_of
+    keys = key_loader(tool_of(tpl)) if entry.get("auth") == "api-key" else ""   # only this agent's window
+    return (f"{keys}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
             f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
 
 

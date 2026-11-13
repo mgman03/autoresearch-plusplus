@@ -288,14 +288,14 @@ def tier_of(cfg, name):
 def default_order(cfg, s):
     """Who leads next when no succession order is set: the agents by their model's score, best first
     (unknown models last; agents whose runtime runs nothing never)."""
-    from .models import agent_score
+    from .models import agent_score, runs_nothing
     out = []
     for n, a in s["agents"].items():
         if a["retired"] or a["parent"]:
             continue
         entry = next((x for x in cfg["agents"] if x.get("name") == n), {})
         command = cfg["runtimes"].get(entry.get("runtime", ""), "")
-        if not command or command.lstrip().startswith("echo"):
+        if runs_nothing(command):
             continue                      # not in the team list here, or runs nothing: can't take over
         out.append(n)
     return sorted(out, key=lambda n: -(agent_score(cfg, n) if agent_score(cfg, n) is not None else -1))

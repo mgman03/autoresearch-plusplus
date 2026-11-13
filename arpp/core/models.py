@@ -61,8 +61,25 @@ def cli_default(tool):
     return _defaults[tool]
 
 
+NOTHING = ("", "echo")                 # tools that run no model (the manual runtime prints its prompt)
+
+
 def tool_of(command):
     return Path(command.split()[0]).name if command.split() else ""
+
+
+def runs_nothing(command):
+    return tool_of(command or "") in NOTHING
+
+
+def session_kind(runtime, command):
+    """"none" (runs no model), "fresh" (a new one-shot session per piece of work: claude -p, codex exec,
+    a -once runtime) or "interactive" (one long session)."""
+    if runs_nothing(command):
+        return "none"
+    if runtime.endswith("-once") or " -p " in f" {command} " or " exec " in f" {command} ":
+        return "fresh"
+    return "interactive"
 
 
 def model_of(cfg, name, default=True):

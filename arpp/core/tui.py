@@ -21,6 +21,7 @@ import contextlib
 import curses
 
 from . import clis
+from .models import NOTHING, runs_nothing
 import io
 import locale
 import os
@@ -33,6 +34,8 @@ from pathlib import Path
 ANSI = {31: 1, 32: 2, 33: 3, 34: 4, 35: 5, 36: 6, 91: 1, 92: 2, 93: 3, 95: 5, 96: 6}
 ACCENT, DIM_PAIR, BAR, SEL, KEY, BOX, ADDED, REMOVED, FILEBAR = 7, 8, 9, 10, 11, 12, 13, 14, 15
 BOX_ACC, BOX_DIM, BOX_OK, BOX_BAD = 16, 17, 18, 19      # colours on a dialog's background
+# how urgent something is: (colour pair, banner title). stuck = nothing moves until you act.
+MOOD = {"stuck": (1, "STALLED · needs you"), "you": (7, "YOUR TURN"), "ok": (2, "ALL GOOD"), "idle": (1, "STOPPED")}
 TWIN = 20                                 # pair n + TWIN looks exactly like pair n (see setup_colors)
 
 
@@ -138,6 +141,36 @@ class Screen:
             x = self.put(y, x, f" {label}  ", curses.color_pair(DIM_PAIR))
         return x
 
+    def topbar(self, left, right=""):
+        self.fill(0, curses.color_pair(BAR))
+        self.put(0, 1, left, curses.color_pair(BAR) | curses.A_BOLD, self.size[1] // 2)
+        if right:
+            self.put(0, self.size[1] - len(right) - 3, f" {right} ", curses.color_pair(BAR) | curses.A_BOLD)
+
+    def banner(self, mood, text, key=None, label="", title=None, max_lines=3):
+        """The box at the top that says what needs you, coloured by `mood` (see MOOD), with its key.
+        Returns the first free row below it."""
+        h, w = self.size
+        col, name = MOOD[mood]
+        loud = mood in ("stuck", "idle")
+        frame = curses.color_pair(col) | (curses.A_BOLD if loud else 0)
+        hint = f" {key} " if key else ""
+        room = w - 7 - (len(hint) + len(label) + 3 if key else 0)
+        lines = wrap(text, room)[:max_lines]
+        self.put(1, 0, "╭─" + "─" * (w - 3) + "╮", frame)
+        self.put(1, 2, f" {title or name} ", curses.color_pair(col) | curses.A_BOLD
+                 | (curses.A_REVERSE if mood != "you" else 0))
+        for i, ln in enumerate(lines):
+            self.put(2 + i, 0, "│", frame)
+            self.put(2 + i, w - 1, "│", frame)
+            self.put(2 + i, 2, ("➜ " if i == 0 else "  ") + ln, curses.A_BOLD, room + 2)
+        if key:
+            kx = w - 3 - len(hint) - len(label) - 1
+            self.put(2, kx, hint, curses.color_pair(KEY) | curses.A_BOLD)
+            self.put(2, kx + len(hint) + 1, label, curses.color_pair(col) | curses.A_BOLD)
+        self.put(2 + len(lines), 0, "╰" + "─" * (w - 2) + "╯", frame)
+        return 4 + len(lines)
+
     def box(self, height, width, title=""):
         """A centred box; returns (top, left, height, width) of its inside."""
         h, w = self.size
@@ -210,8 +243,25 @@ def wrap(text, width):
     return out
 
 
+def steps(*fns, state=None):
+    """Run dialog steps in order; each takes the state dict and returns True (next), None (Esc: back one;
+    from the first step it cancels), False (ask again) or "skip" (doesn't apply: keep going the same
+    way). Returns the state, or None when cancelled."""
+    state = {} if state is None else state
+    i, way = 0, 1
+    while 0 <= i < len(fns):
+        r = fns[i](state)
+        if r is False:
+            continue
+        way = way if r == "skip" else (1 if r else -1)
+        i += way
+    return state if i >= len(fns) else None
+
+
 class Dialogs:
-    """Small centred dialogs; each waits for its answer (Esc cancels → None)."""
+    """Small centred dialogs; each waits for its answer (Esc → None). Esc always closes just the one box:
+    a flow of several dialogs runs them through steps(), so Esc goes back one step, and a view that opens
+    a dialog shows itself again afterwards. tests/test_text.py checks that every flow does."""
 
     def __init__(self, sc, scr, backdrop):
         self.sc, self.scr, self.backdrop = sc, scr, backdrop
@@ -270,6 +320,162 @@ class Dialogs:
                 value = ""
             elif isinstance(k, str) and k.isprintable():
                 value += k
+
+    def editor(self, title, help_="", text="", head="Title", body="Details"):
+        """A small form: a one-line title and optional details. Only Enter, Tab and Esc:
+        in the title Enter saves and Tab goes to the details; in the details Enter is a new line and Tab
+        goes to Save; Esc goes back (→ None). Ctrl-E opens the details in your $EDITOR (vim by default).
+        → "title\ndetails"."""
+        first, _, rest = text.partition("\n")
+        name, tc = first, len(first)
+        lines = rest.split("\n") if rest else [""]
+        r, c = len(lines) - 1, len(lines[-1])
+        focus = "title"
+        rows, top_line = 7, 0
+
+        def external():
+            import shlex
+            import shutil as sh
+            cmd = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("vim" if sh.which("vim") else "vi")
+            return shlex.split(cmd)
+
+        def in_editor():
+            import tempfile
+            with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False) as tmp:
+                tmp.write("\n".join(lines) + "\n")
+            curses.def_prog_mode()
+            curses.endwin()
+            try:
+                subprocess.run([*external(), tmp.name])
+                return Path(tmp.name).read_text().rstrip("\n").split("\n")
+            except OSError:
+                return None
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+                curses.reset_prog_mode()
+                self.scr.redrawwin()
+
+        def draw():
+            nonlocal top_line
+            width = min(self.sc.size[1] - 10, 90)
+            helps = wrap(help_, width) if help_ else []
+            top, left, _, w = self.sc.box(len(helps) + rows + 7, width, title)
+            dim = curses.color_pair(BOX_DIM)
+            field, cursor = curses.color_pair(SEL), curses.color_pair(BAR) | curses.A_BOLD
+            y = top
+            for ln in helps:
+                self.sc.put(y, left, ln, dim, w)
+                y += 1
+            y += 1 if helps else 0
+            # the title
+            self.sc.put(y, left, head, (curses.color_pair(BOX_ACC) if focus == "title" else dim) | curses.A_BOLD)
+            y += 1
+            self.sc.put(y, left, " " * w, field)
+            shown = name[max(0, tc - w + 2):]
+            self.sc.put(y, left, shown, field | curses.A_BOLD, w)
+            at = None
+            if focus == "title":
+                at = (y, left + min(tc, w - 2))
+                self.sc.put(*at, name[tc:tc + 1] or " ", cursor)
+            y += 2
+            # the details
+            self.sc.put(y, left, body, (curses.color_pair(BOX_ACC) if focus == "body" else dim) | curses.A_BOLD)
+            self.sc.put(y, left + len(body) + 1, "(optional)", dim)
+            y += 1
+            vis = [(i, s0) for i, ln in enumerate(lines) for s0 in range(0, len(ln) + 1, w - 1)]
+            cur = next(j for j, (i, s0) in enumerate(vis) if i == r and s0 <= c < s0 + (w - 1))
+            top_line = min(max(top_line, cur - rows + 1), cur)
+            for j in range(rows):
+                self.sc.put(y + j, left, " " * w, curses.color_pair(KEY) if focus == "body" else field)
+            for j, (i, s0) in enumerate(vis[top_line:top_line + rows]):
+                self.sc.put(y + j, left, lines[i][s0:s0 + w - 1], curses.color_pair(KEY) if focus == "body" else field, w)
+            if focus == "body":
+                at = (y + cur - top_line, left + (c - vis[cur][1]))
+                self.sc.put(*at, lines[r][c:c + 1] or " ", cursor)
+            y += rows + 1
+            # Save, and the keys that work where you are
+            x = self.sc.put(y, left, " Save ", (cursor if focus == "save" else curses.color_pair(KEY) | curses.A_BOLD))
+            hints = {"title": "Enter saves · Tab: details · Esc back",
+                     "body": "Enter: new line · Tab: Save · Ctrl-E: " + Path(external()[0]).name + " · Esc back",
+                     "save": "Enter saves · Tab: title · Esc back"}[focus]
+            self.sc.put(y, x + 3, hints, dim, left + w - x - 3)
+            return at
+        order = ["title", "body", "save"]
+        for k in self._wait(draw):
+            if k == "\x1b":
+                return None
+            if k in ("\t", curses.KEY_BTAB):
+                focus = order[(order.index(focus) + (1 if k == "\t" else -1)) % 3]
+                continue
+            done = k in ENTER and focus in ("title", "save")
+            if done:
+                if not name.strip():
+                    focus = "title"
+                    continue
+                details = "\n".join(x.rstrip() for x in lines).strip()
+                return name.strip() + ("\n" + details if details else "")
+            if focus == "title":
+                if k in BACKSPACE and tc:
+                    name, tc = name[:tc - 1] + name[tc:], tc - 1
+                elif k == curses.KEY_LEFT:
+                    tc = max(0, tc - 1)
+                elif k == curses.KEY_RIGHT:
+                    tc = min(len(name), tc + 1)
+                elif k in (curses.KEY_HOME, "\x01"):
+                    tc = 0
+                elif k == curses.KEY_END:
+                    tc = len(name)
+                elif k == curses.KEY_DOWN:
+                    focus = "body"
+                elif isinstance(k, str) and k.isprintable():
+                    name, tc = name[:tc] + k + name[tc:], tc + len(k)
+                continue
+            if focus == "save":
+                if k == curses.KEY_UP:
+                    focus = "body"
+                continue
+            # the details
+            if k == "\x05":
+                got = in_editor()
+                if got is not None:
+                    lines = got or [""]
+                    r, c = len(lines) - 1, len(lines[-1])
+            elif k in ENTER:
+                lines[r:r + 1] = [lines[r][:c], lines[r][c:]]
+                r, c = r + 1, 0
+            elif k in BACKSPACE:
+                if c:
+                    lines[r], c = lines[r][:c - 1] + lines[r][c:], c - 1
+                elif r:
+                    c = len(lines[r - 1])
+                    lines[r - 1:r + 1] = [lines[r - 1] + lines[r]]
+                    r -= 1
+            elif k == curses.KEY_UP:
+                if r:
+                    r, c = r - 1, min(c, len(lines[r - 1]))
+                else:
+                    focus = "title"
+            elif k == curses.KEY_DOWN:
+                if r < len(lines) - 1:
+                    r, c = r + 1, min(c, len(lines[r + 1]))
+                else:
+                    focus = "save"
+            elif k == curses.KEY_LEFT:
+                if c:
+                    c -= 1
+                elif r:
+                    r, c = r - 1, len(lines[r - 1])
+            elif k == curses.KEY_RIGHT:
+                if c < len(lines[r]):
+                    c += 1
+                elif r < len(lines) - 1:
+                    r, c = r + 1, 0
+            elif k in (curses.KEY_HOME, "\x01"):
+                c = 0
+            elif k == curses.KEY_END:
+                c = len(lines[r])
+            elif isinstance(k, str) and k.isprintable():
+                lines[r], c = lines[r][:c] + k + lines[r][c:], c + len(k)
 
     def choose(self, title, options, help_="", filter_=True, start=None, new=None, back=None):
         """options: [(value, label, description)]. Typing filters (when filter_), best matches first.
@@ -378,8 +584,9 @@ class Dialogs:
             else:
                 here = Path(pick)
 
-    def files(self, title, root, preselect=(), help_=""):
-        """Tick files under root (Space ticks, Enter is done). → [relative paths] or None."""
+    def files(self, title, root, preselect=(), help_="", new=""):
+        """Tick files under root (Space ticks, Enter is done). → [relative paths] or None. new: a label
+        for a first row that writes a new file; Enter on it → ("new", what was typed in the filter)."""
         root = Path(root)
         skip = {".git", ".arpp", "work", "node_modules", "__pycache__", ".venv", "venv", "dist", "build"}
         found = []
@@ -393,10 +600,12 @@ class Dialogs:
             if len(found) >= 400:
                 break
         chosen = {x for x in found if x in preselect}
-        sel, query = 0, ""
+        sel, query = (1 if new and chosen else 0), ""
+
+        NEW = "\x00new"
 
         def shown():
-            return [x for x in found if query.lower() in x.lower()] if query else found
+            return ([NEW] if new else []) + ([x for x in found if query.lower() in x.lower()] if query else found)
 
         def draw():
             items = shown()
@@ -412,6 +621,10 @@ class Dialogs:
                 on = start + i == sel
                 a = curses.color_pair(SEL) if on else attr
                 self.sc.put(top + 2 + i, left, " " * w, a)
+                if name == NEW:
+                    self.sc.put(top + 2 + i, left, f" +  {new}" + (f" ({query})" if query else ""),
+                                a | curses.A_BOLD | (0 if on else curses.color_pair(BOX_ACC)), w)
+                    continue
                 self.sc.put(top + 2 + i, left, ("[x] " if name in chosen else "[ ] ") + name,
                             a | (curses.A_BOLD if name in chosen else 0), w)
             if not items:
@@ -424,8 +637,10 @@ class Dialogs:
             if k == "\x1b":
                 return None
             if k in ENTER:
+                if items and items[min(sel, len(items) - 1)] == NEW:
+                    return ("new", query)
                 return sorted(chosen)
-            if k == " " and items:
+            if k == " " and items and items[min(sel, len(items) - 1)] != NEW:
                 name = items[min(sel, len(items) - 1)]
                 chosen.symmetric_difference_update({name})
             elif k == curses.KEY_UP:
@@ -631,14 +846,15 @@ def score_text(cfg, name):
     return "" if value is None else f"{value:.0f}%"
 
 
+SESSION = {"none": "runs nothing (prints its prompt)", "fresh": "a fresh session per task",
+           "interactive": "one interactive session"}
+
+
 def runtime_kind(runtime, command):
+    from .models import session_kind
     if not command:
         return "not in the team list here"
-    if command.startswith("echo"):
-        return "nothing runs: it only prints its prompt"
-    if runtime.endswith("-once") or " -p " in f" {command} " or " exec " in f" {command} ":
-        return "a fresh session for every piece of work"
-    return "one long interactive session; it may stop to ask you something (answer in its window)"
+    return SESSION[session_kind(runtime, command)]
 
 
 def runtime_label(cfg, name):
@@ -720,7 +936,7 @@ class Console:
         if not holder or not self.data.s:
             return False
         runtime, _, command, _ = runtime_of(self.cfg, holder)
-        if command.lstrip().startswith("echo"):
+        if command and runs_nothing(command):     # no command here: it may run on another machine
             return False
         connected = any(e["kind"] == "connected" and e["agent"] == holder for e in self.data.evs)
         return agent_window(holder) in self.data.windows or (connected and not command)
@@ -739,29 +955,27 @@ class Console:
                 continue
             command = runtime_of(self.cfg, n)[2]
             connected = any(ev["kind"] == "connected" and ev["agent"] == n for ev in self.data.evs)
-            if (agent_window(n) in self.data.windows and not command.lstrip().startswith("echo")) or connected:
+            if (agent_window(n) in self.data.windows and not runs_nothing(command)) or connected:
                 out.append(n)
         return out
 
-    def review_yourself(self, e):
-        """Approve (or ask for changes) as a reviewer, for when no reviewing agent runs."""
+    def review_yourself(self, e, verdict):
+        """Approve, or ask for changes, as a reviewer would (for when the lead is an agent)."""
         from .permissions import caps_of
         from .state import family
         s = self.data.s
         who = next((n for n, a in sorted(s["agents"].items()) if not a["retired"] and n != self.holder()
                     and n not in family(s, e["agent"]) and "review" in caps_of(s, self.cfg, n)), None)
         if not who:
-            self.say("no agent may review this one (all are the author's family or the lead): o accepts anyway", 1)
+            self.say("nobody but the lead and the author's team could review this; the lead decides alone", 1)
             return
-        verdict = self.dlg.choose(f"Your review of {e['id']}", [
-            ("approve", "approve", "it does what it should"), ("changes", "ask for changes", "say what to fix")],
-            filter_=False)
-        if not verdict:
-            return
-        note = self.dlg.text(f"Your review of {e['id']}", "What did you check (or what should change)?",
-                             "looked at the diff and the tests" if verdict == "approve" else "")
-        if note:
-            self.act(f"review {e['id']}", "--as", who, "review", e["id"], verdict, f"{note} (by the human)")
+        if verdict == "approve":
+            note = "approved by the human"
+        else:
+            note = self.dlg.text(f"Ask for changes to {e['id']}", "What should change?")
+            if not note:
+                return
+        self.act(f"review {e['id']}", "--as", who, "review", e["id"], verdict, f"{note} (by the human)")
 
     def toggle_mode(self):
         from .paths import ROOT, tmux_session_for
@@ -779,7 +993,7 @@ class Console:
                 self.say(f"manual mode: you decide as {holder}", 2)
         else:
             runtime, _, command, _ = runtime_of(self.cfg, holder)
-            if not command or command.lstrip().startswith("echo"):
+            if not command or runs_nothing(command):
                 self.say(f"{holder} runs nothing ({runtime or 'not in the team list'}): make an agent with a real "
                          f"runtime the lead (l) for auto mode", 1)
                 return
@@ -827,16 +1041,16 @@ class Console:
                     f"once it has waited {self.cfg['review'].get('lead_after_minutes', 20)} min"
                 return [f"Auto mode: {what} and no reviewer is running, so {holder} (the lead) reviews it itself "
                         f"{when}. Or start a reviewer (s)."], "s", "start a reviewer", self.start_agents
-            return [f"Manual mode, so you are the lead ({holder}). {what} and no reviewer is running: review it "
-                    f"yourself (n), start a reviewer (s), or let {holder}'s agent lead and review (m)."], \
-                "n", "review it", lambda: self.open_item(e)
+            return [f"Manual mode: you decide as {holder}. {what} and no reviewer is running, so look at it and "
+                    f"decide yourself, or start the agents (s)."], "n", "look at it", lambda: self.open_item(e)
         if blocked and self.auto():
             return deadlock()
-        stalled = [n for n in team if n in s["stalled"]]
-        if team and len(stalled) == len(team):
+        running = [n for n in team if agent_window(n) in d.windows]
+        stalled = [n for n in running if n in s["stalled"]]
+        if running and len(stalled) == len(running):
             self.mood = "stuck"
-            return ["Every agent has stalled: their CLI keeps exiting. Enter on one shows why."], \
-                "s", "start them again", self.start_agents
+            return ["Every running agent has stalled: their CLI keeps exiting. Enter on one shows why."], \
+                "x", "stop them", self.stop_agents
         if self.auto():
             if not d.agents_up:
                 return ["The agents are stopped."], "s", "start them", self.start_agents
@@ -885,7 +1099,7 @@ class Console:
         """(text, colour pair, bold) for an agent's row."""
         from .state import CLOSED
         s = self.data.s
-        if name in s["stalled"]:
+        if name in s["stalled"] and running:
             return "stalled: its CLI keeps exiting · Enter shows why", 1, True
         work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
         more = f"  +{len(work) - 1} more" if len(work) > 1 else ""
@@ -905,34 +1119,13 @@ class Console:
         holder = self.holder()
         auto = self.auto()
         # top bar: the project, and who decides
-        sc.fill(0, curses.color_pair(BAR))
-        sc.put(0, 1, f"arpp · {ROOT.name}", curses.color_pair(BAR) | curses.A_BOLD, w // 2)
-        right = f" {'AUTO' if auto else 'MANUAL'} · lead {holder or 'none'} "
-        sc.put(0, w - len(right) - 1, right, curses.color_pair(BAR) | curses.A_BOLD)
-        # NEXT box, coloured by how urgent it is
+        sc.topbar(f"arpp · {ROOT.name}", f"{'AUTO' if auto else 'MANUAL'} · lead {holder or 'none'}")
         lines, key, label, _ = self.next_step()
         mood = self.mood
         if self.data.error:
-            lines, key, label, mood = [f"Can't read the ledger right now: {self.data.error}. Retrying ..."], None, None, "stuck"
-        col, title = {"stuck": (1, " STALLED · needs you "), "you": (ACCENT, " YOUR TURN "),
-                      "ok": (2, " ALL GOOD ")}[mood]
-        frame = curses.color_pair(col) | (curses.A_BOLD if mood == "stuck" else 0)
-        hint = f" {key} " if key else ""
-        room = w - 7 - (len(hint) + len(label) + 3 if key else 0)
-        lines = wrap(" ".join(lines), room)[:3]
-        sc.put(1, 0, "╭─" + "─" * (w - 3) + "╮", frame)
-        sc.put(1, 2, title, curses.color_pair(col) | curses.A_BOLD | (curses.A_REVERSE if mood == "stuck" else 0))
-        for i in range(len(lines)):
-            sc.put(2 + i, 0, "│", frame)
-            sc.put(2 + i, w - 1, "│", frame)
-            sc.put(2 + i, 2, ("➜ " if i == 0 else "  ") + lines[i], curses.A_BOLD, room + 2)
-        if key:
-            kx = w - 3 - len(hint) - len(label) - 1
-            sc.put(2, kx, hint, curses.color_pair(KEY) | curses.A_BOLD)
-            sc.put(2, kx + len(hint) + 1, label, curses.color_pair(col) | curses.A_BOLD)
-        by = 2 + len(lines)
-        sc.put(by, 0, "╰" + "─" * (w - 2) + "╯", frame)
-        y = by + 2
+            lines, key, label, mood = [f"Can't read the ledger right now: {self.data.error}. Retrying ..."], None, "", \
+                "stuck"
+        y = sc.banner(mood, " ".join(lines), key, label)
         bottom = h - 2
         team_n = len(self.team())
         items_n = len(self.waiting())
@@ -989,7 +1182,8 @@ class Console:
             running = agent_window(name) in self.data.windows
             remote = where.get(name)
             text, tcol, bold = self.team_status(name, running, remote)
-            dot, dcol = ("⚠", 1) if name in s["stalled"] else ("●", 2) if running or remote else ("○", DIM_PAIR)
+            dot, dcol = ("⚠", 1) if name in s["stalled"] and running else ("●", 2) if running or remote \
+                else ("○", DIM_PAIR)
             x = sc.put(y, 1, ("➜ " if on else "  "), base | curses.A_BOLD)
             x = sc.put(y, x, dot + " ", base | (0 if on else curses.color_pair(dcol)) | curses.A_BOLD)
             sc.put(y, x, name, base | curses.A_BOLD | (0 if on else curses.color_pair(agent_pair(name))), 12)
@@ -1059,7 +1253,7 @@ class Console:
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
         running = self.data.agents_up
         sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit() + "s"), ("x" if running else "s", "stop" if running else "start"),
-                           ("m", "manual" if auto else "auto"), ("l", "lead"), ("f", "feed"), ("/", "more"),
+                           ("m", "manual" if auto else "auto"), ("f", "feed"), ("/", "more"),
                            ("?", "help"), ("Esc", "quit")])
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
@@ -1102,12 +1296,10 @@ class Console:
                     if isinstance(ln, list) or ln.startswith(DIFF) or len(ln) <= w - 3:
                         wrapped.append(ln)
                         continue
+                    import textwrap
                     pad = len(ln) - len(ln.lstrip())
-                    wrapped.append(ln[:w - 3])
-                    rest = ln[w - 3:]
-                    while rest:
-                        wrapped.append(" " * pad + rest[:w - 3 - pad])
-                        rest = rest[w - 3 - pad:]
+                    wrapped += textwrap.wrap(ln, w - 3, subsequent_indent=" " * (pad + 1), drop_whitespace=True,
+                                             break_on_hyphens=False) or [ln[:w - 3]]
                 lines = wrapped
                 body = h - 3
                 if follow:
@@ -1181,6 +1373,16 @@ class Console:
             self.scr.timeout(500)
 
     def open_item(self, e):
+        """Finished work; a dialog cancelled from it comes back to it."""
+        while True:
+            k = self._open_item(e)
+            self.data.refresh(force=True)
+            now = self.data.s["experiments"].get(e["id"], e)
+            if k is None or now["status"] != "handed-off" or len(now["reviews"]) != len(e["reviews"]):
+                return
+            e = now
+
+    def _open_item(self, e):
         from .commands.next import change_block, plan_lines
         from .state import last_eval
         e = self.data.s["experiments"].get(e["id"], e)
@@ -1200,29 +1402,28 @@ class Console:
                 lines += diff_lines(tree_diff(version_dir(last["base"]), candidate_dir(last["candidate"])))
             except Exception as err:
                 lines += ["", f"(no change to show: {err})"]
-        manual = is_lead and not self.auto() and e["status"] == "handed-off"
-        from .permissions import review_state
-        short = bool(e["evals"]) and self.cfg["review"]["required"] and \
-            len(review_state(self.cfg, self.data.s, e, last_eval(e)["rev"])[0]) < self.cfg["review"]["min_approvals"]
-        as_reviewer = manual and short and not self.reviewers_running(e)
-        if as_reviewer:
-            lines[1:1] = ["  No reviewer is running, so as the lead you review it yourself: a records what you "
-                          "checked and accepts it."]
-        keys = ([("a", "review + accept" if as_reviewer else "accept"), ("r", "reject"), ("o", "accept anyway")]
-                if manual else [])
-        if e["status"] == "handed-off" and not as_reviewer:
-            keys = keys + [("v", "review it yourself")]
+        open_ = e["status"] == "handed-off"
+        manual = is_lead and not self.auto() and open_
+        if manual:
+            lines[1:1] = [[("  ", ""), (" YOUR DECISION ", "key"), ("  You are the lead (manual mode): ", "dim"),
+                           ("a", "acc+bold"), (" accepts it as the next version, ", "dim"), ("r", "acc+bold"),
+                           (" rejects it.", "dim")]] + [[("  ⚠ " + x, "warn")] for x in self.concerns(e)]
+            keys = [("a", "accept"), ("r", "reject")]
+        elif open_:
+            lines[1:1] = [[("  ", ""), (" WAITING ", "key"), (f"  {self.holder()} decides (auto mode). You can still review "
+                                                   f"it: ", "dim"), ("v", "acc+bold"), (" approves, ", "dim"),
+                           ("c", "acc+bold"), (" asks for changes.", "dim")]]
+            keys = [("v", "approve"), ("c", "ask for changes")]
+        else:
+            keys = []
         k = self.page(f"{e['id']} · {last_eval(e)['verdict'] if e['evals'] else e['status']}", lines, keys)
-        if k == "a" and as_reviewer:
-            self.accept_as_reviewer(e)
-        elif k == "a":
+        if k == "a":
             self.accept(e)
         elif k == "r":
             self.reject(e)
-        elif k == "o":
-            self.accept(e, override=True)
-        elif k == "v":
-            self.review_yourself(e)
+        elif k in ("v", "c"):
+            self.review_yourself(e, "approve" if k == "v" else "changes")
+        return k
 
     def task_rows(self):
         """Backlog items (research: ideas) for the overview: open first, then in progress, then done."""
@@ -1401,6 +1602,12 @@ class Console:
         self.page("feed · live", lines(), live=lines)
 
     def open_agent(self, name):
+        """The agent's view; after an action from it, the view comes back (Esc leaves it)."""
+        while name in self.data.s["agents"] and not self.data.s["agents"][name]["retired"]:
+            if self._open_agent(name) is None:
+                return
+
+    def _open_agent(self, name):
         from .commands.watch import Paint
         from .paths import ROOT, tmux_session_for
         a = self.data.s["agents"][name]
@@ -1415,21 +1622,23 @@ class Console:
             s = self.data.s
             runtime, model, command, how = runtime_of(self.cfg, name)
             tool = clis.tool_of(command)
-            ok, login_text = clis.check(tool)
-            real = tool not in ("", "echo")
+            ok, login_text = clis.check_agent(self.cfg, name)
+            real = tool not in NOTHING
             running = agent_window(name) in self.data.windows
             where = next((e.get("host") for e in self.data.evs if e["kind"] == "connected" and e["agent"] == name), None)
-            stalled = name in s["stalled"]
+            stalled = name in s["stalled"] and running
             state = ("⚠ stalled", "bad+bold") if stalled else ("● running", "ok+bold") if running else \
                 (f"● on {where}", "ok+bold") if where else ("○ stopped", "dim")
-            head = [[(f" {name} ", f"agent:{name}+bold"), ("  ", ""), (a["role"], "dim")]
+            head = [[("  ", ""), (name, f"agent:{name}+bold"), ("   ", ""), (a["role"], "dim")]
                     + ([("   ♛ lead", "warn+bold")] if name == self.holder() else []) + [("   ", ""), state], []]
             if stalled:
                 why = (f"Its CLI exited right away 3 times in a row, so it was stopped. Usually {tool} isn't logged "
                        f"in or installed ({login_text}), or its command is wrong." if real else
                        "Its sessions kept ending, so it was stopped. It runs nothing (manual), so nothing is lost.")
-                head += [[(" STALLED ", "alert"), ("  " + why, "bad")],
-                         [("           s", "key"), (" starts it again" + (", checking the login first" if real else ""),
+                parts = wrap(why, max(30, self.sc.size[1] - 18))
+                head += [[("  ", ""), (" STALLED ", "alert"), ("  " + parts[0], "bad")]]
+                head += [[(" " * 13, ""), (p, "bad")] for p in parts[1:]]
+                head += [[(" " * 12, ""), (" s ", "key"), (" starts it again" + (", checking the login first" if real else ""),
                                                     "dim")], []]
 
             def row(label, value, vstyle="", note="", nstyle="dim"):
@@ -1445,12 +1654,13 @@ class Console:
                                 else "dim", "Terminal-Bench 4.0 (Vals AI)" + (", so it ranks last" if value is None else "")))
                 head.append(row("cost", cost_text(model) or "unknown", "",
                                 "on that benchmark: a relative price, not your bill"))
-                head.append(row("login", ("✓ " if ok else "✗ " if ok is False else "? ") + login_text,
-                                "ok" if ok else "bad" if ok is False else "dim", "K sets an API key"))
+                head.append(row("sign-in", ("✓ " if ok else "✗ " if ok is False else "? ") + login_text,
+                                "ok" if ok else "bad" if ok is False else "dim",
+                                ("an API key" if login_text.startswith("API key") else f"your {tool} login")
+                                + " · K changes it"))
             head.append(row("CLI", f"{tool or 'none'}", "bold", f"runtime {runtime or '?'} in arpp.toml"))
-            kind = ("runs nothing" if not real else "fresh session per task" if how.startswith("a fresh")
-                    else "one interactive session")
-            head.append(row("session", kind, "", "" if kind != "one interactive session" else
+            kind = how
+            head.append(row("session", kind, "", "" if kind != SESSION["interactive"] else
                             "it may stop to ask you something: answer in its terminal"))
             if command:
                 head.append(row("command", command.replace("{prompt_q}", "<its prompt>"), "dim"))
@@ -1482,23 +1692,22 @@ class Console:
                 head += ["  " + x for x in term[-15:]]
             else:
                 head += [[("▌ ", "acc"), ("Its terminal", "head")],
-                         [("  not running here", "dim")] + ([("   s", "key"), (" starts it", "dim")] if not where else [])]
+                         [("  not running here", "dim")] + ([("   ", ""), (" s ", "key"), (" starts it", "dim")] if not where else [])]
             return head
         running = agent_window(name) in self.data.windows
+        real = not runs_nothing(runtime_of(self.cfg, name)[2])
         k = self.page(f"agent {name}", lines(), ([("x", "stop it"), ("r", "restart")] if running else
-                                                 [("s", "start it")]) + [("M", "model"), ("K", "API key"),
-                                                                         ("l", "make lead"), ("d", "remove")],
+                                                 [("s", "start it")])
+                      + ([("M", "model"), ("K", "sign-in")] if real else []) + [("l", "make lead"), ("d", "remove")],
                       live=lines, follow=False)
+        if k is None:
+            return None
         if k in ("l", "L"):
             self.take_lead(name)
         elif k == "M":
             self.change_model(name)
         elif k == "K":
-            tool = clis.tool_of(runtime_of(self.cfg, name)[2])
-            if tool in clis.KEY_VARS:
-                self.enter_key(tool)
-            else:
-                self.say(f"{name} runs {tool or 'nothing'}: no API key to set", 1)
+            self.change_auth(name)
         elif k == "r" and self.logins_ok([name]):
             self.restart(name)
         elif k == "x":
@@ -1511,6 +1720,9 @@ class Console:
             self.act(f"start {name}", "launch", "--loop", "--only", name)
         elif k == "d":
             self.remove_agent(name)
+        self.data.refresh(force=True)
+        self.data.slow_refresh(force=True)
+        return k
 
     # ---- actions
     def act(self, title, *argv):
@@ -1524,72 +1736,113 @@ class Console:
         self.data.slow_refresh(force=True)
         return not code
 
-    def accept(self, e, override=False):
+    def concerns(self, e):
+        """What is unusual about accepting e now, in plain words (empty: nothing)."""
+        from .permissions import review_state
         from .state import last_eval
-        if override:
-            why = self.dlg.text(f"Accept {e['id']} anyway", "Why accept without the usual gates? (recorded)",
-                                help_="The review gate or a failing check stops this one; your reason is kept.")
-            if why:
-                self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"], "--override", why)
-            return
+        if not e["evals"]:
+            return ["it hasn't been checked yet"]
         last = last_eval(e)
-        if self.dlg.confirm("Accept", f"Accept {e['id']} by {e['agent']} as the next version?\n"
-                                      f"Check: {last['verdict']}. Work based on an older version is merged and "
-                                      f"re-checked first.", "accept"):
-            self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"])
+        ok, no = review_state(self.cfg, self.data.s, e, last["rev"])
+        out = []
+        if e.get("class") != "good":
+            out.append(f"its check didn't pass ({last['verdict']})")
+        if no:
+            out.append(f"{', '.join(no)} asked for changes")
+        need = self.cfg["review"]["min_approvals"] if self.cfg["review"]["required"] else 0
+        if len(ok) < need:
+            rev = last["rev"]
+            uncounted = sorted({r["agent"] for r in e["reviews"] if r["verdict"] == "approve" and r["rev"] <= rev}
+                               - set(ok))
+            out.append((f"{', '.join(uncounted)}'s approval doesn't count (the lead or the author's team can't "
+                        f"review)" if uncounted else "nobody has reviewed it yet")
+                       + ": accepting counts as your review")
+        return out
 
-    def accept_as_reviewer(self, e):
-        note = self.dlg.text(f"Review {e['id']} as the lead", "What did you check?", "the diff and the tests",
-                             help_="No reviewer is running, so your review stands in for one. It is recorded "
-                                   "with the accept.")
-        if note:
-            self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"], "--reviewed", f"{note} (by the human)",
-                     "--override", "the lead reviewed it: no reviewer was running")
-
-    def reject(self, e):
-        why = self.dlg.text(f"Reject {e['id']}", "Why? (the author and the lead see it)")
-        if not why:
-            return
-        lesson = self.dlg.text(f"Reject {e['id']}", "The lesson for others, in one line (Enter to skip)")
-        self.act(f"reject {e['id']}", "--as", self.me, "reject", e["id"], why, *(["--lesson", lesson] if lesson else []))
-
-    def add_task(self):
-        from .state import known_areas
-        unit = self.unit()
-        title = self.dlg.text(f"New {unit}", "What should be done? One line, like a ticket title.",
-                              help_=f"The agents take {unit}s from the backlog, oldest first.")
-        if not title:
-            return
-        areas = sorted(known_areas(self.data.s)) if self.data.s else []
-        opts = [(a, a, "") for a in areas] + [("", "+ a new area ...", "a part of the code, e.g. parser, ui, api")]
-        area = self.dlg.choose("Which part of the code?", opts, new="new area",
-                               help_="Pick one, or type a new name. Agents don't work in the same area at once.") \
-            if areas else ""
-        if area is None:
-            return
-        if not area:
-            area = self.dlg.text(f"New {unit}", "Name the area (one or two words):")
-        if not area:
+    def accept(self, e):
+        concerns = self.concerns(e)
+        v = f"v{len(self.data.s['versions'])}"
+        text = f"Accept {e['id']} by {e['agent']} as {v}?"
+        if concerns:
+            text += "\n" + "\n".join("⚠ " + c[0].upper() + c[1:] + "." for c in concerns)
+        text += "\nIf it was made on an older version, it is merged onto the newest and checked again first."
+        if not self.dlg.confirm("Accept", text, "accept"):
             return
         extra = []
-        if unit == "task":
-            from .state import tier_of
-            size = self.dlg.choose("How hard is it?", [
+        if concerns:                              # recorded with the accept, so nobody has to ask why
+            extra = ["--override", "accepted by the human as the lead: " + "; ".join(concerns)]
+            if any(c.startswith("nobody has reviewed") for c in concerns):
+                extra += ["--reviewed", "the human lead read the change"]
+        self.act(f"accept {e['id']}", "--as", self.me, "accept", e["id"], *extra)
+
+    def reject(self, e):
+        why = self.dlg.text(f"Reject {e['id']}", "Why? One line: its author reads it, and it stays as a lesson.")
+        if why:
+            self.act(f"reject {e['id']}", "--as", self.me, "reject", e["id"], why, "--lesson", why)
+
+    def add_task(self):
+        """Title → area → size → who. Esc goes back one step."""
+        from .state import known_areas, tier_of
+        unit, s = self.unit(), self.data.s
+        d = self.dlg
+
+        def title(st):
+            text = d.editor(f"New {unit}", text=st.get("text", ""), head="What should be done?",
+                            body="Details" if unit == "task" else "Why it may help")
+            if not text:
+                return None
+            st["text"] = text
+            st["title"], _, st["details"] = text.partition("\n")
+            return True
+
+        def area(st):
+            areas = sorted(known_areas(s)) if s else []
+            if areas:
+                pick = d.choose("Which part of the code?", [(a, a, "") for a in areas]
+                                + [("", "+ a new area ...", "a part of the code, e.g. parser, ui, api")],
+                                new="new area", start=st.get("area"),
+                                help_="Pick one, or type a new name. Agents don't work in the same area at once.")
+                if pick is None:
+                    return None
+                if pick:
+                    st["area"] = pick
+                    return True
+            name = d.text(f"New {unit}", "Name the area (one or two words):", st.get("area", ""))
+            if not name:
+                return None if not areas else False
+            st["area"] = name
+            return True
+
+        def size(st):
+            if unit != "task":
+                return "skip"
+            st["size"] = d.choose("How hard is it?", [
                 ("easy", "easy", "small and clear: goes to fast models first"),
                 ("normal", "normal", "most work"),
-                ("hard", "hard", "needs thought: goes to strong models first")], filter_=False, start="normal")
-            if not size:
-                return
-            s = self.data.s
+                ("hard", "hard", "needs thought: goes to strong models first")], filter_=False,
+                start=st.get("size", "normal"))
+            return bool(st["size"]) or None
+
+        def who(st):
+            if unit != "task":
+                return "skip"
             devs = [n for n, a in sorted(s["agents"].items()) if not a["retired"] and not a["parent"]
                     and "prereg" in self.cfg["roles"].get(a["role"], {}).get("can", [])]
-            who = self.dlg.choose("Who should do it?", [("", "whoever fits", "matched by size and model")]
-                                  + [(n, n, f"{runtime_label(self.cfg, n)} · {tier_of(self.cfg, n)}") for n in devs],
-                                  filter_=False)
-            if who is None:
-                return
-            extra = ["--size", size] + (["--for", who] if who else [])
-        self.act(unit, "--as", self.me or self.holder(), unit, title, "--area", area, *extra)
+            pick = d.choose("Who should do it?", [("", "whoever fits", "matched by size and model")]
+                            + [(n, n, f"{runtime_label(self.cfg, n)} · {tier_of(self.cfg, n)}") for n in devs],
+                            filter_=False, start=st.get("who", ""))
+            if pick is None:
+                return None
+            st["who"] = pick
+            return True
+
+        st = steps(title, area, size, who)
+        if not st:
+            return
+        extra = (["--size", st["size"]] + (["--for", st["who"]] if st.get("who") else [])) if unit == "task" else []
+        if st["details"].strip():
+            extra += ["--details" if unit == "task" else "--why", st["details"].strip()]
+        self.act(unit, "--as", self.me or self.holder(), unit, st["title"], "--area", st["area"], *extra)
 
     def post(self):
         msg = self.dlg.text("Message to every agent", "What should they know?",
@@ -1612,10 +1865,10 @@ class Console:
         for n in roster:
             runtime, _, command, how = runtime_of(self.cfg, n)
             tool = clis.tool_of(command)
-            ok, text = clis.check(tool)
-            if tool in ("", "echo"):
+            ok, text = clis.check_agent(self.cfg, n)
+            if tool in NOTHING:
                 session, login = "runs nothing", ("—", BOX_DIM)
-            elif how.startswith("a fresh"):
+            elif how == SESSION["fresh"]:
                 session, login = "fresh session per task", None
             else:
                 session, login, interactive = "one interactive session", None, True
@@ -1629,9 +1882,9 @@ class Console:
         rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
         n_real = sum(1 for r in rows if r[4][0] != "runs nothing")
         if not self.dlg.table(f"Start {len(roster)} agents", f"Each agent runs its own CLI in its own window of tmux "
-                              f"session {tmux_session_for(ROOT)}, as you, with your login. "
+                              f"session {tmux_session_for(ROOT)}, as you: with your login of that CLI, or an API key. "
                               f"{n_real} of them run a model; they pick up where they left off.",
-                              [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SESSION", 0), ("LOGIN", 0)], rows,
+                              [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SESSION", 0), ("SIGN-IN", 0)], rows,
                               "An interactive session may stop to ask you something: answer in its window "
                               "(Enter on the agent shows it)." if interactive else "", "start"):
             return
@@ -1641,50 +1894,111 @@ class Console:
         self.act("start", "launch", "--loop")
 
     def logins_ok(self, names):
-        """Every CLI these agents use is installed and logged in, or the human chose to go on anyway."""
+        """Every agent here can sign in (its CLI is installed and logged in, or it has its API key), or the
+        human chose to go on anyway. Esc goes back."""
         while True:
             missing = {}
             for n in names:
                 tool = clis.tool_of(runtime_of(self.cfg, n)[2])
-                ok, text = clis.check(tool)
+                ok, text = clis.check_agent(self.cfg, n)
                 if ok is False:
-                    missing.setdefault(tool, (text, []))[1].append(n)
+                    missing.setdefault((tool, text), []).append(n)
             if not missing:
                 return True
-            opts = [(f"login:{tool}", f"Log in to {tool} now", f"{text}; used by {', '.join(who)}")
-                    for tool, (text, who) in missing.items() if tool in clis.LOGIN]
-            opts += [(f"key:{tool}", f"Use an {clis.KEY_NAMES[tool]} API key for {tool}", "paste it here; billed to "
-                      "that key") for tool in missing if tool in clis.KEY_VARS]
-            opts += [("go", "Start anyway", "their sessions will fail and they stall after 3 tries"),
-                     ("", "Cancel", "")]
-            pick = self.dlg.choose("Some agents can't run yet", opts, filter_=False,
-                                   help_="Agents run their CLI as you, so it must be installed and logged in on "
-                                         "this machine.\n" + "\n".join(f"✗ {tool}: {text} (used by {', '.join(who)})"
-                                                                      for tool, (text, who) in missing.items()))
+            opts = []
+            for (tool, text), who in missing.items():
+                if text.startswith("API key"):
+                    opts.append((f"key:{tool}", f"Save the {clis.KEY_NAMES[tool]} API key", f"for {', '.join(who)}"))
+                    continue
+                if tool in clis.LOGIN and "not installed" not in text:
+                    opts.append((f"login:{tool}", f"Log in to {tool}", f"in this terminal; for {', '.join(who)}"))
+                if tool in clis.KEY_VARS:
+                    opts.append((f"use:{tool}", f"Give {', '.join(who)} an API key instead",
+                                 "your own login stays as it is"))
+            opts += [("go", "Start anyway", "they fail at once, and stall after 3 tries"), ("", "Cancel", "")]
+            pick = self.dlg.choose("Some agents can't sign in", opts, filter_=False,
+                                   help_="Each agent runs its CLI as you: with your login of it, or with an API key.\n"
+                                   + "\n".join(f"✗ {', '.join(who)}: {tool}: {text}"
+                                               for (tool, text), who in missing.items()))
             if not pick:
                 return False
             if pick == "go":
                 return True
             what, tool = pick.split(":", 1)
-            if what == "key":
-                self.enter_key(tool)
-            else:
+            if what == "login":
                 self.suspend(lambda: clis.login(tool))
+            elif what == "key":
+                self.get_key(tool)
+            elif what == "use" and (clis.key_saved(tool) or self.get_key(tool)):
+                for (tl, tx), who in missing.items():
+                    if tl == tool and not tx.startswith("API key"):
+                        for n in who:
+                            self.set_agent(n, "auth", "api-key")
 
-    def enter_key(self, tool):
-        """Ask for an API key for a CLI's agents (empty removes it)."""
+    def get_key(self, tool):
+        """Save the API key for a CLI's api-key agents: from the shell, or pasted. True when saved."""
         name = clis.KEY_NAMES.get(tool, tool)
-        had = any(clis.saved_keys().get(v) for v in clis.KEY_VARS[tool])
-        ask = "Paste the key" + (" (empty removes the saved one)" if had else "") + ":"
-        key = self.dlg.text(f"{name} API key for {tool}", ask, secret=True,
-                            help_=f"Saved in {clis.keys_file()} (only you can read it), never in the project. "
-                                  f"Every {tool} agent started from now on uses it instead of your {tool} login, "
-                                  f"and is billed to it.")
-        if key is None or (not key and not had):
+        var = clis.key_in_shell(tool)
+
+        def source(st):
+            if not var:
+                st["how"] = "paste"
+                return "skip"
+            st["how"] = self.dlg.choose(f"{name} API key", [
+                ("shell", f"Use ${var} from your shell", "arpp keeps a copy; your shell is unchanged"),
+                ("paste", "Paste a different key", "")], filter_=False, start=st.get("how"),
+                help_=f"Only agents set to use an API key load it, in their own window. Your own {tool} login is "
+                      f"never changed.")
+            return bool(st["how"]) or None
+
+        def paste(st):
+            if st["how"] == "shell":
+                st["key"] = os.environ[var]
+                return "skip"
+            st["key"] = self.dlg.text(f"{name} API key", "Paste the key:", secret=True,
+                                      help_=f"Kept in {clis.key_file(tool)} (only you can read it), never in the "
+                                            f"project. Only agents set to use an API key load it, in their own "
+                                            f"window: your own {tool} login and your shell are never changed.")
+            return bool(st["key"]) or None
+        st = steps(source, paste)
+        if not st:
+            return False
+        clis.save_key(tool, st["key"].strip())
+        self.say(f"{name} key saved" + (f" (from ${var})" if st["how"] == "shell" else ""), 2)
+        return True
+
+    def choose_auth(self, name, tool, current=""):
+        """"login" or "api-key" for an agent (None: back). Asks for the key when there is none yet."""
+        if tool not in clis.KEY_VARS:
+            return "login"
+        while True:
+            ok, text = clis.check(tool)
+            saved = clis.key_saved(tool)
+            pick = self.dlg.choose(f"How does {name} sign in to {tool}?", [
+                ("login", f"Your {tool} login", f"{'✓ ' if ok else '✗ ' if ok is False else ''}{text}; "
+                                                f"what you use when you run {tool} yourself"),
+                ("api-key", f"An {clis.KEY_NAMES[tool]} API key", ("saved" if saved else "you give it next")
+                 + "; billed to the key")], filter_=False, start=current or "login",
+                help_=f"Either way your own {tool} login stays as it is: a key is loaded only in {name}'s window.")
+            if pick is None:
+                return None
+            if pick == "login" or saved or self.get_key(tool):
+                return pick
+
+    def change_auth(self, name):
+        tool = clis.tool_of(runtime_of(self.cfg, name)[2])
+        if tool not in clis.KEY_VARS:
+            self.say(f"{name} runs {tool or 'nothing'}: nothing to sign in to", 1)
             return
-        clis.save_key(tool, key.strip())
-        self.say(f"{name} key saved; {tool} agents use it from their next start" if key else
-                 f"{name} key removed; {tool} agents use your login again", 2)
+        entry = next((a for a in self.cfg["agents"] if a["name"] == name), {})
+        auth = self.choose_auth(name, tool, entry.get("auth", "login"))
+        if auth is None or not self.set_agent(name, "auth", "" if auth == "login" else auth):
+            return
+        running = agent_window(name) in self.data.windows
+        self.say(f"{name} signs in with {'an API key' if auth == 'api-key' else 'your ' + tool + ' login'}"
+                 + ("; restarting it" if running else "; from its next start"), 2)
+        if running:
+            self.restart(name)
 
     def stop_agents(self):
         from .commands.console import stop_agents
@@ -1699,47 +2013,71 @@ class Console:
         self.data.slow_refresh(force=True)
 
     def add_agent(self):
-        from .paths import CONFIG
-        name = self.dlg.text("Add an agent", "Its name (one word):", help_="A new member of the team.")
-        if not name:
-            return
-        if name in (self.data.s or {}).get("agents", {}) or any(a["name"] == name for a in self.cfg["agents"]):
-            self.say(f"{name} is already in the team", 1)
-            return
-        roles = self.cfg["roles"]
-        role = self.dlg.choose(f"{name}'s role", [(r, r, ROLE_TEXT.get(r, ", ".join(spec["can"])))
-                                                  for r, spec in roles.items() if "accept" not in spec["can"]],
-                               filter_=False, start=next((r for r in ("developer", "researcher") if r in roles), None))
-        if not role:
-            return
+        """Name → role → CLI → model → sign-in. Esc goes back one step (from the first, it cancels)."""
         import re
-        opts = []
-        for r, cmd in self.cfg["runtimes"].items():
-            m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", cmd)
-            tool = cmd.split()[0] if cmd else "?"
-            opts.append((r, r, f"{tool}" + (f", {m.group(1)}" if m else "") + f": {runtime_kind(r, cmd)}"))
-        runtime = self.dlg.choose(f"Which CLI runs {name}", opts, filter_=False,
-                                  start=next((a.get("runtime") for a in self.cfg["agents"]), None),
-                                  help_=f"{name} runs this CLI in its own tmux window, as you, with your login. "
-                                        f"The model comes next. (These are [runtimes] in arpp.toml.)")
-        if not runtime:
-            return
-        tool = clis.tool_of(self.cfg["runtimes"].get(runtime, ""))
-        ok, text = clis.check(tool)
-        if ok is False and tool in clis.LOGIN:
-            if self.dlg.confirm(f"{tool}: {text}", f"{name} runs {tool} as you, with your login. Log in now?",
-                                "log in"):
-                self.suspend(lambda: clis.login(tool))
-        model = ""
-        if tool not in ("", "echo"):
-            model = self.pick_model(name, tool)
+        from .paths import CONFIG
+        roles = self.cfg["roles"]
+
+        def tool(st):
+            return clis.tool_of(self.cfg["runtimes"].get(st["runtime"], ""))
+
+        def ask_name(st):
+            st["name"] = self.dlg.text("Add an agent", "Its name (one word):", st.get("name", ""),
+                                       help_="A new member of the team.")
+            if st["name"] and (st["name"] in (self.data.s or {}).get("agents", {})
+                               or any(x["name"] == st["name"] for x in self.cfg["agents"])):
+                self.say(f"{st['name']} is already in the team", 1)
+                return False
+            return bool(st["name"]) or None
+
+        def ask_role(st):
+            st["role"] = self.dlg.choose(f"{st['name']}'s role", [
+                (r, r, ROLE_TEXT.get(r, ", ".join(spec["can"]))) for r, spec in roles.items()
+                if "accept" not in spec["can"]], filter_=False,
+                start=st.get("role") or next((r for r in ("developer", "researcher") if r in roles), None))
+            return bool(st["role"]) or None
+
+        def ask_cli(st):
+            opts = []
+            for r, cmd in self.cfg["runtimes"].items():
+                m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", cmd)
+                opts.append((r, r, (cmd.split() or ["?"])[0] + (f", {m.group(1)}" if m else "")
+                             + f": {runtime_kind(r, cmd)}"))
+            st["runtime"] = self.dlg.choose(f"Which CLI runs {st['name']}", opts, filter_=False,
+                                            start=st.get("runtime") or next(
+                                                (x.get("runtime") for x in self.cfg["agents"]), None),
+                                            help_=f"{st['name']} runs this CLI in its own tmux window. The model and "
+                                                  f"how it signs in come next. (These are [runtimes] in arpp.toml.)")
+            return bool(st["runtime"]) or None
+
+        def ask_model(st):
+            if tool(st) in NOTHING:
+                st["model"] = ""
+                return "skip"
+            model = self.pick_model(st["name"], tool(st), st.get("model", ""))
             if model is None:
-                return
+                return None
+            st["model"] = model
+            return True
+
+        def ask_auth(st):
+            if tool(st) in NOTHING:
+                st["auth"] = "login"
+                return "skip"
+            st["auth"] = self.choose_auth(st["name"], tool(st), st.get("auth", "login"))
+            return bool(st["auth"]) or None
+        a = steps(ask_name, ask_role, ask_cli, ask_model, ask_auth)
+        if not a:
+            return
+        name, role, runtime, model = a["name"], a["role"], a["runtime"], a["model"]
+        extra = {"model": model} if model else {}
+        if a["auth"] == "api-key":
+            extra["auth"] = "api-key"
         with open(CONFIG, "a") as f:
             f.write(f'\n[[agents]]\nname = "{name}"\nrole = "{role}"\nruntime = "{runtime}"\n'
-                    + (f'model = "{model}"\n' if model else ""))
-        self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime} | ({"model": model} if model else {}))
-        if self.data.agents_up:
+                    + "".join(f'{k} = "{v}"\n' for k, v in extra.items()))
+        self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime} | extra)
+        if self.data.agents_up and self.logins_ok([name]):
             self.act(f"add {name}", "launch", "--loop", "--only", name)
         else:
             self.act(f"add {name}", "--as", name, "join", "--role", role)
@@ -1762,7 +2100,8 @@ class Console:
         if pick is None:
             return None
         if pick == "=type":
-            pick = self.dlg.text(f"{who}: model id", f"The model {tool} should run:") or None
+            typed = self.dlg.text(f"{who}: model id", f"The model {tool} should run:")
+            return typed if typed else self.pick_model(who, tool, current)
         return "" if pick == "=default" else pick
 
     def set_agent(self, name, key, value):
@@ -1789,7 +2128,7 @@ class Console:
         from .models import model_of
         runtime, _, command, _ = runtime_of(self.cfg, name)
         tool = clis.tool_of(command)
-        if tool in ("", "echo"):
+        if tool in NOTHING:
             self.say(f"{name} runs nothing ({runtime}): give it a real CLI first (in arpp.toml)", 1)
             return
         model = self.pick_model(name, tool, model_of(self.cfg, name, default=False))
@@ -1802,55 +2141,73 @@ class Console:
             self.restart(name)
 
     def choose_lead(self):
-        s = self.data.s
         from .models import agent_score, cost_text, model_of
+        s = self.data.s
         last = (s["lease"] or {}).get("holder")
         ranked = sorted(self.team(), key=lambda n: -(agent_score(self.cfg, n) or -1))
-        opts = [(n, f"{n:<10}", f"{s['agents'][n]['role']:<11}{runtime_label(self.cfg, n):<24}{cost_text(model_of(self.cfg, n))}" + ("  (the lead now)" if n == last
-                                                                                  else "")) for n in ranked]
-        who = self.dlg.choose("Who should lead?", opts, filter_=False, start=last,
-                              help_="Best model first (Terminal-Bench 4.0 score). The lead accepts or rejects work.")
-        if who:
-            self.take_lead(who)
+        opts = [(n, f"{n:<10}", f"{s['agents'][n]['role']:<11}{runtime_label(self.cfg, n):<24}"
+                 f"{cost_text(model_of(self.cfg, n))}" + ("  (the lead now)" if n == last else "")) for n in ranked]
+
+        def pick(st):
+            st["who"] = self.dlg.choose("Who should lead?", opts, filter_=False, start=st.get("who") or last,
+                                        help_="Best model first (Terminal-Bench 4.0 score). The lead accepts or "
+                                              "rejects work.")
+            return bool(st["who"]) or None
+        st = steps(pick, lambda st: self.confirm_lead(st["who"]))
+        if st:
+            self.make_lead(st["who"])
 
     def take_lead(self, name):
-        if not name:
-            return self.choose_lead()
+        if self.confirm_lead(name):
+            self.make_lead(name)
+
+    def confirm_lead(self, name):
         runtime, _, command, how = runtime_of(self.cfg, name)
         warn = ""
-        if command.lstrip().startswith("echo"):
+        if command and runs_nothing(command):
             warn = (f"\n{name} runs nothing ({runtime}): no agent would make the decisions; you would make "
                     f"them here in its place.")
         elif not command:
             warn = f"\n{name} is not in this machine's team list, so it may not be running anywhere."
-        if self.dlg.confirm("Change the lead", f"Make {name} the lead? Everyone is told; if {name}'s role can't "
-                                               f"accept work, it swaps roles with the old lead.{warn}", "yes"):
-            if self.act(f"handover {name}", "handover", name):
-                self.me = name
+        return self.dlg.confirm("Change the lead", f"Make {name} the lead? Everyone is told; if {name}'s role "
+                                                   f"can't accept work, it swaps roles with the old lead.{warn}",
+                                "yes") or None
+
+    def make_lead(self, name):
+        if self.act(f"handover {name}", "handover", name):
+            self.me = name
 
     def add_remote_agent(self):
         """An agent on another machine: listen for it, create it (so it shows up here), show the line to run there."""
         import re
         from .config import load_config
         from .paths import ARPP, CONFIG, ROOT, tmux_session_for
-        name = self.dlg.text("Agent on another machine", "Its name (one word):",
-                             help_="It shows up in TEAM as soon as it connects. Nothing is shared but this server "
-                                   "and the code (through git).")
-        if not name:
-            return
-        if name in self.data.s["agents"]:
-            self.say(f"{name} already exists; pick another name", 1)
-            return
-        role = self.dlg.choose(f"{name}'s role", [(r, r, ROLE_TEXT.get(r, ", ".join(spec["can"])))
-                                                  for r, spec in self.cfg["roles"].items() if "accept" not in spec["can"]],
-                               filter_=False)
-        if not role:
-            return
-        if not self.cfg["server"]["listen"]:
-            if not self.dlg.confirm("Let other machines connect", "The server only listens on this machine now.\n"
+        def ask_name(st):
+            st["name"] = self.dlg.text("Agent on another machine", "Its name (one word):", st.get("name", ""),
+                                       help_="It shows up in TEAM as soon as it connects. Nothing is shared but this "
+                                             "server and the code (through git).")
+            if st["name"] and st["name"] in self.data.s["agents"]:
+                self.say(f"{st['name']} already exists; pick another name", 1)
+                return False
+            return bool(st["name"]) or None
+
+        def ask_role(st):
+            st["role"] = self.dlg.choose(f"{st['name']}'s role", [
+                (r, r, ROLE_TEXT.get(r, ", ".join(spec["can"]))) for r, spec in self.cfg["roles"].items()
+                if "accept" not in spec["can"]], filter_=False, start=st.get("role"))
+            return bool(st["role"]) or None
+
+        def ask_listen(st):
+            if self.cfg["server"]["listen"]:
+                return "skip"
+            return self.dlg.confirm("Let other machines connect", "The server only listens on this machine now.\n"
                                     "Listen on port 8766 for agents with a token? (arpp.toml: [server] listen)",
-                                    "yes"):
-                return
+                                    "yes") or None
+        st = steps(ask_name, ask_role, ask_listen)
+        if not st:
+            return
+        name, role = st["name"], st["role"]
+        if not self.cfg["server"]["listen"]:
             text = CONFIG.read_text()
             if re.search(r'^listen = ""', text, re.M):
                 text = re.sub(r'^listen = ""', 'listen = "0.0.0.0:8766"', text, count=1, flags=re.M)
@@ -1927,7 +2284,10 @@ class Console:
                                    help_="Only agents in this order ever take over by themselves." +
                                          (f" Now: {' → '.join(s['succession'])}" if s["succession"] else ""))
             if pick is None:
-                return
+                if not order:
+                    return
+                order.pop()                           # Esc: back one pick
+                continue
             if not pick:
                 break
             order.append(pick)
@@ -1939,42 +2299,23 @@ class Console:
             ("add", "Add an agent", "a new member of the team, on this machine"),
             ("remote", "Add an agent on another machine", "shows the one line to run there"),
             ("post", "Message every agent", "they see it in their next session"),
-            ("keys", "API keys", "let agents use an API key instead of your CLI login"),
             ("lead", "Change the lead", "who accepts or rejects work"),
             ("order", "Succession order", "who leads if the lead stops"),
             ("history", "Accepted versions", "what each version added"),
-            ("plain", "Run an arpp command", "e.g. show v2"),
         ]
-        what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds])
-        if not what:
-            return
-        if what == "add":
-            self.add_agent()
-        elif what == "remote":
-            self.add_remote_agent()
-        elif what == "post":
-            self.post()
-        elif what == "keys":
-            opts = [(tool, f"{clis.KEY_NAMES[tool]} key for {tool}",
-                     "saved" if any(clis.saved_keys().get(v) for v in vars_) else "not set")
-                    for tool, vars_ in clis.KEY_VARS.items()]
-            tool = self.dlg.choose("API keys", opts, filter_=False,
-                                   help_="Agents normally use your CLI login. A key here is used instead.")
-            if tool:
-                self.enter_key(tool)
-        elif what == "lead":
-            self.choose_lead()
-        elif what == "order":
-            self.succession()
-        elif what == "history":
-            self.history()
-        elif what == "plain":
-            import shlex
-            text = self.dlg.text("arpp command", "arpp ...", help_="Runs as you; output opens here.")
-            if text:
-                argv = shlex.split(text)
-                _, out = run_arpp(*(["--as", self.me] if self.me and "--as" not in argv else []), *argv)
-                self.page(f"arpp {text}", out.splitlines() or ["(no output)"])
+        actions = {"add": self.add_agent, "remote": self.add_remote_agent, "post": self.post,
+                   "lead": self.choose_lead, "order": self.succession, "history": self.history}
+        last = None
+        while True:
+            what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds], start=last)
+            if not what:
+                return
+            before = (len(self.data.evs), len(self.cfg["agents"]))
+            actions[what]()
+            self.data.refresh(force=True)
+            if what == "history" or (len(self.data.evs), len(self.cfg["agents"])) != before:
+                return                        # it did something: back to the main screen
+            last = what                       # cancelled with Esc: back to this menu
 
     def history(self):
         s = self.data.s
@@ -2004,7 +2345,7 @@ class Console:
                 ("f", "the whole feed"), ("PgUp PgDn", "scroll the feed"),
                 ("/", "more: add an agent, message everyone, succession, history"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
-            ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "give its CLI an API key"),
+            ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "how it signs in: your login or an API key"),
                           ("l", "make it the lead"), ("d", "remove it from the team")]),
             ("Shaping the agents", [("", "program.md and roles/<role>.md in the project; settings in arpp.toml")]),
         ]
@@ -2102,6 +2443,9 @@ class Console:
         self.scr.timeout(500)
         self.data.refresh(force=True)
         self.data.slow_refresh(force=True)
+        if os.environ.pop("ARPP_CONSOLE_DO", "") == "start":        # the project list's s
+            self.draw()
+            self.start_agents()
         while True:
             try:
                 self.data.slow_refresh()
@@ -2153,6 +2497,9 @@ def console(cfg, me):
 
 # ---------------------------------------------------------------- the project list
 
+MOODS = ["stuck", "you", "ok", "idle"]
+
+
 class Picker:
     def __init__(self, scr):
         self.sc = Screen(scr)
@@ -2168,162 +2515,292 @@ class Picker:
 
     def load(self):
         from .sessions import rows
-        self.items = rows()
+        keep = self.items[self.sel][0] if self.items else None
+        self.items = sorted(rows(), key=lambda r: MOODS.index(self.mood(r)))     # the most urgent first
+        self.sel = next((i for i, r in enumerate(self.items) if r[0] == keep), 0) if keep else 0
         self.loaded = time.time()
+
+    @staticmethod
+    def mood(item):
+        """stuck (an agent stalled, or the lead's server is gone), you (work waits for you), ok (running), idle."""
+        root, session, up, state, detail, entry = item
+        info = entry.get("_info", {})
+        if info.get("connected"):
+            return "ok" if info.get("up") else "stuck"
+        if up and info.get("stalled"):             # stalled only matters while it runs; stopped is just stopped
+            return "stuck"
+        if info.get("waiting"):
+            return "you"
+        return "ok" if up else "idle"
+
+    def headline(self):
+        """(mood, text, key, label) for the top box: the selected project, and how many others need you."""
+        if not self.items:
+            return "you", "No projects yet: start one as its lead, or join someone's as an agent.", "n", "new project"
+        cur = self.items[self.sel]
+        root, _, up, _, _, entry = cur
+        name, info, mood = Path(root).name, entry.get("_info", {}), self.mood(cur)
+        others = sum(1 for i, r in enumerate(self.items) if i != self.sel and self.mood(r) in ("stuck", "you"))
+        more = f"  ({others} other project{'s' if others > 1 else ''} need{'' if others > 1 else 's'} you too)" \
+            if others else ""
+        if info.get("connected"):
+            return mood, (f"{name}: you are an agent here; the lead's server answers." if info.get("up") else
+                          f"{name}: the lead's server doesn't answer, so your agent can't work.") + more, \
+                "Enter", "open it"
+        n = info.get("waiting", 0)
+        waits = f"{n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for your decision"
+        state = "is running" if up else "is stopped"
+        if mood == "stuck":
+            st = info["stalled"]
+            return mood, f"{name} is running, but {st} of its agents stalled (their CLI keeps exiting).{more}", \
+                "Enter", "see why"
+        if up:
+            return mood, (f"{name} {state}: {waits}." if n else f"{name} {state}; nothing needs you.") + more, \
+                *(("Enter", "decide") if n else ("x", "stop it"))
+        return mood, (f"{name} {state}: {waits}, and s starts its agents." if n else
+                      f"{name} {state}. s starts its agents again.") + more, *(("Enter", "decide") if n else
+                                                                                ("s", "start it"))
 
     def draw(self):
         sc = self.sc
         h, w = sc.size
         self.scr.erase()
-        sc.fill(0, curses.color_pair(BAR))
-        sc.put(0, 1, "arpp", curses.color_pair(BAR) | curses.A_BOLD)
-        sc.put(0, 6, f"·  your projects on this machine ({len(self.items)})", curses.color_pair(BAR))
-        # NEXT
+        sc.topbar(f"arpp · your projects on this machine ({len(self.items)})")
+        mood, text, key, label = self.headline()
+        y = sc.banner(mood, text, key, label, title="RUNNING" if mood == "ok" else None, max_lines=2)
         if not self.items:
-            lines, key, label = ["No projects yet: start one as its lead, or join someone's as an agent."], \
-                "n", "new project"
-        else:
-            cur = self.items[self.sel]
-            lines = [f"{Path(cur[0]).name}: " + ("its agents are running." if cur[2] else "its agents are stopped.")
-                     + " Enter opens it."]
-            key, label = "Enter", "open it"
-        sc.put(1, 0, "╭─ NEXT " + "─" * (w - 9) + "╮", curses.color_pair(ACCENT))
-        sc.put(1, 3, "NEXT", curses.color_pair(ACCENT) | curses.A_BOLD)
-        sc.put(2, 0, "│", curses.color_pair(ACCENT))
-        sc.put(2, 2, "➜ " + lines[0], curses.A_BOLD, w - len(label) - 14)
-        kx = w - len(label) - len(key) - 6
-        sc.put(2, kx, f" {key} ", curses.color_pair(BAR) | curses.A_BOLD)
-        sc.put(2, kx + len(key) + 3, label, curses.color_pair(ACCENT) | curses.A_BOLD)
-        sc.put(2, w - 1, "│", curses.color_pair(ACCENT))
-        sc.put(3, 0, "╰" + "─" * (w - 2) + "╯", curses.color_pair(ACCENT))
-        y = 5
-        if not self.items:
-            sc.put(y, 3, "n  start a new project", curses.A_BOLD)
-            sc.put(y + 1, 6, "a few questions: the kind of work, the goal, the code, how a change is checked, the team",
-                   curses.color_pair(DIM_PAIR))
-            sc.put(y + 3, 3, "j  join someone's project as an agent", curses.A_BOLD)
-            sc.put(y + 4, 6, "paste the line its lead makes in their console (/ → Add an agent on another machine)",
-                   curses.color_pair(DIM_PAIR))
-        for i, (root, session, up, state, detail, entry) in enumerate(self.items):
-            if y + 3 >= h - 2:
+            sc.put(y, 3, " n ", curses.color_pair(KEY) | curses.A_BOLD)
+            sc.put(y, 7, "start a new project", curses.A_BOLD)
+            sc.put(y + 1, 7, "a few questions: the kind of work, the goal, the code, how a change is checked, the team",
+                   curses.color_pair(DIM_PAIR), w - 9)
+            sc.put(y + 3, 3, " j ", curses.color_pair(KEY) | curses.A_BOLD)
+            sc.put(y + 3, 7, "join someone's project as an agent", curses.A_BOLD)
+            sc.put(y + 4, 7, "paste the line its lead makes in their console (/ → Add an agent on another machine)",
+                   curses.color_pair(DIM_PAIR), w - 9)
+        # the projects, grouped by what they need; the list scrolls to keep the selection in view
+        groups = {"stuck": "NEEDS YOU", "you": "NEEDS YOU", "ok": "RUNNING", "idle": "STOPPED"}
+        rows, last = [], None
+        for i, item in enumerate(self.items):
+            g = groups[self.mood(item)]
+            if g != last:
+                rows.append(("head", g, sum(1 for r in self.items if groups[self.mood(r)] == g)))
+                last = g
+            rows.append(("item", i, item))
+        heights = [2 if r[0] == "head" else 3 for r in rows]
+        bottom = h - 2
+        sel_row = next(j for j, r in enumerate(rows) if r[0] == "item" and r[1] == self.sel) if self.items else 0
+        start = 0
+        while sum(heights[start:sel_row + 1]) > bottom - y and start < sel_row:
+            start += 1
+        if start and rows[start][0] == "item" and rows[start - 1][0] == "head":
+            start -= 1 if sum(heights[start - 1:sel_row + 1]) <= bottom - y else 0
+        for r, hgt in zip(rows[start:], heights[start:]):
+            if y + hgt - 1 > bottom:
                 break
-            on = i == self.sel
-            info = entry.get("_info", {})
-            bar = curses.color_pair(ACCENT) | curses.A_BOLD
-            if on:
-                for yy in range(y, y + 3):
-                    sc.put(yy, 0, "▌", bar)
-            badge, battr = ((" ● RUNNING ", curses.color_pair(ADDED) | curses.A_BOLD) if up else
-                            (" ○ STOPPED ", curses.color_pair(FILEBAR)))
-            x = sc.put(y, 2, badge, battr)
-            x = sc.put(y, x + 2, Path(root).name, curses.A_BOLD | (curses.color_pair(ACCENT) if on else 0))
-            if info.get("connected"):
-                ok = info.get("up")
-                x = sc.put(y, x + 2, info["connected"], curses.color_pair(DIM_PAIR))
-                sc.put(y + 1, 4, "the lead's server " + ("answers" if ok else "doesn't answer right now"),
-                       curses.color_pair(2 if ok else 1))
-            else:
-                x = sc.put(y, x + 2, f"{info.get('version', '')} · {info.get('agents', 0)} agents",
-                           curses.color_pair(DIM_PAIR))
-                w8 = info.get("waiting", 0)
-                xx = 4
-                if w8:
-                    xx = sc.put(y + 1, xx, f"{w8} waiting for you", curses.color_pair(ACCENT) | curses.A_BOLD) + 3
-                xx = sc.put(y + 1, xx, f"{info.get('open', 0) - w8} in progress", 0) + 3
-                if info.get("last"):
-                    sc.put(y + 1, xx, f"last: {info['last']} · {info.get('ago')}", curses.color_pair(DIM_PAIR),
-                           w - xx - 2)
-            goal = " ".join((entry.get("goal") or "").split())
-            sc.put(y + 2, 4, (goal + "  ·  " if goal else "") + root, curses.color_pair(DIM_PAIR), w - 6)
-            y += 4
+            if r[0] == "head":
+                x = sc.put(y, 1, r[1], curses.color_pair(ACCENT) | curses.A_BOLD)
+                sc.put(y, x + 1, str(r[2]), curses.color_pair(DIM_PAIR) | curses.A_BOLD)
+                y += hgt
+                continue
+            _, i, (root, session, up, state, detail, entry) = r
+            self.card(y, w, i, root, up, entry)
+            y += hgt
         if self.status and time.time() - self.status_at < 12:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-        keys = ([("Enter", "open")] if self.items else []) + [("n", "new project"), ("j", "join one")] + \
-            ([("d", "remove from list")] if self.items else []) + [("Esc", "quit")]
+        keys = ([("Enter", "open")] if self.items else []) + [("n", "new")] + \
+            ([("d", "remove")] if self.items else []) + [("Esc", "quit")]
         sc.keys(h - 1, 0, keys)
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
 
+    def card(self, y, w, i, root, up, entry):
+        """One project in two lines: its state and name, then only what needs you (the path when selected)."""
+        sc = self.sc
+        on = i == self.sel
+        info = entry.get("_info", {})
+        mood = self.mood(self.items[i])
+        col = MOOD[mood][0]
+        base = curses.color_pair(SEL) if on else 0
+        for yy in range(y, y + 2):
+            sc.put(yy, 1, "▌" if on else " ", curses.color_pair(col) | curses.A_BOLD)
+        if on:
+            sc.fill(y, base, 3, w - 4)
+        if mood == "stuck":
+            badge, battr = " ⚠ STALLED ", curses.color_pair(1) | curses.A_REVERSE | curses.A_BOLD
+        elif up or info.get("connected"):
+            badge, battr = " ● RUNNING ", curses.color_pair(ADDED) | curses.A_BOLD
+        else:
+            badge, battr = " ○ STOPPED ", curses.color_pair(REMOVED) | curses.A_BOLD
+        x = sc.put(y, 3, badge, battr)
+        x = sc.put(y, x + 2, Path(root).name, base | curses.A_BOLD)
+        sc.put(y, x + 2, info.get("version", "") if not info.get("connected") else "an agent in someone's project",
+               base | (0 if on else curses.color_pair(DIM_PAIR)))
+        if on:
+            sc.put(y, w - len(root) - 3, root, base | curses.A_DIM)
+        bits = []
+        if info.get("connected"):
+            bits.append(("the lead's server answers", 2) if info.get("up") else ("the lead's server doesn't answer", 1))
+        else:
+            st, w8 = info.get("stalled", 0), info.get("waiting", 0)
+            if up and st:
+                bits.append((f"{st} stalled", 1))
+            if w8:
+                bits.append((f"{w8} waiting for you", ACCENT))
+            doing = max(0, info.get("open", 0) - w8)
+            if doing:
+                bits.append((f"{doing} in progress", DIM_PAIR))
+            if not bits:
+                bits.append(("nothing open", DIM_PAIR))
+        xx = 5
+        for text, c in bits:
+            xx = sc.put(y + 1, xx, text, curses.color_pair(c) | (curses.A_BOLD if c != DIM_PAIR else 0)) + 3
+
     page = Console.page                   # the same scrollable view (it only needs sc and scr)
 
     def new_project(self):
-        """The guided setup, as dialogs (no typing paths): then the project's console."""
+        """The guided setup, as dialogs (no typing paths); Esc goes back one step. Then the project's console."""
         from .wizard import RUNTIMES
         d = self.dlg
-        root = d.folder("New project 1/6 · where is it?", Path.cwd() if (Path.cwd() / ".git").exists() else Path.home(),
-                        help_="The folder with the code (or a new one). Enter opens · ← up · type to filter")
-        if not root:
-            return
-        if (root / ".arpp").exists():
-            self.say(f"{root} is already an arpp project", 1)
-            return
-        kind = d.choose("New project 2/6 · what kind of work?", [
-            ("tasks", "tasks", "a backlog of software tasks; a change is good when its check passes"),
-            ("research", "research", "make a score better on test cases, measured by a scorer")], filter_=False)
-        if not kind:
-            return
-        guess = [x for x in ("SPEC.md", "README.md", "GOAL.md", "TODO.md") if (root / x).exists()]
-        docs = d.files("New project 3/6 · which files describe the goal?", root, preselect=guess,
-                       help_="Tick the spec, README or notes the agents should follow. Space ticks · Enter done")
-        if docs is None:
-            return
-        summary = d.text("New project 3/6 · the goal in one line", "What should the agents achieve?",
-                         ("Do what " + ", ".join(docs) + " describe" + ("s" if len(docs) == 1 else "") + ".") if docs
-                         else "Make the code do what its tests say.",
-                         help_=("Agents read this and the files you ticked every session." if docs
-                                else "Agents read this every session."))
-        if not summary:
-            return
-        goal = summary + ("\n\nRead: " + ", ".join(docs) if docs else "")
-        subs = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) \
-            if root.is_dir() else []
-        target = d.choose("New project 4/6 · where is the code the agents change?",
-                          [(s, s + "/", "") for s in subs] + [("target", "target/", "a new, empty folder")],
-                          new="new folder", help_="A folder inside the project; type a name for a new one.",
-                          start=next((s for s in ("src", "target", "code") if s in subs), None))
-        if not target:
-            return
-        flags = [str(root), "--kind", kind, "--goal", goal, "--target", target, "--yes"]
-        if kind == "tasks":
-            check = d.text("New project 5/6 · how is a change checked?", "Command (exit 0 = passing):",
-                           "python3 -m unittest discover -q", help_="It runs inside a copy of the code folder.")
-            if not check:
-                return
-            flags += ["--check", check]
-        else:
-            ev = d.text("New project 5/6 · the scorer", "Scorer command:", "python3 evaluate.py",
-                        help_="arpp adds --candidate DIR --fixtures a,b --seed N; its last line must be JSON like "
-                              '{"scores": {"case1": 12.3}, "errors": []}')
-            direction = ev and d.choose("Is a lower or a higher score better?", [
+
+        def where(st):
+            root = d.folder("New project 1/6 · where is it?", st.get("root") or (
+                Path.cwd() if (Path.cwd() / ".git").exists() else Path.home()),
+                help_="The folder with the code (or a new one). Enter opens · ← up · type to filter")
+            if not root:
+                return None
+            if (root / ".arpp").exists():
+                self.say(f"{root} is already an arpp project", 1)
+                return False
+            st["root"] = root
+            return True
+
+        def kind(st):
+            st["kind"] = d.choose("New project 2/6 · what kind of work?", [
+                ("tasks", "tasks", "a backlog of software tasks; a change is good when its check passes"),
+                ("research", "research", "make a score better on test cases, measured by a scorer")],
+                filter_=False, start=st.get("kind"))
+            return bool(st["kind"]) or None
+
+        def docs(st):
+            root = st["root"]
+            guess = st.get("docs") or [x for x in ("SPEC.md", "README.md", "GOAL.md", "TODO.md") if (root / x).exists()]
+            pick = d.files("New project 3/6 · which files describe the goal?", root, preselect=guess,
+                           new="write a new file", help_="Tick the spec, README or notes the agents should follow, "
+                                                          "or write one. Space ticks · Enter done")
+            if isinstance(pick, tuple):           # write a new one, then tick it
+                typed = pick[1].strip()
+                name = typed if typed.endswith((".md", ".txt")) else (typed + ".md" if typed else "GOAL.md")
+                n = 2
+                while (root / name).exists():
+                    name, n = f"{Path(name).stem.rsplit('-', 1)[0]}-{n}{Path(name).suffix}", n + 1
+                text = d.editor(f"New file: {name}", f"Saved as {root.name}/{name}: what the agents should "
+                                f"achieve.", head="Heading", body="What it should do, and how to tell it works")
+                if text:
+                    first, _, rest = text.partition("\n")
+                    (root / name).write_text(f"# {first.lstrip('# ')}\n\n{rest.strip()}\n")
+                    st["docs"] = sorted(set(guess) | {name})
+                return False                      # back to the list, with it ticked
+            st["docs"] = pick
+            return st["docs"] is not None or None
+
+        def goal(st):
+            docs = st["docs"]
+            st["summary"] = d.text("New project 3/6 · the goal in one line", "What should the agents achieve?",
+                                   st.get("summary") or (("Do what " + ", ".join(docs) + " describe"
+                                                          + ("s" if len(docs) == 1 else "") + ".") if docs
+                                                         else "Make the code do what its tests say."),
+                                   help_=("Agents read this and the files you ticked every session." if docs
+                                          else "Agents read this every session."))
+            return bool(st["summary"]) or None
+
+        def target(st):
+            root = st["root"]
+            subs = sorted(p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")) \
+                if root.is_dir() else []
+            st["target"] = d.choose("New project 4/6 · where is the code the agents change?",
+                                    [(s, s + "/", "") for s in subs] + [("target", "target/", "a new, empty folder")],
+                                    new="new folder", help_="A folder inside the project; type a name for a new one.",
+                                    start=st.get("target") or next((s for s in ("src", "target", "code") if s in subs),
+                                                                   None))
+            return bool(st["target"]) or None
+
+        def check(st):
+            if st["kind"] != "tasks":
+                return "skip"
+            st["check"] = d.text("New project 5/6 · how is a change checked?", "Command (exit 0 = passing):",
+                                 st.get("check") or "python3 -m unittest discover -q",
+                                 help_="It runs inside a copy of the code folder.")
+            return bool(st["check"]) or None
+
+        def scorer(st):
+            if st["kind"] != "research":
+                return "skip"
+            st["ev"] = d.text("New project 5/6 · the scorer", "Scorer command:", st.get("ev") or "python3 evaluate.py",
+                              help_="arpp adds --candidate DIR --fixtures a,b --seed N; its last line must be JSON like "
+                                    '{"scores": {"case1": 12.3}, "errors": []}')
+            return bool(st["ev"]) or None
+
+        def direction(st):
+            if st["kind"] != "research":
+                return "skip"
+            st["direction"] = d.choose("Is a lower or a higher score better?", [
                 ("minimize", "lower is better", "time, length, error"), ("maximize", "higher is better", "accuracy")],
-                filter_=False)
-            dev = direction and d.text("New project 5/6 · test cases", "Cases the agents score on (comma-separated):",
-                                       "case1,case2,case3")
-            if not dev:
-                return
-            flags += ["--evaluate", ev, "--direction", direction, "--dev", dev]
-        workers = d.choose("New project 6/6 · the team: how many " +
-                           ("developers?" if kind == "tasks" else "researchers?"),
-                           [(str(n), str(n), "") for n in (1, 2, 3, 4, 6)], filter_=False, start="2")
-        researchers = "0"
-        if workers and kind == "tasks":
-            researchers = d.choose("And researchers? They look for missing work first, then do tasks.",
-                                   [(str(n), str(n), "") for n in (0, 1, 2)], filter_=False, start="0")
-            if researchers is None:
-                return
-        reviewer = workers and d.choose("And a reviewer who must approve every change?", [
-            ("yes", "yes", "safer, slower"), ("no", "no", "faster")], filter_=False)
-        runtime = reviewer and d.choose("Which agent CLI runs them?",
-                                        [(r, r, desc) for r, desc in RUNTIMES.items()], filter_=False)
-        if not runtime:
-            return
-        flags += ["--workers", workers, "--researchers", researchers,
-                  "--reviewer" if reviewer == "yes" else "--no-reviewer", "--runtime", runtime]
-        if not d.confirm("Create it", f"{root}\n{kind} · goal: {summary}" + (f"\nreads: {', '.join(docs)}" if docs else "")
-                         + f"\ncode in {target}/ · {workers} {'developers' if kind == 'tasks' else 'researchers'}"
-                         f"{' + a reviewer' if reviewer == 'yes' else ''} · {runtime}", "create"):
-            return
+                filter_=False, start=st.get("direction"))
+            return bool(st["direction"]) or None
+
+        def cases(st):
+            if st["kind"] != "research":
+                return "skip"
+            st["dev"] = d.text("New project 5/6 · test cases", "Cases the agents score on (comma-separated):",
+                               st.get("dev") or "case1,case2,case3")
+            return bool(st["dev"]) or None
+
+        def workers(st):
+            st["workers"] = d.choose("New project 6/6 · the team: how many "
+                                     + ("developers?" if st["kind"] == "tasks" else "researchers?"),
+                                     [(str(n), str(n), "") for n in (1, 2, 3, 4, 6)], filter_=False,
+                                     start=st.get("workers", "2"))
+            return bool(st["workers"]) or None
+
+        def researchers(st):
+            if st["kind"] != "tasks":
+                st["researchers"] = "0"
+                return "skip"
+            st["researchers"] = d.choose("And researchers? They look for missing work first, then do tasks.",
+                                         [(str(n), str(n), "") for n in (0, 1, 2)], filter_=False,
+                                         start=st.get("researchers", "0"))
+            return st["researchers"] is not None or None
+
+        def reviewer(st):
+            st["reviewer"] = d.choose("And a reviewer who must approve every change?", [
+                ("yes", "yes", "safer, slower"), ("no", "no", "faster")], filter_=False, start=st.get("reviewer"))
+            return bool(st["reviewer"]) or None
+
+        def runtime(st):
+            st["runtime"] = d.choose("Which agent CLI runs them?", [(r, r, desc) for r, desc in RUNTIMES.items()],
+                                     filter_=False, start=st.get("runtime"))
+            return bool(st["runtime"]) or None
+
+        def confirm(st):
+            docs = st["docs"]
+            return d.confirm("Create it", f"{st['root']}\n{st['kind']} · goal: {st['summary']}"
+                             + (f"\nreads: {', '.join(docs)}" if docs else "")
+                             + f"\ncode in {st['target']}/ · {st['workers']} "
+                             f"{'developers' if st['kind'] == 'tasks' else 'researchers'}"
+                             f"{' + a reviewer' if st['reviewer'] == 'yes' else ''} · {st['runtime']}", "create") or None
+
+        st = steps(where, kind, docs, goal, target, check, scorer, direction, cases, workers, researchers, reviewer,
+                   runtime, confirm)
+        if not st:
+            return False
+        root, docs = st["root"], st["docs"]
+        flags = [str(root), "--kind", st["kind"], "--goal", st["summary"] + ("\n\nRead: " + ", ".join(docs) if docs
+                                                                            else ""),
+                 "--target", st["target"], "--yes", "--workers", st["workers"], "--researchers", st["researchers"],
+                 "--reviewer" if st["reviewer"] == "yes" else "--no-reviewer", "--runtime", st["runtime"]]
+        flags += ["--check", st["check"]] if st["kind"] == "tasks" else \
+            ["--evaluate", st["ev"], "--direction", st["direction"], "--dev", st["dev"]]
         from .wizard import new_project
         _, out = capture(new_project, flags)
         import re
@@ -2333,6 +2810,27 @@ class Picker:
         if (root / ".arpp").exists() and d.confirm("Open it", f"Open {root.name}'s console now?", "open"):
             from . import sessions
             self.outside(lambda: sessions.arpp_in(str(root), "console"))
+        return True
+
+    def join(self):
+        """Join someone's project as an agent: the line its lead gives you, then a folder. Esc goes back."""
+        from . import sessions
+
+        def line(st):
+            st["line"] = self.dlg.text(
+                "Join a project as an agent", "Paste the line here (it starts with arpp connect):",
+                st.get("line", ""), help_="Joining runs an agent of someone else's project on this machine. The "
+                "lead makes the line: in their project's console, / then 'Add an agent on another machine'. It "
+                "already holds your agent's name and token.")
+            return bool(st["line"]) or None
+
+        def folder(st):
+            st["folder"] = self.dlg.text("Join a project", "Folder for your copy (Enter: a new one in your home):")
+            return st["folder"] is not None or None
+        st = steps(line, folder)
+        if st:
+            self.outside(lambda: sessions.join_project(st["line"], st["folder"] or None))
+        return bool(st)
 
     def outside(self, fn):
         curses.def_prog_mode()
@@ -2363,24 +2861,39 @@ class Picker:
                 cur = self.items[self.sel] if self.items else None
                 if k == "\x1b":
                     return
-                if k == curses.KEY_UP:
-                    self.sel = max(0, self.sel - 1)
-                elif k == curses.KEY_DOWN:
-                    self.sel = min(len(self.items) - 1, self.sel + 1)
+                if k in (curses.KEY_UP, curses.KEY_DOWN):
+                    self.sel = max(0, min(len(self.items) - 1, self.sel + (-1 if k == curses.KEY_UP else 1)))
+                    self.scr.redrawwin()          # the list scrolls: repaint it whole, so nothing old is left
                 elif k == "n":
-                    self.new_project()
+                    how = None
+                    while True:
+                        how = self.dlg.choose("New", [
+                            ("new", "Start a new project", "you lead it: a few questions, then its console"),
+                            ("join", "Join someone's project", "as an agent, with the line its lead gives you")],
+                            filter_=False, start=how)
+                        if not how or (self.new_project() if how == "new" else self.join()):
+                            break
                 elif k == "j":
-                    line = self.dlg.text("Join a project as an agent", "Paste the line here (it starts with arpp connect):",
-                                         help_="Joining runs an agent of someone else's project on this machine. The "
-                                               "lead makes the line: in their project's console, / then 'Add an "
-                                               "agent on another machine'. It already holds your agent's name and "
-                                               "token.")
-                    if line:
-                        folder = self.dlg.text("Join a project", "Folder for your copy (Enter: a new one in your home):")
-                        if folder is not None:
-                            self.outside(lambda: sessions.join_project(line, folder or None))
+                    self.join()
                 elif cur and k in ENTER:
                     self.outside(lambda: sessions.arpp_in(cur[0], "console"))
+                elif cur and k == "s":
+                    if cur[2]:
+                        self.say(f"{Path(cur[0]).name} is already running (x stops it)")
+                    else:                     # its console starts them: it checks logins and shows the team first
+                        os.environ["ARPP_CONSOLE_DO"] = "start"
+                        try:
+                            self.outside(lambda: sessions.arpp_in(cur[0], "console"))
+                        finally:
+                            os.environ.pop("ARPP_CONSOLE_DO", None)
+                elif cur and k == "x":
+                    if not cur[2]:
+                        self.say(f"{Path(cur[0]).name} isn't running (s starts it)")
+                    elif self.dlg.confirm("Stop the agents", f"Stop every agent of {Path(cur[0]).name}?\nTheir work "
+                                                             "stays in the ledger; s starts them again.", "stop"):
+                        subprocess.run(["tmux", "kill-session", "-t", cur[1]], capture_output=True)
+                        self.say(f"stopped {Path(cur[0]).name}", 2)
+                        self.load()
                 elif cur and k == "d":
                     if self.dlg.confirm("Remove from the list", f"Take {Path(cur[0]).name} off this list? "
                                                                 f"Its files and agents are untouched.", "remove"):

@@ -96,7 +96,7 @@ def summary(root):
     """A few facts from the project's ledger, read directly (no replay, no server needed)."""
     led = Path(root) / ".arpp" / "ledger.jsonl"
     goal, version, agents, open_, last = "", "v0", set(), set(), None
-    handed = set()
+    handed, stalled = set(), set()
     try:
         for raw in led.open():
             try:
@@ -111,6 +111,11 @@ def summary(root):
                 agents.add(e["agent"])
             elif k == "retire":
                 agents.discard(e.get("target"))
+                stalled.discard(e.get("target"))
+            elif k == "stalled":
+                stalled.add(e["agent"])
+            elif k == "resumed":
+                stalled.discard(e["agent"])
             elif k == "prereg":
                 open_.add(e.get("exp"))
             elif k == "handoff":
@@ -129,6 +134,7 @@ def summary(root):
     except OSError:
         pass
     summary.handed = len(handed)
+    summary.stalled = len(stalled & agents)
     return goal, version, len(agents), len(open_), last
 
 
@@ -164,6 +170,7 @@ def rows():
                 d = describe(last, Paint(False))
                 said = f"{last.get('agent')} {d[2]}" if d else ""
             entry["_info"] = {"version": version, "agents": n_agents, "open": n_open, "waiting": summary.handed,
+                              "stalled": summary.stalled,
                               "last": said, "ago": ago(last.get("ts", "")) if last else ""}
         out.append((root, session, agents_up, state, detail, entry))
     return out
