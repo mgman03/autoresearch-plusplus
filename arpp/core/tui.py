@@ -230,6 +230,34 @@ BACKSPACE = (curses.KEY_BACKSPACE, "\x7f", "\b")
 
 # ---------------------------------------------------------------- dialogs
 
+def gap_text(delta):
+    s = delta.total_seconds()
+    span = f"{s / 3600:.0f}h" if s < 86400 else f"{s / 86400:.0f}d"
+    return f"· · ·  {span} later"
+
+
+QUIET_KINDS = {"join", "connected", "rebase", "read", "assign", "spawn", "eval_start", "resumed", "idea"}
+
+
+def feed_weight(ev, color):
+    """("loud" | "normal" | "quiet", curses attributes) for a feed line: what matters most stands out,
+    bookkeeping steps back."""
+    k = ev["kind"]
+    if k == "accept":
+        return "loud", curses.color_pair(3) | curses.A_BOLD | curses.A_REVERSE
+    if k == "stalled":
+        return "loud", curses.color_pair(1) | curses.A_BOLD | curses.A_REVERSE
+    if k in ("lease", "succession") or (k == "msg" and ev["agent"] == "human"):
+        return "normal", curses.color_pair(3) | curses.A_BOLD
+    if k == "reject" or (k == "review" and ev.get("verdict") == "changes"):
+        return "normal", curses.color_pair(1)
+    if k == "handoff":
+        return "normal", curses.color_pair(6) | curses.A_BOLD
+    if k in QUIET_KINDS or k == "msg" or color == 2:
+        return "quiet", curses.color_pair(DIM_PAIR)
+    return "normal", 0
+
+
 def log_error():
     """The traceback of an error the console survived, for a bug report."""
     import traceback
@@ -1258,10 +1286,9 @@ class Console:
             y += 1
         # the dancer gets a column on the right of everything below the team, when it fits
         from . import dancer
-        look = dancer.size_for(bottom - y - 1, w - 90) if (curses.COLORS >= 256 and self.cfg.get(
-            "console", {}).get("dancer", True)) else None
-        dance = look is not None
-        dw, dh = dancer.SIZES[look] if dance else (0, 0)
+        dance = (curses.COLORS >= 256 and self.cfg.get("console", {}).get("dancer", True)
+                 and dancer.fits(bottom - y - 1, w - 90))
+        dw, dh = (dancer.WIDTH, dancer.HEIGHT) if dance else (0, 0)
         right = w - (dw + 3 if dance else 0)      # where text below stops
         # PROGRESS
         prog = self.progress(w)
@@ -1293,11 +1320,16 @@ class Console:
         fy = y + 1
         from .util import parse_iso
         rows = []
+        last_ts = None
         for ev, (sym, color, text) in self.feed_rows():
             try:
-                when = parse_iso(ev["ts"]).astimezone().strftime("%H:%M")
+                stamp = parse_iso(ev["ts"]).astimezone()
+                when = stamp.strftime("%H:%M")
             except (KeyError, ValueError):
-                when = "--:--"
+                stamp, when = None, "--:--"
+            if stamp and last_ts and (stamp - last_ts).total_seconds() > 1800:   # a long pause: say so
+                rows.append((None, "", 0, "", gap_text(stamp - last_ts)))
+            last_ts = stamp or last_ts
             rows.append((ev, sym, color, when, text))
         space = bottom - fy
         text_w = right - 21
@@ -1306,22 +1338,26 @@ class Console:
         prev_when, prev_agent = None, None
         for i, (ev, sym, color, when, text) in enumerate(rows[start:start + space]):
             yy = fy + i
+            if ev is None:                        # the pause divider
+                sc.put(yy, 8, text, curses.color_pair(DIM_PAIR))
+                prev_when = prev_agent = None
+                continue
             if when != prev_when:
                 sc.put(yy, 1, when, curses.color_pair(DIM_PAIR))
             if ev["agent"] != prev_agent or when != prev_when:
                 sc.put(yy, 8, ev["agent"], curses.color_pair(agent_pair(ev["agent"])) | curses.A_BOLD, 9)
             prev_when, prev_agent = when, ev["agent"]
             pair = ANSI.get(color, 0)
-            sc.put(yy, 18, sym or " ", (curses.color_pair(pair) if pair else 0) | curses.A_BOLD)
-            attr = curses.color_pair(3) | curses.A_BOLD if ev["kind"] == "accept" else (
-                curses.color_pair(DIM_PAIR) if color == 2 else 0)
-            sc.put(yy, 20, clip(text, text_w), attr, text_w)
-        if dance and self.data.agents_up:        # a little pixel dancer, while the agents work
-            dancer.draw(sc.put, bottom - dh, w - dw - 2, look)
-            sc.put(bottom - 1 - dh, w - dw - 2, "♪" if int(time.time() * 3) % 2 else " ♫",
-                   curses.color_pair(ACCENT) | curses.A_BOLD)
-        elif dance:                               # and asleep while they don't
-            dancer.sleep(sc.put, bottom - dh, w - dw - 2, look, curses.color_pair(DIM_PAIR))
+            level, attr = feed_weight(ev, color)
+            sc.put(yy, 18, sym or " ", (curses.color_pair(pair) if pair else 0) | curses.A_BOLD
+                   | (curses.A_DIM if level == "quiet" else 0))
+            if level == "loud":                   # the line stands out: a coloured band behind it
+                sc.put(yy, 20, " " + clip(text, text_w - 2) + " ", attr)
+            else:
+                sc.put(yy, 20, clip(text, text_w), attr, text_w)
+        if dance:                                 # a little pixel dancer: dancing while the agents work
+            dancer.show(sc.put, bottom - dh, w - dw - 2, self.data.agents_up, curses.color_pair(ACCENT),
+                        curses.color_pair(DIM_PAIR))
         if self.feed_off:
             sc.put(bottom - 1, w - 24, " PgDn: newer below ", curses.color_pair(KEY))
         # status and footer
