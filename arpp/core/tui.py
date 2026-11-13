@@ -230,6 +230,16 @@ BACKSPACE = (curses.KEY_BACKSPACE, "\x7f", "\b")
 
 # ---------------------------------------------------------------- dialogs
 
+def log_error():
+    """The traceback of an error the console survived, for a bug report."""
+    import traceback
+    from .paths import HOME
+    with contextlib.suppress(OSError):
+        HOME.mkdir(parents=True, exist_ok=True)
+        with open(HOME / "console-errors.log", "a") as f:
+            f.write(time.strftime("── %Y-%m-%d %H:%M:%S\n") + traceback.format_exc() + "\n")
+
+
 def clip(text, width):
     """text cut to width, with … where it was cut."""
     return text if len(text) <= width else text[:max(0, width - 1)] + "…"
@@ -1251,9 +1261,11 @@ class Console:
             y += 1
         # the dancer gets a column on the right of everything below the team, when it fits
         from . import dancer
-        dance = (w >= 100 and bottom - y >= dancer.HEIGHT + 1 and curses.COLORS >= 256
-                 and self.cfg.get("console", {}).get("dancer", True))
-        right = w - (dancer.WIDTH + 3 if dance else 0)  # where text below stops
+        look = dancer.size_for(bottom - y - 1, w - 90) if (curses.COLORS >= 256 and self.cfg.get(
+            "console", {}).get("dancer", True)) else None
+        dance = look is not None
+        dw, dh = dancer.SIZES[look] if dance else (0, 0)
+        right = w - (dw + 3 if dance else 0)      # where text below stops
         # PROGRESS
         prog = self.progress(w)
         if prog:
@@ -1308,11 +1320,11 @@ class Console:
                 curses.color_pair(DIM_PAIR) if color == 2 else 0)
             sc.put(yy, 20, clip(text, text_w), attr, text_w)
         if dance and self.data.agents_up:        # a little pixel dancer, while the agents work
-            dancer.draw(sc.put, bottom - dancer.HEIGHT, w - dancer.WIDTH - 2)
-            sc.put(bottom - 1 - dancer.HEIGHT, w - dancer.WIDTH - 2, "♪" if int(time.time() * 3) % 2 else " ♫",
+            dancer.draw(sc.put, bottom - dh, w - dw - 2, look)
+            sc.put(bottom - 1 - dh, w - dw - 2, "♪" if int(time.time() * 3) % 2 else " ♫",
                    curses.color_pair(ACCENT) | curses.A_BOLD)
         elif dance:                               # and asleep while they don't
-            dancer.sleep(sc.put, bottom - dancer.HEIGHT, w - dancer.WIDTH - 2, curses.color_pair(DIM_PAIR))
+            dancer.sleep(sc.put, bottom - dh, w - dw - 2, look, curses.color_pair(DIM_PAIR))
         if self.feed_off:
             sc.put(bottom - 1, w - 24, " PgDn: newer below ", curses.color_pair(KEY))
         # status and footer
@@ -2609,7 +2621,8 @@ class Console:
             except KeyboardInterrupt:
                 return
             except Exception as e:        # never end on a bug: show it (even when drawing failed) and go on
-                self.say(f"error: {type(e).__name__}: {e}", 1)
+                self.say(f"error: {type(e).__name__}: {e} (details: ~/.arpp/console-errors.log)", 1)
+                log_error()
                 with contextlib.suppress(Exception):
                     h, w = self.sc.size
                     self.sc.put(h - 2, 1, " " * (w - 2))
