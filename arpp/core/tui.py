@@ -2013,13 +2013,22 @@ class Console:
         self.data.slow_refresh(force=True)
 
     def add_agent(self):
-        """Name → role → CLI → model → sign-in. Esc goes back one step (from the first, it cancels)."""
-        import re
+        """Name → role → CLI → model → sign-in → session style. Esc goes back one step (from the first, it
+        cancels). The session style comes last, and only when the CLI has both kinds of runtime."""
         from .paths import CONFIG
         roles = self.cfg["roles"]
 
+        from .models import session_kind
+        runtimes = self.cfg["runtimes"]
+
         def tool(st):
-            return clis.tool_of(self.cfg["runtimes"].get(st["runtime"], ""))
+            return st["tool"]
+
+        def runtimes_of(name):
+            """[(runtime, kind)] that run this CLI ("nothing" = the ones that run no model)."""
+            return [(r, session_kind(r, cmd)) for r, cmd in runtimes.items()
+                    if (clis.tool_of(cmd) if name != "nothing" else "") == name or (name == "nothing"
+                                                                                   and runs_nothing(cmd))]
 
         def ask_name(st):
             st["name"] = self.dlg.text("Add an agent", "Its name (one word):", st.get("name", ""),
@@ -2038,20 +2047,22 @@ class Console:
             return bool(st["role"]) or None
 
         def ask_cli(st):
-            opts = []
-            for r, cmd in self.cfg["runtimes"].items():
-                m = re.search(r"(?:--model[ =]|(?<!\S)-m )(\S+)", cmd)
-                opts.append((r, r, (cmd.split() or ["?"])[0] + (f", {m.group(1)}" if m else "")
-                             + f": {runtime_kind(r, cmd)}"))
-            st["runtime"] = self.dlg.choose(f"Which CLI runs {st['name']}", opts, filter_=False,
-                                            start=st.get("runtime") or next(
-                                                (x.get("runtime") for x in self.cfg["agents"]), None),
-                                            help_=f"{st['name']} runs this CLI in its own tmux window. The model and "
-                                                  f"how it signs in come next. (These are [runtimes] in arpp.toml.)")
-            return bool(st["runtime"]) or None
+            tools = []
+            for cmd in runtimes.values():
+                name = "nothing" if runs_nothing(cmd) else clis.tool_of(cmd)
+                if name not in tools:
+                    tools.append(name)
+            labels = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI",
+                      "nothing": "nothing (manual): it prints its prompt, to try arpp for free"}
+            st["tool"] = self.dlg.choose(f"Which CLI runs {st['name']}", [
+                (n, n if n != "nothing" else "manual", labels.get(n, n)) for n in tools], filter_=False,
+                start=st.get("tool") or "claude",
+                help_=f"{st['name']} runs it in its own tmux window. Next: the model, how it signs in, and how its "
+                      f"sessions run.")
+            return bool(st["tool"]) or None
 
         def ask_model(st):
-            if tool(st) in NOTHING:
+            if tool(st) == "nothing":
                 st["model"] = ""
                 return "skip"
             model = self.pick_model(st["name"], tool(st), st.get("model", ""))
@@ -2061,12 +2072,27 @@ class Console:
             return True
 
         def ask_auth(st):
-            if tool(st) in NOTHING:
+            if tool(st) == "nothing":
                 st["auth"] = "login"
                 return "skip"
             st["auth"] = self.choose_auth(st["name"], tool(st), st.get("auth", "login"))
             return bool(st["auth"]) or None
-        a = steps(ask_name, ask_role, ask_cli, ask_model, ask_auth)
+
+        def ask_session(st):
+            options = runtimes_of(tool(st))
+            if len(options) == 1:
+                st["runtime"] = options[0][0]
+                return "skip"
+            text = {"fresh": ("A fresh session per task", "recommended"), "interactive": ("One long session", "")}
+            st["runtime"] = self.dlg.choose(f"How {st['name']}'s sessions run", [
+                (r, *text.get(kind, (r, kind))) for r, kind in sorted(options, key=lambda o: o[1] != "fresh")],
+                filter_=False, start=st.get("runtime"),
+                help_="Fresh: each task gets a new session, which ends when the task is done; the next one starts "
+                      "by itself. Its context stays small and it never waits for you.\n"
+                      "One long session: keeps everything in one conversation, and may stop to ask you something "
+                      "in its window.")
+            return bool(st["runtime"]) or None
+        a = steps(ask_name, ask_role, ask_cli, ask_model, ask_auth, ask_session)
         if not a:
             return
         name, role, runtime, model = a["name"], a["role"], a["runtime"], a["model"]
@@ -2094,9 +2120,8 @@ class Console:
         if not choices(tool):
             opts += [("=type", "type a model id", f"passed to {tool}")]
         pick = self.dlg.choose(f"{who}: which model?", opts, start=current or "=default", new="use model id",
-                               help_="Best first: Terminal-Bench 4.0 score, then the cost of one benchmark task "
-                                     "(Vals AI, the same harness for all: compare them, they aren't your bill). "
-                                     "Type to filter, or type any model id the CLI takes.")
+                               help_="Best first. Score: Terminal-Bench 4.0; cost: per benchmark task (Vals AI), "
+                                     "to compare models, not your bill. Type to filter, or any model id.")
         if pick is None:
             return None
         if pick == "=type":
