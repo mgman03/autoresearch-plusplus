@@ -727,6 +727,50 @@ class Dialogs:
             elif isinstance(k, str) and k.isprintable():
                 query, sel = query + k, 0
 
+    def ticks(self, title, items, preselect=None, help_="", yes="ok"):
+        """A checklist: items [(value, label, note)], all ticked unless `preselect` says otherwise.
+        Space ticks, a ticks all or none, Enter is done (→ [values]), Esc goes back (→ None)."""
+        chosen = {v for v, _, _ in items} if preselect is None else set(preselect)
+        sel = 0
+
+        def draw():
+            width = min(self.sc.size[1] - 10, max(56, len(title) + 6, *(len(lbl) + len(note) + 12
+                                                                         for _, lbl, note in items)))
+            helps = wrap(help_, width) if help_ else []
+            top, left, _, w = self.sc.box(len(helps) + len(items) + 3, width, title)
+            attr = curses.color_pair(BOX)
+            y = top
+            for ln in helps:
+                self.sc.put(y, left, ln, curses.color_pair(BOX_DIM), w)
+                y += 1
+            y += 1 if helps else 0
+            for i, (v, lbl, note) in enumerate(items):
+                on = i == sel
+                a = curses.color_pair(SEL) if on else attr
+                self.sc.put(y + i, left, " " * w, a)
+                x = self.sc.put(y + i, left, ("[x] " if v in chosen else "[ ] "), a | curses.A_BOLD)
+                x = self.sc.put(y + i, x, lbl, a | (curses.A_BOLD if v in chosen else 0), w - x + left)
+                if note:
+                    self.sc.put(y + i, x + 2, note, a if on else curses.color_pair(BOX_DIM), left + w - x - 2)
+            y += len(items) + 1
+            x = self.sc.put(y, left, f" Enter {yes} ", curses.color_pair(BAR) | curses.A_BOLD)
+            self.sc.put(y, x + 2, f"{len(chosen)} of {len(items)} ticked · Space ticks · a all/none · Esc back",
+                        curses.color_pair(BOX_DIM), left + w - x - 2)
+            return None
+        for k in self._wait(draw):
+            if k == "\x1b":
+                return None
+            if k in ENTER:
+                return [v for v, _, _ in items if v in chosen]
+            if k == " " and items:
+                chosen.symmetric_difference_update({items[sel][0]})
+            elif k == "a":
+                chosen = set() if len(chosen) == len(items) else {v for v, _, _ in items}
+            elif k == curses.KEY_UP:
+                sel = max(0, sel - 1)
+            elif k == curses.KEY_DOWN:
+                sel = min(len(items) - 1, sel + 1)
+
     def table(self, title, intro, header, rows, notes="", yes="yes"):
         """Confirm, showing rows in aligned columns. rows: [[(text, colour pair), ...]]. → True / False."""
         def draw():
@@ -1366,7 +1410,9 @@ class Console:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
         running = self.data.agents_up
-        sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit() + "s"), ("x" if running else "s", "stop" if running else "start"),
+        some_stopped = any(agent_window(n) not in self.data.windows for n in self.team())
+        sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit() + "s")] + ([("s", "start")] if some_stopped else [])
+                + ([("x", "stop")] if running else []) + [
                            ("m", "manual" if auto else "auto"), ("f", "feed"), ("/", "more"),
                            ("?", "help"), ("Esc", "quit")])
         with contextlib.suppress(curses.error):
@@ -2046,16 +2092,19 @@ class Console:
             self.act("post", "--as", self.me or self.holder(), "post", msg)
 
     def start_agents(self):
-        if self.data.agents_up:
-            self.say("the agents are already running (x stops them)")
-            return
         from .paths import ROOT, tmux_session_for
-        roster = [a["name"] for a in self.cfg["agents"]]
+        roster = [a["name"] for a in self.cfg["agents"] if agent_window(a["name"]) not in self.data.windows
+                  and a["name"] in (self.data.s or {}).get("agents", {})
+                  and not self.data.s["agents"][a["name"]]["retired"]]
         if not roster:
-            self.say("nobody to start: a adds an agent", 1)
+            self.say("every agent here is already running (x stops them)" if self.cfg["agents"] else
+                     "nobody to start: / adds an agent", 1)
             return
-        if not self.logins_ok(roster):
-            return
+        if len(roster) > 1:
+            roster = self.dlg.ticks("Which agents start?", [(n, n, runtime_label(self.cfg, n)) for n in roster],
+                                    help_="All of them, unless you untick some.", yes="next")
+            if not roster:
+                return
         rows, interactive = [], False
         for n in roster:
             runtime, _, command, how = runtime_of(self.cfg, n)
@@ -2076,7 +2125,7 @@ class Console:
                          (session, BOX_DIM), login])
         rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
         n_real = sum(1 for r in rows if r[4][0] != "runs nothing")
-        if not self.dlg.table(f"Start {len(roster)} agents", f"Each agent runs its own CLI in its own window of tmux "
+        if not self.dlg.table(f"Start {len(roster)} agent{'s' if len(roster) > 1 else ''}", f"Each agent runs its own CLI in its own window of tmux "
                               f"session {tmux_session_for(ROOT)}, as you: with your login of that CLI, or an API key. "
                               f"{n_real} of them run a model; they pick up where they left off.",
                               [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SESSION", 0), ("SIGN-IN", 0)], rows,
@@ -2086,7 +2135,7 @@ class Console:
         self.say("starting the agents ...")
         self.draw()
         self.scr.refresh()
-        self.act("start", "launch", "--loop")
+        self.act("start", "launch", "--loop", "--only", *roster)
 
     def logins_ok(self, names):
         """Every agent here can sign in (its CLI is installed and logged in, or it has its API key), or the
@@ -2197,14 +2246,26 @@ class Console:
 
     def stop_agents(self):
         from .commands.console import stop_agents
-        if not self.data.agents_up:
+        from .paths import ROOT, tmux_session_for
+        running = [n for n in self.team() if agent_window(n) in self.data.windows]
+        if not running:
             self.say("no agents are running here", 1)
             return
-        if not self.dlg.confirm("Stop the agents", "Stop every agent of this project on this machine?\n"
-                                                   "Their work stays in the ledger; s starts them again.", "stop"):
+        pick = self.dlg.ticks("Which agents stop?", [(n, n, runtime_label(self.cfg, n)) for n in running],
+                              help_="All of them, unless you untick some. Their work stays in the ledger; s starts "
+                                    "them again.", yes="stop") if len(running) > 1 else (
+            running if self.dlg.confirm("Stop the agent", f"Stop {running[0]}? Its work stays in the ledger.",
+                                        "stop") else None)
+        if not pick:
             return
-        _, out = capture(stop_agents)
-        self.say(out.strip().splitlines()[0] if out.strip() else "stopped", 2)
+        if len(pick) == len(running):             # all of them: the whole session, as before
+            _, out = capture(stop_agents)
+            self.say(out.strip().splitlines()[0] if out.strip() else "stopped", 2)
+        else:
+            for n in pick:
+                subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(n)}"],
+                               capture_output=True)
+            self.say(f"stopped {', '.join(pick)}", 2)
         self.data.slow_refresh(force=True)
 
     def add_agent(self):

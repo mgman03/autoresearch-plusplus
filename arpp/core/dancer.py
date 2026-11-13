@@ -63,7 +63,7 @@ BAT = [                           # top to bottom as it hangs: the handle, then 
 ]
 STEPS = [("down", 0, 0), ("left", -1, 1), ("up", 0, 0), ("right", 1, 1),
          ("down", 0, 0), ("right", 1, 1), ("up", 0, 0), ("left", -1, 1)]
-WIDTH, HEIGHT = 22, 12            # the area, in character cells: wide enough to lie down in
+WIDTH, HEIGHT = 24, 12            # the area, in character cells: wide enough to lie down in
 TRANSITION = 1.6                  # seconds to fall asleep or to wake up
 _pairs = {}
 _state = {"awake": None, "since": 0.0}
@@ -119,8 +119,18 @@ def lying(radius=0):
     rows = [[up[j][w - 1 - i] for j in range(len(up))] for i in range(w)]   # a quarter turn, head left
     while rows and all(c == "." for c in rows[0]):
         rows.pop(0)
+    # the bat under his head, running from above it to below it: drawn behind, so its ends peek out
+    rows = [["."] * 2 + r for r in rows]
+    rows = [["."] * len(rows[0])] + rows + [["."] * len(rows[0]), ["."] * len(rows[0])]
+    head = [i for i, r in enumerate(rows) if any(c in "WLg" for c in r[2:9])]
+    pillow = ["g"] + ["T"] * (head[-1] - head[0] + 2) + ["W", "W", "W", "g"]
+    for i, ch in enumerate(pillow):
+        r = head[0] - 1 + i
+        if 0 <= r < len(rows):
+            for c in (1, 2, 3):
+                if rows[r][c] == ".":
+                    rows[r][c] = ch if c != 1 or ch not in "T" else "g"
     width = len(rows[0])
-    rows.append(list("gTTTTTTTTTgWWWW".ljust(width, ".")))
     ny = next(i for i, r in enumerate(rows) if "w" in r)                   # his nose, after the turn
     nx = rows[ny].index("w")
     top_pad = 4
