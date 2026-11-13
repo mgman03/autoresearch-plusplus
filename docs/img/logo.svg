@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>arpp</title>
+  <!-- Several agents (dots) feed one shared ledger (the stack); the newest accepted entry is orange. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A2B3D"/>
+      <stop offset="1" stop-color="#1B1C28"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="27.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  <!-- the paths from the agents into the ledger -->
+  <g fill="none" stroke-width="3.5" stroke-linecap="round" stroke-opacity="0.9">
+    <path d="M34 36 C 52 36, 52 52, 66 52" stroke="#8BD5CA"/>
+    <path d="M34 64 L 66 64" stroke="#C6A0F6"/>
+    <path d="M34 92 C 52 92, 52 76, 66 76" stroke="#8AADF4"/>
+  </g>
+  <!-- the agents -->
+  <circle cx="30" cy="36" r="8" fill="#8BD5CA"/>
+  <circle cx="30" cy="64" r="8" fill="#C6A0F6"/>
+  <circle cx="30" cy="92" r="8" fill="#8AADF4"/>
+  <!-- the ledger: one entry after another, the newest on top -->
+  <rect x="66" y="30" width="40" height="12" rx="6" fill="#FF8700"/>
+  <rect x="66" y="46" width="40" height="12" rx="6" fill="#DCDEE6" fill-opacity="0.92"/>
+  <rect x="66" y="62" width="40" height="12" rx="6" fill="#DCDEE6" fill-opacity="0.62"/>
+  <rect x="66" y="78" width="40" height="12" rx="6" fill="#DCDEE6" fill-opacity="0.38"/>
+  <rect x="66" y="94" width="40" height="12" rx="6" fill="#DCDEE6" fill-opacity="0.2"/>
+</svg>
