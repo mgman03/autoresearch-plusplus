@@ -112,3 +112,22 @@ class DialogFlows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Dancers(unittest.TestCase):
+    def test_layout_by_crew(self):
+        from arpp.core import dancer
+        self.assertEqual(dancer.area(["claude"], 100, 20), (dancer.WIDTH, "solo"))
+        self.assertEqual(dancer.area(["claude", "codex", "gemini"], 100, 20), (45, "line"))
+        self.assertEqual(dancer.area(["claude"] * 6, 100, 20)[1], "club")
+        self.assertIsNone(dancer.area(["claude"], 10, 20))
+
+    def test_club_draws_within_its_area(self):
+        from unittest import mock
+        from arpp.core import dancer
+        cells = []
+        with mock.patch.object(dancer, "pair", lambda *a, **k: 0):
+            dancer._club(lambda y, x, s, a=0: cells.append((y, x, s)), 0, 0, 40,
+                         ["claude", "codex", "gemini", None, "claude", "codex"], 10.2, 60, 0)
+        self.assertTrue(cells)
+        self.assertTrue(all(0 <= y < dancer.HEIGHT and 0 <= x and x + len(s) <= 40 for y, x, s in cells))

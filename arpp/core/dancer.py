@@ -63,6 +63,15 @@ BAT = [                           # top to bottom as it hangs: the handle, then 
 ]
 STEPS = [("down", 0, 0), ("left", -1, 1), ("up", 0, 0), ("right", 1, 1),
          ("down", 0, 0), ("right", 1, 1), ("up", 0, 0), ("left", -1, 1)]
+# each AI's uniform: colours that replace the collar and skirt (N, n), the bow (R) and the stripe (C)
+OUTFITS = {
+    "claude": {"N": 130, "n": 94, "R": 223, "C": 223},      # terracotta, a cream bow
+    "codex": {"N": 236, "n": 234, "R": 36, "C": 250},       # black, a teal bow
+    "gemini": {"N": 61, "n": 55, "R": 141, "C": 153},       # blue-violet
+}
+MINI = [".WWW.", "WWWWW", "WEWEW", "WWWWW", "WWmWW", "NNNNN", "NSSSN", "nnnnn", ".L.L.", ".K.K."]   # a crowd tung
+DISCO = [196, 226, 46, 51, 201, 208]
+CREW_WIDTH = 15                   # cells per dancer in a line-up (with his bat)
 WIDTH, HEIGHT = 24, 12            # the area, in character cells: wide enough to lie down in
 TRANSITION = 1.6                  # seconds to fall asleep or to wake up
 _pairs = {}
@@ -190,12 +199,13 @@ def pair(fg, bg, base, twin=False):
     return curses.color_pair(_pairs[key] + (1 if twin else 0))
 
 
-def _cells(put, y, x, rows, base):
+def _cells(put, y, x, rows, base, outfit=None):
     for r in range(0, len(rows), 2):
         top, bottom = rows[r], rows[r + 1] if r + 1 < len(rows) else "." * len(rows[r])
         last, twin = None, False
         for c in range(len(top)):
-            a, b = PALETTE.get(top[c]), PALETTE.get(bottom[c])
+            pal = {**PALETTE, **(outfit if isinstance(outfit, dict) else OUTFITS.get(outfit, {}))} if outfit else PALETTE
+            a, b = pal.get(top[c]), pal.get(bottom[c])
             if a is None and b is None:
                 last = None
                 continue
@@ -205,19 +215,113 @@ def _cells(put, y, x, rows, base):
             put(y + r // 2, x + c, ch, pair(fg, bg, base, twin))
 
 
-def _place(put, y, x, rows, base):
-    """At the bottom right of the WIDTH x HEIGHT area at (y, x). Returns the sprite's top-left cell."""
-    top, left = y + HEIGHT - (len(rows) + 1) // 2, x + WIDTH - len(rows[0])
-    _cells(put, top, left, rows, base)
+def _place(put, y, x, rows, base, width=WIDTH, outfit=None):
+    """At the bottom right of the width x HEIGHT area at (y, x). Returns the sprite's top-left cell."""
+    top, left = y + HEIGHT - (len(rows) + 1) // 2, x + width - len(rows[0])
+    _cells(put, top, left, rows, base, outfit)
     return top, left
 
 
-def show(put, y, x, awake, accent=0, dim=0, base=60, t=None):
-    """The dancer in the WIDTH x HEIGHT area at (y, x): dancing when `awake`, asleep when not, and the
-    way between when that just changed."""
+def _mirror(rows):
+    return [r[::-1] for r in rows]
+
+
+def area(crew, cols_free, rows_free):
+    """(width, mode) of the dancers' area for `crew` (one outfit per running agent): "solo", "line" (a
+    line-up, up to 4 that fit) or "club" (the main tung in front of a crowd); None if nothing fits."""
+    if rows_free < HEIGHT or cols_free < WIDTH:
+        return None
+    if len(crew) <= 1:
+        return WIDTH, "solo"
+    if len(crew) <= 4 and len(crew) * CREW_WIDTH <= cols_free:
+        return len(crew) * CREW_WIDTH, "line"
+    return (40 if cols_free >= 40 else WIDTH + 6), "club"
+
+
+def _line(put, y, x, crew, t, base):
+    """A synchronised line-up: two mirror each other, three do a wave, four alternate in pairs."""
+    beat = int(t * 3)
+    n = len(crew)
+    for i, outfit in enumerate(crew):
+        step, flip = beat, False
+        if n == 2:
+            flip = i == 1
+        elif n == 3:
+            step = beat + i                               # the wave
+        elif n == 4:
+            step = beat + (2 if i % 2 else 0)             # pairs on the off-beat
+        rows = frame(step)
+        if flip:
+            rows = _mirror(rows)
+        _place(put, y, x + i * CREW_WIDTH, rows, base, CREW_WIDTH, outfit)
+
+
+def _stamp(grid, top, left, rows, outfit=None):
+    """Paint sprite `rows` (palette letters; "." is see-through) onto `grid` (colours by pixel)."""
+    pal = {**PALETTE, **(outfit if isinstance(outfit, dict) else OUTFITS.get(outfit, {}))}
+    for r, line in enumerate(rows):
+        for c, ch in enumerate(line):
+            if ch != "." and 0 <= top + r < len(grid) and 0 <= left + c < len(grid[0]) and ch in pal:
+                grid[top + r][left + c] = pal[ch]
+
+
+def _render(put, y, x, grid, base):
+    """Draw a grid of colours (None: nothing), two pixels per cell."""
+    for r in range(0, len(grid), 2):
+        top, bottom = grid[r], grid[r + 1] if r + 1 < len(grid) else [None] * len(grid[r])
+        last, twin = None, False
+        for c, (a, b) in enumerate(zip(top, bottom)):
+            if a is None and b is None:
+                last = None
+                continue
+            ch, fg, bg = ("▀", a, -1) if b is None else ("▄", b, -1) if a is None else ("▀", a, b)
+            twin = not twin if (ch, fg, bg) == last else False
+            last = (ch, fg, bg)
+            put(y + r // 2, x + c, ch, pair(fg, bg, base, twin))
+
+
+def _club(put, y, x, width, crew, t, base, accent):
+    """The Tung nightclub: the club's front (flashing windows, a neon sign, spotlights on the roof), a
+    crowd of tungs at its door, and the main tung dancing on the pavement in front."""
+    beat = int(t * 3)
+    H = HEIGHT * 2
+    grid = [[None] * width for _ in range(H)]
+    door = width - 21
+    _stamp(grid, 6, 0, ["=" * (width - 2)], {"=": 90})                       # the roof's edge
+    _stamp(grid, 7, 0, ["#" * (width - 2)] * (H - 7), {"#": 54})             # the wall
+    for c in (3, door):                                                      # spotlights on the roof
+        _stamp(grid, 5, c, ["oo"], {"o": 230})
+    for i, c in enumerate(range(2, door - 4, 6)):                            # windows, each its own colour
+        light = DISCO[(beat + i) % len(DISCO)]
+        _stamp(grid, 10, c, ["fffff", "fLLLf", "fLLLf", "fffff"], {"f": 90, "L": light})
+    _stamp(grid, 14, door, ["DDDDDD"] + ["DddddD"] * (H - 15), {"D": 96, "d": 233})   # the door
+    crowd = crew[1:] or crew
+    for i, c in enumerate(range(1, door - 4, 6)):                            # the crowd, bobbing
+        _stamp(grid, H - len(MINI) - (i + beat) % 2, c, MINI, crowd[i % len(crowd)])
+    rows = frame(beat)                                                       # the main tung, in front
+    _stamp(grid, H - len(rows), width - len(rows[0]), rows, crew[0] if crew else None)
+    _render(put, y, x, grid, base)
+    for i, start in enumerate((3, door)):                                    # the spotlights' beams
+        lean = (-1, 0, 1, 0)[(beat + 2 * i) % 4]
+        for r in range(3):
+            c = start + (3 - r) * lean
+            if 0 <= c < width:
+                put(y + r, x + c, "╲" if lean < 0 else "╱" if lean > 0 else "│",
+                    pair(DISCO[(beat + i * 3) % len(DISCO)], -1, base))
+    sign = "♪ TUNG CLUB ♪"                                                   # the neon sign, flickering
+    put(y + 4, x + 2, sign, pair(DISCO[beat % 2 * 3 + 1], 54, base) | curses.A_BOLD)
+
+
+def show(put, y, x, awake, accent=0, dim=0, base=60, t=None, crew=None, width=WIDTH, mode="solo"):
+    """The dancers in the width x HEIGHT area at (y, x) (see area()): dancing when `awake`, asleep when
+    not, and the way between when that just changed. `crew`: one outfit per running agent."""
+    crew = crew or [None]
     if curses.COLORS < 256:
         return
     t = time.time() if t is None else t
+    if awake and crew[0]:
+        _state["outfit"] = crew[0]                      # he keeps his clothes on when he falls asleep
+    outfit = crew[0] if awake else _state.get("outfit") or crew[0]
     if _state["awake"] is None:                         # the first look: no transition
         _state.update(awake=awake, since=t - TRANSITION)
     elif _state["awake"] != awake:
@@ -225,22 +329,26 @@ def show(put, y, x, awake, accent=0, dim=0, base=60, t=None):
     p = (t - _state["since"]) / TRANSITION              # 0..1 through the change
     if awake and p < 1:                                 # waking: pops up from lying, a "!"
         rows = leaning(1 - p) if p > 0.25 else lying()
-        top, left = _place(put, y, x, rows, base)
+        top, left = _place(put, y, x, rows, base, width, outfit)
         put(top - 1, left + 6, "!", accent | curses.A_BOLD)
+    elif awake and mode == "line":
+        _line(put, y, x, crew, t, base)
+    elif awake and mode == "club":
+        _club(put, y, x, width, crew, t, base, accent)
     elif awake:
         rows = frame(int(t * 3))
-        top, left = _place(put, y, x, rows, base)
+        top, left = _place(put, y, x, rows, base, width, outfit)
         put(top, left, "♪" if int(t * 3) % 2 else "♫", accent | curses.A_BOLD)
     elif p < 1:                                         # falling asleep: a yawn, then tipping over
         if p < 0.35:
             rows = standing("up", head=YAWN, bat=False)
         else:
             rows = leaning((p - 0.35) / 0.65)
-        _place(put, y, x, rows, base)
+        _place(put, y, x, rows, base, width, outfit)
     else:
         radius = {0: 0, 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 0, 7: 0}[int(t * 2) % 8]
         rows = lying(radius)
-        top, left = _place(put, y, x, rows, base)
+        top, left = _place(put, y, x, rows, base, width, outfit)
         step = int(t * 1.5) % 4
         for i, (dy, dx, ch) in enumerate(((0, 9, "z"), (1, 11, "z"), (2, 13, "Z"))):
             if i < step:

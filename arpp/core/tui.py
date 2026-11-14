@@ -1219,6 +1219,13 @@ class Console:
         self.data.refresh(force=True)
 
     # ---- drawing
+    def caps(self, name):
+        from .permissions import caps_of
+        try:
+            return caps_of(self.data.s, self.cfg, name)
+        except Exception:                         # an agent that left the roster
+            return set()
+
     def team_status(self, name, running, remote):
         """(text, colour pair, bold) for an agent's row."""
         from .state import CLOSED
@@ -1227,9 +1234,23 @@ class Console:
             return "stalled: its CLI keeps exiting · Enter shows why", 1, True
         work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
         more = f"  +{len(work) - 1} more" if len(work) > 1 else ""
+        # what waits on it: handoffs it decides (the lead), or changes it hasn't reviewed (reviewers)
+        handed = sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"), key=lambda e: e["active"])
+        decide = [e["id"] for e in handed if e["handoffs"] and e["handoffs"][-1]["to"] == name]
+        review = [e["id"] for e in handed if e["agent"] != name and e["evals"] and "review" in self.caps(name)
+                  and not any(r["agent"] == name and r["rev"] == e["evals"][-1]["rev"] for r in e["reviews"])]
         if running or remote:
-            return (f"working on {work[0]}{more}", 0, False) if work else ("idle, waiting for work", DIM_PAIR, False)
-        return (f"stopped · {len(work)} open" if work else "stopped"), DIM_PAIR, False
+            if work:
+                return f"working on {work[0]}{more}", 0, False
+            if decide:
+                extra = f"  +{len(decide) - 1} more" if len(decide) > 1 else ""
+                return f"reviewing and deciding {decide[0]}{extra}", 0, False
+            if review:
+                extra = f"  +{len(review) - 1} more" if len(review) > 1 else ""
+                return f"reviewing {review[0]}{extra}", 0, False
+            return "idle, waiting for work", DIM_PAIR, False
+        waiting = [f"{len(work)} open"] * bool(work) + [f"{len(decide)} to decide"] * bool(decide)
+        return ("stopped · " + " · ".join(waiting) if waiting else "stopped"), DIM_PAIR, False
 
     def draw(self):
         from .paths import ROOT
@@ -1330,9 +1351,16 @@ class Console:
             y += 1
         # the dancer gets a column on the right of everything below the team, when it fits
         from . import dancer
-        dance = (curses.COLORS >= 256 and self.cfg.get("console", {}).get("dancer", True)
-                 and dancer.fits(bottom - y - 1, w - 90))
-        dw, dh = (dancer.WIDTH, dancer.HEIGHT) if dance else (0, 0)
+        from .models import tool_of
+        crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini"}.get(tool_of(runtime_of(self.cfg, n)[2]))
+                for n in s["agents"] if agent_window(n) in self.data.windows]   # one tung per running agent
+        if not crew and s["agents"]:              # asleep: dressed as the team's first agent
+            crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini"}.get(
+                tool_of(runtime_of(self.cfg, next(iter(s["agents"])))[2]))]
+        spot = (dancer.area(crew, w - 90, bottom - y - 1) if curses.COLORS >= 256
+                and self.cfg.get("console", {}).get("dancer", True) else None)
+        dance = spot is not None
+        dw, dh = (spot[0], dancer.HEIGHT) if dance else (0, 0)
         right = w - (dw + 3 if dance else 0)      # where text below stops
         # PROGRESS
         prog = self.progress(w)
@@ -1401,7 +1429,7 @@ class Console:
                 sc.put(yy, 20, clip(text, text_w), attr, text_w)
         if dance:                                 # a little pixel dancer: dancing while the agents work
             dancer.show(sc.put, bottom - dh, w - dw - 2, self.data.agents_up, curses.color_pair(ACCENT),
-                        curses.color_pair(DIM_PAIR))
+                        curses.color_pair(DIM_PAIR), crew=crew, width=dw, mode=spot[1])
         if self.feed_off:
             sc.put(bottom - 1, w - 24, " PgDn: newer below ", curses.color_pair(KEY))
         # status and footer
