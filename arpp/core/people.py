@@ -68,6 +68,55 @@ def invite(name, level):
     return token
 
 
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ"     # no 0/O, 1/I/L, U: easy to read out and type
+CODE_HOURS = 24
+
+
+def new_code():
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+    return f"{raw[:3]}-{raw[3:]}"
+
+
+def norm_code(code):
+    return "".join(c for c in (code or "").upper() if c in CODE_ALPHABET)
+
+
+def code_for(name):
+    """A short one-time code for person `name`'s invitation (`arpp connect CODE`): it is traded for their
+    token once, within CODE_HOURS. Returns the code."""
+    import time
+    p = people()
+    if name not in p:
+        raise Fail(f"nobody called {name} is invited")
+    token = invite(name, p[name]["level"])                  # a fresh token goes with the code
+    p = people()
+    code = new_code()
+    p[name]["pending"] = {"code": _digest(norm_code(code)), "token": token, "expires": time.time() + CODE_HOURS * 3600}
+    _save(p)
+    return code
+
+
+def waiting_codes():
+    import time
+    return any(v.get("pending", {}).get("expires", 0) > time.time() for v in people().values())
+
+
+def claim(code):
+    """The token an invitation code stands for (used up by this), or Fail."""
+    import time
+    digest = _digest(norm_code(code))
+    p = people()
+    for name, v in p.items():
+        pend = v.get("pending")
+        if pend and secrets.compare_digest(pend["code"], digest):
+            v.pop("pending")
+            _save(p)
+            if pend["expires"] < time.time():
+                raise Fail("that code has expired: ask for a new one")
+            return {"name": name, "token": pend["token"]}
+    raise Fail("no invitation with that code here")
+
+
 def remove(name):
     p = people()
     if p.pop(name, None) is None:

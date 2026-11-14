@@ -18,6 +18,7 @@ through git: [git] remote on the lead's side, or `--git` here (for example the l
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -213,12 +214,17 @@ def arpp_command():
 
 
 def cmd_connect(args):
-    """Set this directory up as a connected copy of the lead's project and start the agent."""
+    """Set this directory up as a connected copy of the lead's project and start the agent. Also takes an
+    invitation code alone (`arpp connect 4K7-QM2`, or CODE@HOST on another network)."""
+    project = None
+    if not args.token:
+        code, _, where = args.address.partition("@")
+        args.address, args.token, project = claim(code, where or None)
     address = local_address(args.address)
     d = Path(args.dir).expanduser().resolve() if args.dir else Path.cwd()
     from .paths import HOME as ARPP_HOME
     if not args.dir and any(d.iterdir()):         # never set up in a folder that holds other things
-        d = d / f"arpp-{args.address.rpartition(':')[0].split('.')[0].lower() or 'project'}"
+        d = d / f"arpp-{project or args.address.rpartition(':')[0].split('.')[0].lower() or 'project'}"
     if d in (Path.home().resolve(), ARPP_HOME.resolve()) or ARPP_HOME.resolve() in d.parents:
         raise Fail(f"not in {d}: pick a folder for the project (--dir PATH)")
     d.mkdir(parents=True, exist_ok=True)
@@ -227,9 +233,9 @@ def cmd_connect(args):
     try:
         socket.create_connection((host, int(port)), timeout=6).close()
     except (OSError, ValueError) as e:
-        raise Fail(f"can't reach the lead at {address} ({e}). Is its project open with other machines "
-                   f"allowed ([server] listen in its arpp.toml, set by 'Add an agent on another machine')? "
-                   f"Is a firewall in the way?") from None
+        raise Fail(f"can't reach the project at {address} ({e}). Its owner's arpp server isn't taking "
+                   f"other machines right now: ask them to invite you again (that starts it), or a firewall is "
+                   f"in the way.") from None
     (d / ".arpp").mkdir(parents=True, exist_ok=True)
     r = {"server": address, "token": args.token} | ({"git": args.git} if args.git else {})
     path = d / ".arpp" / "remote.json"
@@ -292,6 +298,115 @@ def enable_listen():
         text += '\n[server]\nlisten = "0.0.0.0:8766"\n'
     CONFIG.write_text(text)
     return True
+
+
+def listen_port(cfg):
+    listen = cfg["server"]["listen"]
+    return int(listen.rpartition(":")[2]) if listen else None
+
+
+def accepting(port, host="127.0.0.1"):
+    try:
+        socket.create_connection((host, port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def ensure_listening():
+    """After inviting someone or adding an agent elsewhere: [server] listen set, and a server running here
+    that takes connections on it (started, or restarted if it doesn't listen yet). Returns what it did."""
+    import time
+    from . import server
+    from .config import load_config
+    from .onboarding import tmux_open
+    from .paths import ARPP, tmux_session_for
+    changed = enable_listen()
+    cfg = load_config()
+    port = listen_port(cfg)
+    if server.running() and accepting(port):
+        return ""
+    did = "started"
+    if server.running():                        # running, but without the port: restart it
+        server.stop()
+        for _ in range(50):
+            if not server.running():
+                break
+            time.sleep(0.1)
+        did = "restarted"
+    tmux_open(tmux_session_for(ROOT), "server", f"cd {shlex.quote(str(ROOT))} && {ARPP} serve")
+    for _ in range(80):
+        if accepting(port):
+            return f"{did} arpp serve, taking other machines on port {port}" + (" (set in arpp.toml)" if changed else "")
+        time.sleep(0.1)
+    raise Fail(f"arpp serve didn't start listening on port {port}; see its window (tmux, window 'server')")
+
+
+def find_by_code(code, where=None, wait=2.5):
+    """[(host, port, project)] of arpp servers that may hold invitation `code`: `where` (HOST[:PORT]) if
+    given, else whoever answers on this network (and this machine)."""
+    import time
+    from .server import DISCOVERY_PORT
+    if where:
+        host, _, port = where.partition(":")
+        return [(local_address(f"{host}:{port or 8766}").rpartition(":")[0], int(port or 8766), host)]
+    from .paths import HOME
+    found = {}
+    for f in sorted((HOME / "listening").glob("*.json")):     # servers on this machine left a note
+        try:
+            note = json.loads(f.read_text())
+            if accepting(int(note["port"])):
+                found[("127.0.0.1", int(note["port"]))] = note.get("project", "")
+        except (OSError, ValueError, KeyError):
+            continue
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(0.3)
+    end = time.time() + wait
+    while time.time() < end:
+        for target in (("255.255.255.255", DISCOVERY_PORT), ("127.0.0.1", DISCOVERY_PORT)):
+            with contextlib.suppress(OSError):
+                s.sendto(b'{"arpp": "find"}', target)
+        try:
+            while True:
+                data, addr = s.recvfrom(512)
+                reply = json.loads(data)
+                if reply.get("arpp") == "here":
+                    found[(addr[0], int(reply["port"]))] = reply.get("project", "")
+        except (OSError, ValueError):
+            pass
+        if found:
+            break
+    s.close()
+    return [(h, p, name) for (h, p), name in found.items()]
+
+
+def claim(code, where=None):
+    """Trade an invitation code for (address, token, name), asking the servers find_by_code finds."""
+    from .people import norm_code
+    if len(norm_code(code)) != 6:
+        raise Fail(f"{code!r} isn't an invitation code (like 4K7-QM2)")
+    print("── looking for the project on this network ...", flush=True)
+    servers = find_by_code(code, where)
+    errors = []
+    for host, port, project in servers:
+        try:
+            with socket.create_connection((host, port), timeout=6) as sock:
+                f = sock.makefile("rwb")
+                f.write(json.dumps({"op": "claim", "code": code}).encode() + b"\n")
+                f.flush()
+                reply = json.loads(f.readline() or b"{}")
+        except (OSError, ValueError) as e:
+            errors.append(f"{host}:{port}: {e}")
+            continue
+        if reply.get("ok"):
+            print(f"── found {project or host} at {host}:{port}", flush=True)
+            return f"{host}:{port}", reply["result"]["token"], project or host
+        errors.append(f"{project or host}: {reply.get('error')}")
+    if not servers:
+        raise Fail("no arpp project on this network is waiting for an invitation code. On another network, add "
+                   "the owner's computer: arpp connect CODE@their-computer (they see its name with the code)")
+    raise Fail("that code didn't work: " + "; ".join(errors))
 
 
 def is_person(agent):

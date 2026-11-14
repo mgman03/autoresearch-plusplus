@@ -138,6 +138,34 @@ def ensure_remote_workspace(agent):
         fresh_workspace(workspace(agent), s["agents"][agent]["base"])
 
 
+def ensure_command():
+    """Run from a checkout (python3 arpp.py) with no `arpp` on PATH: put a small launcher in a folder on
+    PATH that this user can write (~/.local/bin, Homebrew's bin, ...), so `arpp` works from now on. Once,
+    for a person at a terminal, never inside an agent."""
+    import shutil
+    from .core.paths import HOME, TOOL
+    if shutil.which("arpp") or not sys.stdin.isatty() or os.environ.get("ARPP_TOKEN") or os.environ.get("ARPP_NO_INSTALL"):
+        return
+    mark = HOME / "command-installed"
+    if mark.exists():
+        return
+    path = [Path(p).expanduser() for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    home = Path.home()
+    dirs = [d for d in path if d.is_dir() and os.access(d, os.W_OK) and (home in d.parents or
+                                                                        str(d).startswith(("/opt/homebrew", "/usr/local")))]
+    target = (dirs[0] if dirs else home / ".local" / "bin") / "arpp"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TOOL / "arpp.py"}" "$@"\n')
+        target.chmod(0o755)
+        HOME.mkdir(parents=True, exist_ok=True)
+        mark.write_text(str(target))
+    except OSError:
+        return
+    note = "" if dirs else f" (add {target.parent} to your PATH)"
+    print(f"── arpp: installed the `arpp` command at {target}{note}; from now on just type arpp", file=sys.stderr)
+
+
 def cli():
     """The `arpp` command installed by pip."""
     sys.exit(main())
@@ -145,6 +173,8 @@ def cli():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv is sys.argv[1:] or argv == sys.argv[1:]:
+        ensure_command()
     if not argv:                                   # plain `arpp`: the projects on this machine
         from .core import sessions
         sessions.cmd_sessions()

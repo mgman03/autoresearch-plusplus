@@ -91,3 +91,10 @@ def load_roles(raw, defaults=DEFAULT_ROLES):
 def roster_role(cfg, name):
     """The role the human pinned for this agent in [[agents]], if any."""
     return next((a["role"] for a in cfg["agents"] if a.get("name") == name), None)
+
+
+def team_lead(cfg, team):
+    """Who leads sub-team `team`: its agent marked team_lead = true, else its first one; None if no such team."""
+    members = [a["name"] for a in cfg["agents"] if a.get("team") == team]
+    return next((a["name"] for a in cfg["agents"] if a.get("team") == team and a.get("team_lead")),
+                members[0] if members else None)

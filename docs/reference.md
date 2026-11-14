@@ -431,10 +431,13 @@ claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `launch --loop`
 
 ### Sub-teams and sub-agents
 
-A **sub-team** is a few agents with the same settings and one focus: `/` → *Add a sub-team* asks for its
-name, how many, its focus, then the role, CLI, model and sign-in once for all of them. They are written to
-arpp.toml as `<team>-1`, `<team>-2`, ... with `team = "..."` and `focus = "..."`; each is told its focus at
-the start of every session, and TEAM shows them together under the sub-team's name.
+A **sub-team** is a few agents with the same settings and one focus: `add sub-team` in the command bar
+asks for its name, how many, its focus, then the role, CLI, model and sign-in once for all of them. They
+are written to arpp.toml as `<team>-1`, `<team>-2`, ... with `team = "..."` and `focus = "..."`. The first
+one leads the sub-team (`team_lead = true`; `team-lead <agent>` in the bar moves it): it splits the focus
+into tasks for the others and reviews their changes first, and the project's lead still accepts the work.
+Each agent is told its focus and its sub-lead at the start of every session; TEAM shows them together
+under the sub-team's name, the sub-lead marked ★.
 
 A **sub-agent** (`parent/name`) works for one agent: **+** in that agent's view (or `arpp spawn NAME --task
 T`) gives it its own workspace and a task; it hands its work to its parent. It starts at once when the
@@ -451,9 +454,12 @@ The owner (whoever runs the project's machine) invites people at a level:
 | manage | also accept, reject, review and assign work |
 
 Starting and stopping the team, inviting people, the lead and removing agents stay with the owner.
-`arpp invite NAME --level L` (or `/` → *Invite a person*) prints the same kind of `arpp connect HOST:PORT
-TOKEN` line an agent gets; the person pastes it into `arpp` → *Join*, and the project's console opens on
-their machine, with their name and level in its top bar. `arpp invite` lists who is invited; `arpp invite
+`arpp invite NAME --level L` (or `invite` in the console's command bar) makes sure the server takes other
+machines and prints a short code like `4K7-QM2`, valid once for 24 hours. The person runs `arpp connect
+4K7-QM2` (or types it into `arpp` → Join): their arpp asks the local network which arpp server is waiting
+for a code (the question carries no code), trades the code for their token there, fetches the project and
+opens its console, with their name and level in its top bar. On another network: `arpp connect
+4K7-QM2@owners-computer`. After 20 wrong codes in 10 minutes the server takes no codes for a while. `arpp invite` lists who is invited; `arpp invite
 --remove NAME` takes it back. People never write the ledger themselves: what they do in the console is
 sent to the owner's server, which checks it against their level and runs it there, as the lead (messages
 say who sent them). They can fetch the code but not push it.
@@ -557,11 +563,10 @@ pick the code folder and how a change is checked (or the scorer), the team and w
 CLI runs it. It writes `arpp.toml`, `program.md` and `roles/`, runs `init`, and opens the
 console. From a shell: `arpp new DIR --kind tasks --goal "..." --yes`.
 
-**Agents on other machines, from the console.** `/` → "Add an agent on another machine" asks
-for a name and role, lets the server accept other machines if it doesn't yet, adds the agent
-to the team (so it shows up as soon as it connects) and shows the one line to run there (on
-macOS it is also put on the clipboard). On the other machine, `j` in the project list (or
-the line itself in a shell) connects, fetches the project and starts the agent.
+**Other machines, from the console.** Machines join through people: `invite` in the command
+bar (see *People on other machines*) gives a short one-time code, and an invited person can add
+agents of their own, which run on their machine. `arpp remote NAME` remains the low-level way to
+issue an agent's token by hand.
 
 **Succession.** `arpp succession lead alice bob` sets who becomes the lead, in order, if the
 lead stops. `arpp untrust rita` marks an agent that must never lead: it is skipped in the

@@ -31,12 +31,14 @@ class People(test_machines.TwoMachines):
     locals().update({n: None for n in dir(test_machines.TwoMachines) if n.startswith("test_")})   # only this module's tests
     def invite(self, name, level):
         out = self.run_in(self.a, "invite", name, "--level", level)
-        line = next(x.strip() for x in out.splitlines() if x.strip().startswith("arpp connect"))
+        code = out.split("Their code:")[1].split()[0]
+        self.assertRegex(code, r"^[0-9A-Z]{3}-[0-9A-Z]{3}$")            # short enough to read out
         where = self.tmp / name
         where.mkdir()
-        out = self.run_in(where, "connect", f"127.0.0.1:{self.port}", line.split()[3], "--no-launch")
+        out = self.run_in(where, "connect", f"{code}@127.0.0.1:{self.port}", "--no-launch")
         self.assertIn(f"as {name}", out)
-        return where, line.split()[3]
+        token = __import__("json").loads((where / ".arpp" / "remote.json").read_text())["token"]
+        return where, token
 
     def call(self, where, op, **args):
         """A request from that machine's console, as the person."""
@@ -82,6 +84,19 @@ class People(test_machines.TwoMachines):
             f.write(json.dumps({"git": "git-receive-pack", "token": token}).encode() + b"\n")
             f.flush()
             self.assertIn("not push", json.loads(f.readline())["error"])
+
+    def test_a_code_works_once_and_is_found_on_this_network(self):
+        self.start(git_remote=False)
+        out = self.run_in(self.a, "invite", "ann", "--level", "watch")
+        code = out.split("Their code:")[1].split()[0]
+        where = self.tmp / "ann"
+        where.mkdir()
+        out = self.run_in(where, "connect", code.lower().replace("-", ""), "--no-launch")   # no address at all
+        self.assertIn("as ann", out)
+        again = self.tmp / "again"
+        again.mkdir()
+        out = self.run_in(again, "connect", f"{code}@127.0.0.1:{self.port}", "--no-launch", ok=False)
+        self.assertIn("no invitation with that code", out)                 # used up
 
     def test_a_manager_decides_and_an_invitation_can_be_taken_back(self):
         address, token = self.start(git_remote=False)

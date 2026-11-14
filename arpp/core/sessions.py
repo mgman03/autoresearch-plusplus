@@ -224,7 +224,7 @@ def cmd_sessions(args=None, cfg=None):
     while True:
         items = rows()
         if not items:
-            print("no arpp projects yet on this machine: `arpp init` in a project, or `arpp connect` to a lead")
+            print("no arpp projects yet on this machine: `arpp new` starts one, `arpp connect CODE` joins one")
             return
         print(f"\narpp projects on this machine ({len(items)})")
         for n, (root, session, up, state, detail, entry) in enumerate(items, 1):

@@ -200,8 +200,8 @@ def tutorial(d, a, ready):
               "Start the agents: s. Each runs in tmux; Enter on an agent shows its terminal, live.",
               "Decide: finished work shows under WAITING FOR YOUR DECISION; Enter opens it with its diff, a accepts.",
               "Tune how they work: program.md and roles/*.md (keep them short), settings in arpp.toml.",
-              "Agents on other machines: set [server] listen in arpp.toml, then `arpp remote NAME` prints a "
-              "one-line `arpp connect ...` to run there."]
+              "Other people: / invite in the console gives a short code; they run `arpp connect CODE` and "
+              "can add agents of their own."]
     for i, s in enumerate(steps, 1):
         print(f"  {ACC}{i}.{OFF} {s}")
     print()
@@ -213,11 +213,16 @@ def join_project(line, folder=None):
     words = shlex.split(line.strip())
     if words[:1] == ["arpp"]:
         words = words[1:]
-    if words[:1] != ["connect"] or len(words) < 3:
-        print("that isn't an `arpp connect HOST:PORT TOKEN ...` line; ask the lead to run `arpp remote <your name>`")
+    if len(words) == 1:                         # just the invitation code (CODE or CODE@HOST)
+        words = ["connect", words[0]]
+    if words[:1] != ["connect"] or len(words) < 2:
+        print("that isn't an invitation code (like 4K7-QM2); ask the project's owner for one (/ invite)")
         input("Enter returns ")
         return
-    d = Path(folder).expanduser() if folder else Path.home() / f"arpp-{words[1].split(':')[0].split('.')[0]}"
-    d.mkdir(parents=True, exist_ok=True)
-    arpp_in(str(d), *words, "--dir", str(d))
+    if folder:
+        d = Path(folder).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        arpp_in(str(d), *words, "--dir", str(d))
+    else:                                       # connect makes ~/arpp-<project>
+        arpp_in(str(Path.home()), *words)
     input("\nEnter returns to the list ")

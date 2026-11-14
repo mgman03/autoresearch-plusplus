@@ -100,6 +100,55 @@ def windows():
     return out.stdout.split() if out.returncode == 0 else []
 
 
+DISCOVERY_PORT = 8767
+_claims = {"fails": [], "lock": threading.Lock()}
+
+
+def claim_code(code):
+    """{"ok", "result": {"name", "token"}} for a valid invitation code. Wrong guesses: at most 20 in 10
+    minutes, then nobody may claim for a while (a code is 6 characters)."""
+    import time
+    with _claims["lock"]:
+        recent = [t for t in _claims["fails"] if time.time() - t < 600]
+        _claims["fails"] = recent
+        if len(recent) >= 20:
+            return {"ok": False, "error": "too many wrong codes; try again in a few minutes"}
+        try:
+            from .people import claim
+            return {"ok": True, "result": claim(code)}
+        except Fail as e:
+            _claims["fails"].append(time.time())
+            return {"ok": False, "error": str(e)}
+
+
+def answer_discovery(tcp_port, stop):
+    """Answer `arpp connect CODE` on this network: "is a project waiting for an invitation code?" The
+    request carries no code; the reply only this server's port and project name."""
+    import socket
+    from .paths import ROOT
+    from .people import waiting_codes
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    with contextlib.suppress(AttributeError, OSError):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)      # several projects on one machine
+    try:
+        s.bind(("", DISCOVERY_PORT))
+    except OSError as e:
+        print(f"arpp serve: can't answer invitation codes on this network (port {DISCOVERY_PORT}: {e})", flush=True)
+        return
+    s.settimeout(1)
+    while not stop.is_set():
+        try:
+            data, addr = s.recvfrom(512)
+        except OSError:
+            continue
+        try:
+            if json.loads(data).get("arpp") == "find" and waiting_codes():
+                s.sendto(json.dumps({"arpp": "here", "port": tcp_port, "project": ROOT.name}).encode(), addr)
+        except (ValueError, AttributeError, OSError):
+            pass
+
+
 def check_remote(holder, req):
     """What a TCP connection may do, once it presented the token of `holder`."""
     op = req.get("op")
@@ -180,6 +229,10 @@ class Handler(socketserver.StreamRequestHandler):
             for line in self.rfile:
                 req = json.loads(line)
                 op = req.get("op")
+                if tcp and holder is None and op == "claim":     # an invitation code, traded for a token
+                    self.wfile.write(json.dumps(claim_code(req.get("code"))).encode() + b"\n")
+                    self.wfile.flush()
+                    continue
                 if tcp and holder is None and req.get("git"):
                     try:
                         git_bridge(self, req)
@@ -388,16 +441,28 @@ def serve(port, listen=None):
     srv = LedgerServer(state)
     web = None
     if port is not None:
-        web = ThreadingHTTPServer(("127.0.0.1", port), Dashboard)
-        web.daemon_threads = True
-        web.state = state
-        threading.Thread(target=web.serve_forever, daemon=True).start()
+        try:
+            web = ThreadingHTTPServer(("127.0.0.1", port), Dashboard)
+        except OSError as e:                 # another project's dashboard has the port: go on without one
+            print(f"arpp serve: no dashboard (port {port}: {e.strerror}); everything else works", flush=True)
+        else:
+            web.daemon_threads = True
+            web.state = state
+            threading.Thread(target=web.serve_forever, daemon=True).start()
     tcp = None
     if listen:
         tcp = RemoteServer(state, parse_listen(listen))
         threading.Thread(target=tcp.serve_forever, daemon=True).start()
     stop = threading.Event()
     threading.Thread(target=summarise_in_background, args=(state, stop), daemon=True).start()
+    note = None
+    if tcp:
+        threading.Thread(target=answer_discovery, args=(tcp.server_address[1], stop), daemon=True).start()
+        from .paths import HOME, ROOT
+        note = HOME / "listening" / f"{tcp.server_address[1]}.json"     # found by `arpp connect CODE` here
+        with contextlib.suppress(OSError):
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text(json.dumps({"port": tcp.server_address[1], "project": ROOT.name, "pid": os.getpid()}))
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=srv.shutdown, daemon=True).start())
     where = f"; dashboard on http://127.0.0.1:{web.server_address[1]}/" if web else ""
     if tcp:
@@ -417,6 +482,9 @@ def serve(port, listen=None):
             tcp.server_close()
         with contextlib.suppress(FileNotFoundError):
             SERVER_SOCK.unlink()
+        if note:
+            with contextlib.suppress(OSError):
+                note.unlink()
     print("arpp serve: stopped")
 
 

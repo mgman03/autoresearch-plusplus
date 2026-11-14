@@ -192,6 +192,12 @@ ESCAPES = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D":
            "Z": curses.KEY_BTAB, "H": curses.KEY_HOME, "F": curses.KEY_END}
 
 
+def name_slug(text):
+    """A typed name as arpp names go: letters, digits, - and _; spaces become -."""
+    import re
+    return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9_-]", "", re.sub(r"\s+", "-", text.strip()))).strip("-")
+
+
 def read_key(scr, after=500):
     """get_wch, also understanding arrow keys that arrive as raw escape sequences (ESC [ A, ESC O A)."""
     k = scr.get_wch()
@@ -359,6 +365,12 @@ class Dialogs:
                 value = ""
             elif isinstance(k, str) and k.isprintable():
                 value += k
+
+    def name(self, title, label, default="", help_=""):
+        """A name for an agent, a sub-team or a person: what is typed, with spaces turned into "-" and
+        anything else a name can't hold left out ("console ui" -> "console-ui"). None: cancelled."""
+        value = self.text(title, label, default, help_)
+        return None if value is None else name_slug(value)
 
     def editor(self, title, help_="", text="", head="Title", body="Details"):
         """A small form: a one-line title and optional details. Only Enter, Tab and Esc:
@@ -1337,7 +1349,7 @@ class Console:
             lines, key, label, mood = [f"Can't read the ledger right now: {self.data.error}. Retrying ..."], None, "", \
                 "stuck"
         y = sc.banner(mood, " ".join(lines), key, label)
-        bottom = h - 2
+        bottom = h - 4
         team_n = len(self.team())
         items_n = len(self.waiting())
         # the team is shown whole; the waiting list gets what it needs up to a few; the feed the rest (5 at least)
@@ -1383,6 +1395,7 @@ class Console:
         heading(y, "TEAM", len(team))
         y += 1
         where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
+        from .config import team_lead
         group = ""
         for i, name in enumerate(team):
             if y >= bottom - feed_room - 2:
@@ -1392,7 +1405,8 @@ class Console:
                 focus = next((a.get("focus") for a in self.cfg["agents"] if a.get("team") == group and a.get("focus")),
                              "")
                 x = sc.put(y, 3, f"▸ {group}", curses.color_pair(ACCENT) | curses.A_BOLD)
-                sc.put(y, x + 2, f"sub-team · {focus}" if focus else "sub-team", curses.color_pair(DIM_PAIR),
+                sc.put(y, x + 2, f"sub-team · led by {team_lead(self.cfg, group)}" + (f" · {focus}" if focus else ""),
+                       curses.color_pair(DIM_PAIR),
                        w - x - 4)
                 y += 1
             a = s["agents"][name]
@@ -1415,7 +1429,9 @@ class Console:
             if w > 90:
                 sc.put(y, x, runtime_label(self.cfg, name), base | (0 if on else curses.color_pair(DIM_PAIR)), 22)
                 x += 24
-            tags = [t for t in (("♛ lead", 3) if name == holder else None, (f"@{remote}", 6) if remote else None,
+            sub_lead = self.team_of(name) and "/" not in name and team_lead(self.cfg, self.team_of(name)) == name
+            tags = [t for t in (("♛ lead", 3) if name == holder else None, ("★ leads " + self.team_of(name), ACCENT)
+                                if sub_lead else None, (f"@{remote}", 6) if remote else None,
                                 ("you", DIM_PAIR) if name == self.me and name != holder else None) if t]
             tag_w = sum(len(t) + 2 for t, _ in tags)
             room = max(4, w - x - tag_w - 2)
@@ -1480,7 +1496,10 @@ class Console:
             last_ts = stamp or last_ts
             rows.append((ev, sym, color, when, text))
         space = bottom - fy
-        text_w = right - 21
+        shown = rows[max(0, len(rows) - space - self.feed_off):]
+        nw = max(9, min(16, max((len(r[0]["agent"]) for r in shown if r[0]), default=9)))
+        col = 8 + nw + 1                          # the symbol's column: after the longest name shown (≤ 16)
+        text_w = right - col - 3
         self.feed_off = min(self.feed_off, max(0, len(rows) - space))
         start = max(0, len(rows) - space - self.feed_off)
         prev_when, prev_agent = None, None
@@ -1493,25 +1512,23 @@ class Console:
             if when != prev_when:
                 sc.put(yy, 1, when, curses.color_pair(DIM_PAIR))
             if ev["agent"] != prev_agent or when != prev_when:
-                sc.put(yy, 8, ev["agent"], curses.color_pair(agent_pair(ev["agent"])) | curses.A_BOLD, 9)
+                sc.put(yy, 8, ev["agent"], curses.color_pair(agent_pair(ev["agent"])) | curses.A_BOLD, nw)
             prev_when, prev_agent = when, ev["agent"]
             pair = ANSI.get(color, 0)
             level, attr = feed_weight(ev, color)
-            sc.put(yy, 18, sym or " ", (curses.color_pair(pair) if pair else 0) | curses.A_BOLD
+            sc.put(yy, col, sym or " ", (curses.color_pair(pair) if pair else 0) | curses.A_BOLD
                    | (curses.A_DIM if level == "quiet" else 0))
             if level == "loud":                   # the line stands out: a coloured band behind it
-                sc.put(yy, 20, " " + clip(text, text_w - 2) + " ", attr)
+                sc.put(yy, col + 2, " " + clip(text, text_w - 2) + " ", attr)
             else:
-                sc.put(yy, 20, clip(text, text_w), attr, text_w)
+                sc.put(yy, col + 2, clip(text, text_w), attr, text_w)
         if dance:                                 # a little pixel dancer: dancing while the agents work
             dancer.show(sc.put, bottom - dh, w - dw - 2, self.data.agents_up, curses.color_pair(ACCENT),
                         curses.color_pair(DIM_PAIR), crew=crew, width=dw, mode=spot[1])
         if self.feed_off:
             sc.put(bottom - 1, w - 24, " PgDn: newer below ", curses.color_pair(KEY))
-        # status and footer
-        if self.status and time.time() - self.status_at < 12:
-            sc.fill(h - 2, 0)
-            sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
+        # the command bar, then the keys
+        self.draw_bar(h, w)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
         running = self.data.agents_up
         some_stopped = any(agent_window(n) not in self.data.windows for n in self.team())
@@ -1520,9 +1537,10 @@ class Console:
                 + ([("s", "start")] if some_stopped and owner else []) + ([("x", "stop")] if running and owner else [])
                 + ([("m", "manual" if auto else "auto")] if owner else []) + ([("a", "your agent")] if owner is False
                                                                               and self.may("remote") else [])
-                + [("f", "feed"), ("/", "more"), ("?", "help"), ("Esc", "quit")])
-        with contextlib.suppress(curses.error):
-            curses.curs_set(0)
+                + [("f", "feed"), ("/", "command"), ("?", "help"), ("Esc", "quit")])
+        if not getattr(self, "bar", None):        # the command bar keeps its cursor
+            with contextlib.suppress(curses.error):
+                curses.curs_set(0)
 
     def style(self, name):
         """curses attributes for a style name: acc, dim, ok, bad, warn, bold, head, key, c<ANSI>, agent:<name>."""
@@ -2413,7 +2431,7 @@ class Console:
                                                                                    and runs_nothing(cmd))]
 
         def ask_name(st):
-            st["name"] = self.dlg.text("Add an agent", "Its name (one word):", st.get("name", ""),
+            st["name"] = self.dlg.name("Add an agent", "Its name:", st.get("name", ""),
                                        help_="A new member of the team.")
             if st["name"] and (st["name"] in (self.data.s or {}).get("agents", {})
                                or any(x["name"] == st["name"] for x in self.cfg["agents"])):
@@ -2477,7 +2495,7 @@ class Console:
         taken = set((self.data.s or {}).get("agents", {})) | {x["name"] for x in self.cfg["agents"]}
 
         def ask_team(st):
-            st["team"] = self.dlg.text("Add a sub-team", "The sub-team's name (one word):", st.get("team", ""),
+            st["team"] = self.dlg.name("Add a sub-team", "The sub-team's name:", st.get("team", ""),
                                        help_="A few agents with the same settings and one focus, grouped together "
                                              "in TEAM. They are called <name>-1, <name>-2, ...")
             if st["team"] and (not st["team"].replace("-", "").replace("_", "").isalnum()
@@ -2513,18 +2531,20 @@ class Console:
         else:
             names = [a["name"]]
         with open(CONFIG, "a") as f:
-            for name in names:
+            for i, name in enumerate(names):
                 f.write(f'\n[[agents]]\nname = "{name}"\nrole = "{role}"\nruntime = "{runtime}"\n'
-                        + "".join(f'{k} = "{v}"\n' for k, v in extra.items()))
-        for name in names:
-            self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime} | extra)
+                        + "".join(f'{k} = "{v}"\n' for k, v in extra.items())
+                        + ("team_lead = true\n" if team and i == 0 else ""))     # the first one leads the sub-team
+        for i, name in enumerate(names):
+            self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime} | extra
+                                      | ({"team_lead": True} if team and i == 0 else {}))
         label = f"sub-team {a['team']}" if team else names[0]
         if self.data.agents_up and self.logins_ok(names):
             self.act(f"add {label}", "launch", "--loop", "--only", *names)
         else:
             for name in names:
                 self.act(f"add {name}", "--as", name, "join", "--role", role)
-            self.say(f"{label} ({len(names)} × {role}, {runtime}) joined the team; s starts the agents"
+            self.say(f"{label} ({len(names)} × {role}, {runtime}, led by {names[0]}) joined the team; s starts the agents"
                      if team else f"{label} ({role}, {runtime}) joined the team; s starts the agents", 2)
 
     def pick_model(self, who, tool, current=""):
@@ -2620,26 +2640,11 @@ class Console:
         if self.act(f"handover {name}", "handover", name):
             self.me = name
 
-    def listen_for_others(self):
-        """Let other machines connect ([server] listen), restarting the server so it listens."""
-        from . import remote
-        from .config import load_config
-        from .onboarding import tmux_open
-        from .paths import ARPP, ROOT, tmux_session_for
-        if self.cfg["server"]["listen"] or not remote.enable_listen():
-            return
-        self.cfg = load_config()
-        if self.data.server_up:
-            capture(run_arpp, "serve", "--stop")
-            time.sleep(1)
-        capture(tmux_open, tmux_session_for(ROOT), "server", f"cd {ROOT} && {ARPP} serve")
-        time.sleep(1)
-
     def add_subagent(self, parent):
         """A sub-agent of `parent` (parent/name): its own workspace, a task from the parent's work, and the
         parent's runtime. It starts at once when the parent runs."""
         def ask_name(st):
-            st["name"] = self.dlg.text(f"A sub-agent for {parent}", "Its name (one word):", st.get("name", ""),
+            st["name"] = self.dlg.name(f"A sub-agent for {parent}", "Its name:", st.get("name", ""),
                                        help_=f"It is called {parent}/<name>, works in its own copy of the code and "
                                              f"hands its work to {parent}.")
             if st["name"] and f"{parent}/{st['name']}" in self.data.s["agents"]:
@@ -2664,7 +2669,7 @@ class Console:
         from .people import LEVEL_TEXT, LEVELS, people
 
         def ask_name(st):
-            st["name"] = self.dlg.text("Invite a person", "Their name (one word):", st.get("name", ""),
+            st["name"] = self.dlg.name("Invite a person", "Their name:", st.get("name", ""),
                                        help_="They see this project's console on their own machine. What they may "
                                              "change depends on the level you pick next.")
             return bool(st["name"]) or None
@@ -2676,22 +2681,26 @@ class Console:
         st = steps(ask_name, ask_level)
         if not st:
             return
-        self.listen_for_others()
+        import socket
         code, out = run_arpp("invite", st["name"], "--level", st["level"])
-        line = next((x.strip() for x in out.splitlines() if x.strip().startswith("arpp connect")), None)
-        if code or not line:
+        if code or "Their code:" not in out:
             self.page("couldn't invite them", out.splitlines())
             return
+        invite_code = out.split("Their code:")[1].split()[0]
+        host = socket.gethostname().split(".")[0]
         copied = Path("/usr/bin/pbcopy").exists() and subprocess.run(
-            ["/usr/bin/pbcopy"], input=line, text=True).returncode == 0
+            ["/usr/bin/pbcopy"], input=invite_code, text=True).returncode == 0
         others = [f"  {n:14} {v['level']:11} {LEVEL_TEXT[v['level']]}" for n, v in sorted(people().items())]
         self.page(f"invite {st['name']}", [
             [("▌ ", "acc"), (f"{st['name']} may {st['level']}", "head"), (f": {LEVEL_TEXT[st['level']]}", "dim")], "",
-            "  On their machine (arpp installed), in the list of projects (arpp): n, then Join, and paste",
-            "  this line" + (" (it is on your clipboard)" if copied else "") + ". Or run it in an empty folder:", "",
-            [("     " + line, "acc+bold")], "",
-            [("  · Starting and stopping the team, the lead and removing agents stay with you.", "dim")],
-            [("  · The line holds a secret: send it privately. The connection is not encrypted.", "dim")],
+            [("  Their code   ", "dim"), (f" {invite_code} ", "key"), ("   (on your clipboard)" if copied else "", "dim")],
+            "",
+            "  On their machine, with arpp installed: run  arpp  and type the code (j), or  arpp connect "
+            + invite_code + ".",
+            "  It finds this computer on the same network by itself. On another network: "
+            f"arpp connect {invite_code}@{host}", "",
+            [("  · The code works once, for a day. Starting and stopping the team stays with you.", "dim")],
+            [("  · The connection is not encrypted: use it on a network you trust.", "dim")],
             "", [("▌ ", "acc"), ("Everyone invited", "head")], *others])
 
     def add_own_agent(self):
@@ -2700,7 +2709,7 @@ class Console:
         from .paths import ROOT
 
         def ask_name(st):
-            st["name"] = self.dlg.text("Add an agent of your own", "Its name (one word):", st.get("name", ""),
+            st["name"] = self.dlg.name("Add an agent of your own", "Its name:", st.get("name", ""),
                                        help_="It runs here, on your machine, with your own sign-in (claude, codex, "
                                              "...), and joins the team like any other agent.")
             if st["name"] and st["name"] in self.data.s["agents"]:
@@ -2745,57 +2754,6 @@ class Console:
             self.data.refresh(force=True)
             self.data.slow_refresh(force=True)
 
-    def add_remote_agent(self):
-        """An agent on another machine: listen for it, create it (so it shows up here), show the line to run there."""
-        def ask_name(st):
-            st["name"] = self.dlg.text("Agent on another machine", "Its name (one word):", st.get("name", ""),
-                                       help_="It shows up in TEAM as soon as it connects. Nothing is shared but this "
-                                             "server and the code (through git).")
-            if st["name"] and st["name"] in self.data.s["agents"]:
-                self.say(f"{st['name']} already exists; pick another name", 1)
-                return False
-            return bool(st["name"]) or None
-
-        def ask_role(st):
-            st["role"] = self.dlg.choose(f"{st['name']}'s role", [
-                (r, r, ROLE_TEXT.get(r, ", ".join(spec["can"]))) for r, spec in self.cfg["roles"].items()
-                if "accept" not in spec["can"]], filter_=False, start=st.get("role"))
-            return bool(st["role"]) or None
-
-        def ask_listen(st):
-            if self.cfg["server"]["listen"]:
-                return "skip"
-            return self.dlg.confirm("Let other machines connect", "The server only listens on this machine now.\n"
-                                    "Listen on port 8766 for agents with a token? (arpp.toml: [server] listen)",
-                                    "yes") or None
-        st = steps(ask_name, ask_role, ask_listen)
-        if not st:
-            return
-        name, role = st["name"], st["role"]
-        self.listen_for_others()
-        code, out = run_arpp("remote", name, "--role", role)
-        line = next((x.strip() for x in out.splitlines() if x.strip().startswith("arpp connect")), None)
-        if code or not line:
-            self.page("couldn't add it", out.splitlines())
-            return
-        shared = next((x for x in out.splitlines() if x.startswith("Shared with")), "")
-        copied = False
-        if Path("/usr/bin/pbcopy").exists():
-            copied = subprocess.run(["/usr/bin/pbcopy"], input=line, text=True).returncode == 0
-        self.page(f"{name} on another machine", [
-            f"▌ {name} ({role}) is in the team; it shows ● with its machine's name once it connects.", "",
-            "▌ On the other machine", "  1. Get arpp there (this repository; `pip install -e` it, or run its arpp.py).",
-            "  2. Make an empty folder and go into it.",
-            "  3. Run this one line" + (" (it is on your clipboard):" if copied else ":"), "", "     " + line, "",
-            "  It fetches the project, makes the agent's workspace and starts it. `arpp` there shows the project.",
-            "", "▌ Good to know",
-            "  · The line holds a secret token for this agent: send it privately.",
-            "  · The other machine needs to reach this one: the port above, and git over ssh for the code"
-            if "--git" in line else "  · The other machine needs to reach this one (the port above) and the git remote.",
-            "    (or set [git] remote in arpp.toml to a repo both can reach, e.g. on GitHub).",
-            f"  · {shared}" if shared else ""])
-        self.data.refresh(force=True)
-
     def remove_agent(self, name):
         import re
         from .paths import CONFIG, ROOT, tmux_session_for
@@ -2818,33 +2776,237 @@ class Console:
         _, out = capture(restart_window, name)
         self.say(out.strip() or "restarted", 2)
 
-    def palette(self):
-        cmds = [
-            ("add", "Add an agent", "a new member of the team, on this machine"),
-            ("subteam", "Add a sub-team", "a few agents with the same settings and one focus, grouped in TEAM"),
-            ("remote", "Add an agent on another machine", "shows the one line to run there"),
-            ("post", "Message every agent", "they see it in their next session"),
-            ("lead", "Change the lead", "who accepts or rejects work"),
-            ("invite", "Invite a person", "they follow the project from their machine; you pick what they may do"),
-            ("history", "Accepted versions", "what each version added"),
-        ]
-        actions = {"add": self.add_agent, "subteam": lambda: self.add_agent(team=True), "remote": self.add_remote_agent, "post": self.post,
-                   "lead": self.choose_lead, "invite": self.invite_person, "history": self.history}
-        if self.level:                            # a person: what their level allows
-            cmds = [("add", "Add an agent of your own", "it runs on this machine, with your sign-in")] * \
-                self.may("remote") + [c for c in cmds if c[0] == "post" and self.may("post") or c[0] == "history"]
-            actions["add"] = self.add_own_agent
-        last = None
-        while True:
-            what = self.dlg.choose("Commands", [(c, lbl, d) for c, lbl, d in cmds], start=last)
-            if not what:
-                return
-            before = (len(self.data.evs), len(self.cfg["agents"]))
-            actions[what]()
-            self.data.refresh(force=True)
-            if what == "history" or (len(self.data.evs), len(self.cfg["agents"])) != before:
-                return                        # it did something: back to the main screen
-            last = what                       # cancelled with Esc: back to this menu
+    # ---- the command bar (above the keys): type to find a command, Tab completes, Enter runs it
+    def bar_commands(self):
+        """[(text, argument hint, description, run(arg))]: what the bar offers, only what this console may do."""
+        out = []
+        owner = self.level is None
+        unit = self.unit()
+
+        def add(text, desc, fn, command="show", hint=""):
+            if self.may(command):
+                out.append((text, hint, desc, fn))
+
+        def names(arg):
+            known = set(self.team())
+            bad = [n for n in arg.split() if n not in known]
+            if bad:
+                self.say(f"no agent called {', '.join(bad)}", 1)
+                return []
+            return arg.split()
+
+        def start(arg):
+            if not arg:
+                return self.start_agents()
+            pick = names(arg)
+            if pick and self.logins_ok(pick):
+                self.act(f"start {' '.join(pick)}", "launch", "--loop", "--only", *pick)
+
+        def stop(arg):
+            if not arg:
+                return self.stop_agents()
+            from .paths import ROOT, tmux_session_for
+            for n in names(arg):
+                subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(n)}"],
+                               capture_output=True)
+                self.say(f"stopped {n}", 2)
+            self.data.slow_refresh(force=True)
+
+        def message(arg):
+            if arg:
+                self.act("post", "--as", self.me or self.holder(), "post", arg)
+            else:
+                self.post()
+
+        def one(fn):                              # a command about one agent, named after it
+            return lambda arg: (fn(arg) if arg in self.team() else
+                                self.say(f"which agent? e.g. {self.team()[0] if self.team() else 'name'}", 1))
+
+        add("start", "start the agents (all, or the ones you name)", start, "launch", "[agents]")
+        add("stop", "stop the agents (all, or the ones you name)", stop, "launch", "[agents]")
+        if owner:
+            add("add agent", "a new member of the team, on this machine", lambda a: self.add_agent())
+            add("add sub-team", "a few agents with the same settings and one focus", lambda a: self.add_agent(team=True))
+            add("invite", "let a person follow the project from their machine", lambda a: self.invite_person())
+        else:
+            add("add agent", "an agent of your own, on this machine", lambda a: self.add_own_agent(), "remote")
+        add("sub-agent", "a sub-agent working for one agent", one(self.add_subagent), "launch", "<agent>")
+        add("message", "tell every agent something", message, "post", "[text]")
+        add(unit, f"file a new {unit}", lambda a: self.add_task(), unit)
+        add(f"{unit}s", f"every {unit}: add, delete, details", lambda a: self.tasks_view())
+        add("feed", "everything that happened, in full", lambda a: self.open_feed())
+        add("open", "an agent's view, or a change waiting for a decision", self.bar_open, "show", "<agent or change>")
+        add("lead", "change who decides (or name the new lead)", lambda a: self.take_lead(a) if a in self.team()
+            else self.choose_lead(), "lead", "[agent]")
+        add("manual" if self.auto() else "auto", "decide yourself" if self.auto() else "let the lead decide",
+            lambda a: self.toggle_mode(), "mode")
+        add("model", "change an agent's model", one(self.change_model), "launch", "<agent>")
+        if any(a.get("team") for a in self.cfg["agents"]):
+            add("team-lead", "make an agent the lead of its sub-team", one(self.make_team_lead), "launch", "<agent>")
+        add("restart", "restart an agent", one(self.restart), "launch", "<agent>")
+        add("history", "accepted versions: what each added", lambda a: self.history())
+        add("help", "the keys and how it works", lambda a: self.help())
+        def leave(arg):
+            raise KeyboardInterrupt
+        add("quit", "leave the console (the agents keep running)", leave)
+        return out
+
+    def make_team_lead(self, name):
+        team = self.team_of(name)
+        if not team or "/" in name:
+            self.say(f"{name} isn't in a sub-team", 1)
+            return
+        for a in [a for a in self.cfg["agents"] if a.get("team") == team]:
+            self.set_agent(a["name"], "team_lead", "")
+        import re
+        from .paths import CONFIG
+        text = CONFIG.read_text()
+        m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', text)
+        CONFIG.write_text(text[:m.end()].rstrip("\n") + "\nteam_lead = true\n" + text[m.end():])
+        next(a for a in self.cfg["agents"] if a["name"] == name)["team_lead"] = True
+        self.say(f"{name} leads {team} now; its agents learn it at their next session", 2)
+
+    def bar_open(self, arg):
+        item = next((it[0] for it in self.waiting() if it[0]["id"] == arg), None)
+        if item:
+            self.open_item(item)
+        elif arg in self.team():
+            self.open_agent(arg)
+        else:
+            self.say(f"nothing called {arg!r} to open", 1)
+
+    def bar_matches(self, query):
+        """[(text to show, description, run, arg)] for what is typed: a command with its argument, the
+        names that complete an argument, then commands whose words contain what is typed."""
+        cmds = self.bar_commands()
+        q = query.strip()
+        ql = q.lower()
+        exact = next((c for c in sorted(cmds, key=lambda c: -len(c[0])) if ql == c[0] or ql.startswith(c[0] + " ")), None)
+        out = []
+        if exact:
+            text, hint, desc, fn = exact
+            arg = q[len(text):].strip()
+            if hint:                               # complete the argument: agents, or changes for open
+                last = arg.split()[-1] if arg and not query.endswith(" ") else ""
+                done = arg[:len(arg) - len(last)].strip()
+                pool = self.team() + ([it[0]["id"] for it in self.waiting()] if text == "open" else [])
+                for n in pool:
+                    if n.lower().startswith(last.lower()) and n not in done.split():
+                        full = (done + " " + n).strip()
+                        out.append((f"{text} {full}", desc, fn, full))
+            typed = (f"{text} {arg}".strip(), desc if not arg else f"{desc} · Enter runs it", fn, arg)
+            partial = arg and not query.endswith(" ") and out and all(m[3] != arg for m in out)
+            return (out + [typed] if partial else [typed] + out)[:12]   # a half-typed name: its completions first
+        words = ql.split()
+
+        def starts(word_list, hay):
+            return all(any(h.startswith(w) for h in hay) for w in word_list)
+        named = [c for c in cmds if starts(words, c[0].replace("-", " ").split() + [c[0]])]
+        pool = named or [c for c in cmds if len(ql) >= 3 and starts(words, f"{c[0]} {c[2]}".lower().split())]
+        for text, hint, desc, fn in pool:
+            out.append((text + (f" {hint}" if hint else ""), desc, fn, None))
+        out.sort(key=lambda m: (not m[0].startswith(ql), m[0]))
+        for n in self.team() if ql else []:        # an agent's name alone opens it
+            if n.lower().startswith(ql):
+                out.append((f"open {n}", "its view: what it does, its model, its terminal", self.bar_open, n))
+        return out[:12]
+
+    def command_bar(self, first=""):
+        """Type a command (Claude Code style): matches show above the bar, ↑↓ pick one, Tab completes it,
+        Enter runs it, Esc leaves."""
+        buf, sel = first, 0
+        shown = False
+        self.scr.timeout(TICK)
+        try:
+            while True:
+                matches = self.bar_matches(buf)
+                sel = max(0, min(sel, len(matches) - 1))
+                self.bar = (buf, matches, sel)
+                self.data.slow_refresh()
+                self.data.refresh()
+                self.draw()
+                h, _ = self.sc.size
+                with contextlib.suppress(curses.error):
+                    if not shown:
+                        curses.curs_set(1)
+                        shown = True
+                    self.scr.move(h - 3, 3 + len(buf))
+                self.scr.refresh()
+                try:
+                    k = read_key(self.scr, TICK)
+                except curses.error:
+                    continue
+                if k == "\x1b":
+                    return
+                if k in ENTER:
+                    if not matches:
+                        self.say(f"no command matches {buf.strip()!r}; Tab shows them" if buf.strip() else "", 1)
+                        return
+                    text, _, fn, arg = matches[sel]
+                    if arg is None:                # a command picked from the list: run it as is
+                        hint = next((c[1] for c in self.bar_commands() if text.startswith(c[0])), "")
+                        if hint.startswith("<"):   # it needs a name first
+                            buf, sel = text.split(" <")[0] + " ", 0
+                            continue
+                        arg = ""
+                    self.bar = None
+                    with contextlib.suppress(curses.error):
+                        curses.curs_set(0)
+                    fn(arg)
+                    return
+                if k == "\t" and matches:
+                    text = matches[sel][0]
+                    buf, sel = (text.split(" [")[0].split(" <")[0] + " ") if matches[sel][3] is None else text + " ", 0
+                elif k == curses.KEY_UP:
+                    sel -= 1
+                elif k == curses.KEY_DOWN:
+                    sel += 1
+                elif k in BACKSPACE:
+                    if not buf:
+                        return
+                    buf, sel = buf[:-1], 0
+                elif k == "\x15":
+                    buf, sel = "", 0
+                elif isinstance(k, str) and k.isprintable():
+                    buf, sel = buf + k, 0
+        finally:
+            self.bar = None
+            with contextlib.suppress(curses.error):
+                curses.curs_set(0)
+
+    def draw_bar(self, h, w):
+        """The command bar: a prompt between two rules, above the keys (like Claude Code's input); its
+        matches above it while in use; a passing message in it otherwise."""
+        sc = self.sc
+        bar = getattr(self, "bar", None)
+        rule = curses.color_pair(ACCENT if bar else DIM_PAIR)
+        for yy in (h - 4, h - 2):
+            sc.fill(yy, 0)
+            sc.put(yy, 0, "─" * w, rule)
+        sc.fill(h - 3, 0)
+        x = sc.put(h - 3, 1, "› ", curses.color_pair(ACCENT) | curses.A_BOLD)
+        if not bar:
+            if self.status and time.time() - self.status_at < 12:
+                sc.put(h - 3, x, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR))
+                       | curses.A_BOLD, w - x - 1)
+            else:
+                sc.put(h - 3, x, "type a command: start, stop, add agent, invite, message, open …",
+                       curses.color_pair(DIM_PAIR), w - x - 1)
+            return
+        buf, matches, sel = bar
+        sc.put(h - 3, x, buf, curses.A_BOLD, w - x - 1)
+        hint = "↑↓ pick · Tab completes · Enter runs · Esc leaves"
+        if len(buf) + len(hint) + 8 < w:
+            sc.put(h - 3, w - len(hint) - 2, hint, curses.color_pair(DIM_PAIR))
+        rows = matches or [("no command matches", "Backspace edits · Esc leaves", None, "")]
+        top = h - 4 - len(rows)
+        width = min(w - 2, max(len(m[0]) + len(m[1]) + 8 for m in rows))
+        for i, (text, desc, _, _) in enumerate(rows):
+            on = i == sel and matches
+            attr = curses.color_pair(SEL) if on else curses.color_pair(BOX)
+            sc.put(top + i, 1, " " * width, attr)
+            xx = sc.put(top + i, 1, (" ➜ " if on else "   ") + text, attr | curses.A_BOLD)
+            sc.put(top + i, xx + 2, desc, attr | (0 if on else curses.A_DIM), max(0, width - (xx + 1)))
 
     def history(self):
         s = self.data.s
@@ -2872,7 +3034,7 @@ class Console:
                 ("t", f"{unit}s: add, look at, delete"), ("s / x", "start / stop the agents"),
                 ("m", "auto (an agent leads) / manual (you decide)"), ("l", "choose the lead"),
                 ("f", "the whole feed"), ("PgUp PgDn", "scroll the feed"),
-                ("/", "more: add an agent, message everyone, change the lead, history"), ("Esc", "quit")]),
+                ("/", "the command bar: every action by name (or just start typing)"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
             ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "how it signs in: your login or an API key"),
                           ("l", "make it the lead"), ("d", "remove it from the team")]),
@@ -2968,13 +3130,13 @@ class Console:
             if self.can("lead"):
                 self.choose_lead()
         elif k in ("/", ":"):
-            self.palette()
+            self.command_bar()
         elif k == "?":
             self.help()
         elif k == "\x1b":
             raise KeyboardInterrupt
-        elif isinstance(k, str) and k.isprintable():
-            self.say(f"'{k}' does nothing here; ? lists the keys")
+        elif isinstance(k, str) and k.isprintable() and not k.isspace():
+            self.command_bar(k)                   # any other letter starts a command
 
     def loop(self):
         self.scr.timeout(TICK)
@@ -3112,8 +3274,8 @@ class Picker:
             sc.put(y + 1, 7, "a few questions: the kind of work, the goal, the code, how a change is checked, the team",
                    curses.color_pair(DIM_PAIR), w - 9)
             sc.put(y + 3, 3, " j ", curses.color_pair(KEY) | curses.A_BOLD)
-            sc.put(y + 3, 7, "join someone's project as an agent", curses.A_BOLD)
-            sc.put(y + 4, 7, "paste the line its lead makes in their console (/ → Add an agent on another machine)",
+            sc.put(y + 3, 7, "join someone's project", curses.A_BOLD)
+            sc.put(y + 4, 7, "type the code its owner gives you (they make it in their console: / invite)",
                    curses.color_pair(DIM_PAIR), w - 9)
         # the projects, grouped by what they need; the list scrolls to keep the selection in view
         groups = {"stuck": "NEEDS YOU", "you": "NEEDS YOU", "ok": "RUNNING", "idle": "STOPPED"}
@@ -3343,19 +3505,20 @@ class Picker:
         return True
 
     def join(self):
-        """Join someone's project as an agent: the line its lead gives you, then a folder. Esc goes back."""
+        """Join someone's project: the code its owner gives you (or a whole `arpp connect` line), then a
+        folder. Esc goes back."""
         from . import sessions
 
         def line(st):
             st["line"] = self.dlg.text(
-                "Join a project as an agent", "Paste the line here (it starts with arpp connect):",
-                st.get("line", ""), help_="Joining runs an agent of someone else's project on this machine. The "
-                "lead makes the line: in their project's console, / then 'Add an agent on another machine'. It "
-                "already holds your agent's name and token.")
+                "Join a project", "The code you were given (like 4K7-QM2):",
+                st.get("line", ""), help_="The project's owner makes it in their console (/ invite). It finds their "
+                "computer on this network by itself; on another network add @their-computer.")
             return bool(st["line"]) or None
 
         def folder(st):
-            st["folder"] = self.dlg.text("Join a project", "Folder for your copy (Enter: a new one in your home):")
+            st["folder"] = self.dlg.text("Join a project", "Folder for your copy (Enter: a new one in your home, "
+                                                           "named after the project):")
             return st["folder"] is not None or None
         st = steps(line, folder)
         if st:

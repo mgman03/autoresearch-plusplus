@@ -6,7 +6,7 @@ import time
 import os
 
 from .. import history, profile, remote, server
-from ..config import load_config, roster_role
+from ..config import roster_role
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
@@ -269,15 +269,20 @@ def cmd_invite(args, cfg):
             mine = f"  agents: {', '.join(v['agents'])}" if v.get("agents") else ""
             print(f"{n:16} {v['level']:11} {people.LEVEL_TEXT[v['level']]}{mine}")
         return
-    token = people.invite(args.name, args.level)
-    if remote.enable_listen():
-        cfg = load_config()
-        print("other machines may connect now ([server] listen in arpp.toml); restart `arpp serve` if it runs")
+    people.invite(args.name, args.level)
+    code = people.code_for(args.name)
+    did = remote.ensure_listening()
+    if did:
+        print(f"── {did}")
     history.publish_all()
-    print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}. On their machine:\n\n"
-          f"  {remote.connect_line(cfg, token)}\n\n"
-          f"It opens this project's console there. The line holds a secret: send it privately. Starting and "
-          f"stopping the team stays with you. `arpp invite --remove {args.name}` takes it back.")
+    import socket
+    host = socket.gethostname().split(".")[0]
+    print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}.\n\n"
+          f"  Their code:  {code}\n\n"
+          f"On their machine (arpp installed): `arpp connect {code}`, or in `arpp`: n, Join, then the code. It "
+          f"finds this computer on the same network by itself; elsewhere: `arpp connect {code}@{host}`. The "
+          f"code works once, for {people.CODE_HOURS} hours. Starting and stopping the team stays with you; "
+          f"`arpp invite --remove {args.name}` takes it back.")
 
 
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase", "stalled", "resumed", "connected"}
@@ -352,8 +357,8 @@ def register(add):
     p.add_argument("--level", choices=("watch", "contribute", "manage"), default="contribute")
     p.add_argument("--remove", metavar="NAME", help="take an invitation back")
     p = add("connect", None, "on another machine: connect this directory to the lead's server and start the agent")
-    p.add_argument("address", metavar="HOST:PORT")
-    p.add_argument("token")
+    p.add_argument("address", metavar="HOST:PORT|CODE", help="the owner's address, or an invitation code alone")
+    p.add_argument("token", nargs="?")
     p.add_argument("--dir", help="where to put the project (default: here)")
     p.add_argument("--git", metavar="URL", help="get the code from this git URL instead of the lead's arpp port")
     p.add_argument("--runtime", help="the runtime to start the agent with (default: its [[agents]] entry)")

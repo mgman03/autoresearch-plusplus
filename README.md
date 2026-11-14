@@ -123,12 +123,13 @@ every task starts a new one, so context stays small and nothing waits for input.
 
 ## More
 
-- **Agents on other machines:** `/` → *Add an agent on another machine* gives you one line to run there.
-- **People on other machines:** `/` → *Invite a person* (or `arpp invite NAME --level watch|contribute|manage`).
-  They paste the line into `arpp` → *Join* and see the same console. *Contribute* adds tasks, messages and
+- **Other people and machines:** type `invite` in the console's command bar (or `arpp invite NAME --level
+  watch|contribute|manage`). You get a short code like `4K7-QM2`; they run `arpp connect 4K7-QM2` (it finds
+  your computer on the same network) and see the same console. *Contribute* adds tasks, messages and
   agents of their own (on their machine, their sign-in); *manage* also decides work. Starting and stopping stays yours.
-- **Sub-teams and sub-agents:** `/` → *Add a sub-team* (a few agents, one focus, grouped in TEAM); **+** in an
-  agent's view adds a sub-agent under it.
+- **Sub-teams and sub-agents:** `add sub-team` in the command bar (a few agents, one focus, one of them leads
+  it); **+** in an agent's view adds a sub-agent under it.
+- **The command bar:** `/` or just start typing: every action by name, with completion (Tab) of agent names.
 - **Everything else** (the ledger, roles, the server, what is enforced and why): the [reference](docs/reference.md).
 
 ---

@@ -22,9 +22,20 @@ def onboarding(cfg, s, name, loop=False):
     prof = profile.get(cfg)
     files = [ROOT / "program.md"] + ([ROOT / r["prompt"]] if (ROOT / r["prompt"]).exists() else [])
     entry = next((x for x in cfg["agents"] if x.get("name") == name), {})
-    team = (f" You are in the sub-team '{entry['team']}'" + (f", which focuses on: {entry['focus']}. Prefer work "
-            f"about that, and file tasks for it when you see missing work there." if entry.get("focus") else ".")
-            if entry.get("team") else "")
+    team = ""
+    if entry.get("team"):
+        from .config import team_lead
+        lead = team_lead(cfg, entry["team"])
+        members = [x["name"] for x in cfg["agents"] if x.get("team") == entry["team"] and x["name"] != lead]
+        team = f" You are in the sub-team '{entry['team']}'" + (
+            f", which focuses on: {entry['focus']}. Prefer work about that." if entry.get("focus") else ".")
+        if lead == name:
+            team += (f" You lead it: split its focus into tasks for {', '.join(members) or 'its members'} "
+                     f"(`{arpp} task ... --for <agent>`), keep them on the focus, and review their changes first. "
+                     f"The project's lead still accepts the work.")
+        else:
+            team += (f" {lead} leads it: it gives you tasks and reviews your changes first; ask it when unsure "
+                     f"(`{arpp} post --to {lead} \"...\"`).")
     return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. The project is "
             f"{ROOT}; your workspace is {workspace(name)}. Run every coordination command as `{arpp} ...`. "
             f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
