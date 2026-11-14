@@ -88,6 +88,18 @@ class Ledger:
         return ledger.file_size()
 
 
+PERSON_OPS = {"ping", "exists", "events", "size", "verify", "wait", "windows", "run", "lock", "unlock"}
+
+
+def windows():
+    """The project's tmux windows here: which agents run (for consoles on other machines)."""
+    import subprocess
+    from .paths import ROOT, tmux_session_for
+    out = subprocess.run(["tmux", "list-windows", "-t", tmux_session_for(ROOT), "-F", "#W"],
+                         capture_output=True, text=True)
+    return out.stdout.split() if out.returncode == 0 else []
+
+
 def check_remote(holder, req):
     """What a TCP connection may do, once it presented the token of `holder`."""
     op = req.get("op")
@@ -99,8 +111,19 @@ def check_remote(holder, req):
         digest = _digest(req.get("token") or "")
         name = next((n for n, d in tokens().items() if secrets.compare_digest(d, digest)), None)
         if not name:
+            from .people import person_of
+            person = person_of(req.get("token"))
+            name = f"@{person}" if person else None
+        if not name:
             raise Fail("ARPP_TOKEN is not valid here (not issued by this project, or replaced since)")
         return name
+    if holder.startswith("@"):                     # an invited person: reads, and commands checked by level
+        from .people import level_of
+        if not level_of(holder):
+            raise Fail(f"{holder[1:]} is no longer invited to this project")
+        if op not in PERSON_OPS:
+            raise Fail(f"{holder[1:]} can't {op} directly; what people do goes through `run`")
+        return holder
     if op == "shutdown":
         raise Fail("the server can only be stopped from its own machine")
     if op == "append" and req.get("agent") != holder and not str(req.get("agent")).startswith(holder + "/"):
@@ -117,6 +140,8 @@ def git_bridge(handler, req):
     service = req.get("git")
     if service not in ("git-upload-pack", "git-receive-pack"):
         raise Fail(f"unknown git service {service!r}")
+    if holder.startswith("@") and service != "git-upload-pack":
+        raise Fail("people can fetch the code, not push it")
     proc = subprocess.Popen(["git", service[4:], str(HISTORY)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     handler.wfile.write(json.dumps({"ok": True, "result": {"agent": holder}}).encode() + b"\n")
     handler.wfile.flush()
@@ -168,7 +193,17 @@ class Handler(socketserver.StreamRequestHandler):
                         holder = check_remote(holder, req)
                     if tcp and known is None:
                         from .remote import hello_info
-                        result = {"agent": holder, **hello_info(load_config())}
+                        from .people import level_of
+                        result = {"agent": holder, **hello_info(load_config()),
+                                  **({"level": level_of(holder)} if holder.startswith("@") else {})}
+                    elif op in ("lock", "unlock") and tcp and holder.startswith("@"):
+                        result = True              # people never append, so their reads need no lock
+                    elif op == "run":
+                        if not (tcp and holder and holder.startswith("@")):
+                            raise Fail("run is for people on other machines")
+                        from .people import run_for
+                        from .remote import arpp_command
+                        result = run_for(holder, req.get("argv") or [], arpp_command)
                     elif op == "lock":
                         if lock_file is None:
                             STATE.mkdir(exist_ok=True)
@@ -219,6 +254,8 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return st.events(req.get("since", 0))
         if op == "size":
             return ledger.file_size()
+        if op == "windows":
+            return windows()
         if op == "append":
             return st.append(req["kind"], req["agent"], req.get("data") or {})
         if op == "verify":

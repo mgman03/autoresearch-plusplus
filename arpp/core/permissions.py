@@ -37,9 +37,17 @@ def tokens():
     return json.loads(TOKENS.read_text()) if TOKENS.exists() else {}
 
 
+def new_token():
+    """A secret for a command line: never starting with "-", which the shell line would read as an option."""
+    while True:
+        token = secrets.token_urlsafe(24)
+        if not token.startswith("-"):
+            return token
+
+
 def issue_token(name):
     """A new secret for `name` (replacing any old one). Call with the ledger lock held."""
-    token = secrets.token_urlsafe(24)
+    token = new_token()
     t = tokens()
     t[name] = _digest(token)
     TOKENS.write_text(json.dumps(t, indent=1))
@@ -74,8 +82,18 @@ def check_identity(name):
     if holder:
         if name != holder and not name.startswith(holder + "/"):
             raise Fail(f"you are {holder}; you can't act as {name}")
-    elif name in tokens() and not sys.stdin.isatty():
+    elif name in tokens() and not sys.stdin.isatty() and not acting_for_person():
         raise Fail(f"{name} was started by `arpp launch`, so only that session can act as {name}")
+
+
+def acting_for_person():
+    """True in a command the server runs for an invited person (people.run_for): it was checked there."""
+    from .people import ACTOR_KEY
+    key = os.environ.get("ARPP_ACTOR_KEY")
+    try:
+        return bool(key) and secrets.compare_digest(key, ACTOR_KEY.read_text().strip())
+    except OSError:
+        return False
 
 
 def check_name(name):

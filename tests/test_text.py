@@ -131,3 +131,9 @@ class Dancers(unittest.TestCase):
                          ["claude", "codex", "gemini", None, "claude", "codex"], 10.2, 60, 0)
         self.assertTrue(cells)
         self.assertTrue(all(0 <= y < dancer.HEIGHT and 0 <= x and x + len(s) <= 40 for y, x, s in cells))
+
+
+class Tokens(unittest.TestCase):
+    def test_a_token_never_reads_as_an_option(self):
+        from arpp.core.permissions import new_token
+        self.assertFalse(any(new_token().startswith("-") for _ in range(2000)))

@@ -21,11 +21,15 @@ def onboarding(cfg, s, name, loop=False):
     arpp = f"{ARPP} --as {name}"
     prof = profile.get(cfg)
     files = [ROOT / "program.md"] + ([ROOT / r["prompt"]] if (ROOT / r["prompt"]).exists() else [])
+    entry = next((x for x in cfg["agents"] if x.get("name") == name), {})
+    team = (f" You are in the sub-team '{entry['team']}'" + (f", which focuses on: {entry['focus']}. Prefer work "
+            f"about that, and file tasks for it when you see missing work there." if entry.get("focus") else ".")
+            if entry.get("team") else "")
     return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. The project is "
             f"{ROOT}; your workspace is {workspace(name)}. Run every coordination command as `{arpp} ...`. "
             f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
             f"when you need it. Your permissions: "
-            f"{', '.join(r['can']) or 'read and post only'}. "
+            f"{', '.join(r['can']) or 'read and post only'}.{team} "
             + (prof.SESSION if loop else "Run `arpp next` and do what it says; when that piece is done, run "
                "`arpp next` again (it waits when there is nothing). Keep going like that until the human stops you."))
 

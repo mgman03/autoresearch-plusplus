@@ -113,6 +113,40 @@ def claude_cost(workspace):
     return total
 
 
+def codex_tokens(workspace, newest=300):
+    """Tokens Codex recorded for sessions run in `workspace` (it reports no cost): the sum over its
+    session logs of each session's final total."""
+    root = Path.home() / ".codex" / "sessions"
+    want = str(Path(workspace).resolve())
+    total = 0
+    try:
+        files = _newest(root.rglob("rollout-*.jsonl"), newest) if root.exists() else []
+    except OSError:
+        return 0
+    for f in files:
+        try:
+            with f.open(errors="replace") as fh:
+                meta = json.loads(fh.readline() or "{}").get("payload") or {}
+                if str(Path(meta.get("cwd") or "/nonexistent").resolve()) != want:
+                    continue
+                last = None
+                for line in fh:
+                    if '"total_token_usage"' in line:
+                        last = line
+        except (OSError, ValueError):
+            continue
+        if last:
+            try:
+                total += int(_find(json.loads(last), "total_token_usage").get("total_tokens", 0))
+            except (ValueError, AttributeError, TypeError):
+                pass
+    return total
+
+
+def tokens_text(n):
+    return f"{n / 1e6:.1f}M tokens" if n >= 1e6 else f"{n / 1e3:.0f}k tokens" if n >= 1e3 else f"{n} tokens"
+
+
 # ---------------------------------------------------------------- the status line tap
 
 def cmd_usage_tap(args=None):

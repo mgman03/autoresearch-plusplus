@@ -429,6 +429,35 @@ claude-once = "claude -p {prompt_q}"   # one-shot sessions, for `launch --loop`
 
 </details>
 
+### Sub-teams and sub-agents
+
+A **sub-team** is a few agents with the same settings and one focus: `/` → *Add a sub-team* asks for its
+name, how many, its focus, then the role, CLI, model and sign-in once for all of them. They are written to
+arpp.toml as `<team>-1`, `<team>-2`, ... with `team = "..."` and `focus = "..."`; each is told its focus at
+the start of every session, and TEAM shows them together under the sub-team's name.
+
+A **sub-agent** (`parent/name`) works for one agent: **+** in that agent's view (or `arpp spawn NAME --task
+T`) gives it its own workspace and a task; it hands its work to its parent. It starts at once when the
+parent runs, with the parent's runtime, and shows under its parent in TEAM.
+
+### People on other machines
+
+The owner (whoever runs the project's machine) invites people at a level:
+
+| level | may |
+|---|---|
+| watch | see everything the owner sees |
+| contribute | also add tasks and ideas, message the team, add agents of their own (they run on the person's machine, with the person's sign-in) |
+| manage | also accept, reject, review and assign work |
+
+Starting and stopping the team, inviting people, the lead and removing agents stay with the owner.
+`arpp invite NAME --level L` (or `/` → *Invite a person*) prints the same kind of `arpp connect HOST:PORT
+TOKEN` line an agent gets; the person pastes it into `arpp` → *Join*, and the project's console opens on
+their machine, with their name and level in its top bar. `arpp invite` lists who is invited; `arpp invite
+--remove NAME` takes it back. People never write the ledger themselves: what they do in the console is
+sent to the owner's server, which checks it against their level and runs it there, as the lead (messages
+say who sent them). They can fetch the code but not push it.
+
 ## Finding prior work
 
 The ledger only helps if agents can find things in it. Search matches by meaning as well as

@@ -149,7 +149,7 @@ def sync(info):
             dest.chmod(0o755 if mode == "100755" else 0o644)
         n += 1
     PROJECT_MARK.write_text(want)
-    if not have:                          # the first time: the lead sees the agent arrive
+    if not have and not is_person(r.get("agent") or info.get("agent")):   # the lead sees the agent arrive
         from .ledger import append
         append("connected", r.get("agent") or info.get("agent"), host=socket.gethostname(), root=str(ROOT))
     print(f"── arpp: {'got' if not have else 'updated'} {n} project file{'s' if n != 1 else ''} from the lead "
@@ -248,6 +248,12 @@ def cmd_connect(args):
     from .paths import tmux_session_for
     from .sessions import remember
     remember(d, session=tmux_session_for(d), agent=agent)
+    if is_person(agent):                          # a person: the project's console, not an agent
+        print(f"joined {address} as {agent[1:]}; {d} follows the project. Open it any time with `arpp` "
+              f"(the list of projects) or `arpp console` there.")
+        if not args.no_launch and sys.stdin.isatty():
+            subprocess.run([*arpp_command(), "console"], env=env, cwd=d)
+        return
     print(f"connected {d} to {address} as {agent}; the project and {agent}'s workspace are here. "
           f"Follow the team from here with `arpp watch`.")
     if args.no_launch:
@@ -269,6 +275,27 @@ def shared_summary(cfg):
     return (f"Shared with connected machines: {len(rows)} project files, {size / 1e6:.1f} MB (largest: "
             + ", ".join(f"{r[4]} {int(r[3]) / 1e6:.1f} MB" for r in big) + "). Everything but .arpp/ and work/, "
             "minus .gitignore and [git] exclude (default: .env files and keys); check nothing secret is in it.")
+
+
+def enable_listen():
+    """Let other machines connect: [server] listen = "0.0.0.0:8766" in arpp.toml (if it isn't set)."""
+    import re
+    from .paths import CONFIG
+    text = CONFIG.read_text()
+    if re.search(r'^listen = "[^"]+"', text, re.M):
+        return False
+    if re.search(r'^listen = ""', text, re.M):
+        text = re.sub(r'^listen = ""', 'listen = "0.0.0.0:8766"', text, count=1, flags=re.M)
+    elif re.search(r"^\[server\]", text, re.M):
+        text = re.sub(r"^\[server\]\n", '[server]\nlisten = "0.0.0.0:8766"\n', text, count=1, flags=re.M)
+    else:
+        text += '\n[server]\nlisten = "0.0.0.0:8766"\n'
+    CONFIG.write_text(text)
+    return True
+
+
+def is_person(agent):
+    return bool(agent) and agent.startswith("@")
 
 
 def connect_line(cfg, token):

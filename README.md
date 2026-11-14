@@ -124,6 +124,11 @@ every task starts a new one, so context stays small and nothing waits for input.
 ## More
 
 - **Agents on other machines:** `/` → *Add an agent on another machine* gives you one line to run there.
+- **People on other machines:** `/` → *Invite a person* (or `arpp invite NAME --level watch|contribute|manage`).
+  They paste the line into `arpp` → *Join* and see the same console. *Contribute* adds tasks, messages and
+  agents of their own (on their machine, their sign-in); *manage* also decides work. Starting and stopping stays yours.
+- **Sub-teams and sub-agents:** `/` → *Add a sub-team* (a few agents, one focus, grouped in TEAM); **+** in an
+  agent's view adds a sub-agent under it.
 - **Everything else** (the ledger, roles, the server, what is enforced and why): the [reference](docs/reference.md).
 
 ---

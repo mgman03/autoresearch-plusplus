@@ -89,12 +89,12 @@ def build_parser(visible=None):
 
 
 INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console",
+HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite",
          "handover", "sessions", "new"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
+QUIET = {"invite", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
          "handover"}   # commands whose output is the notice, or machine-read
 
 
@@ -176,7 +176,9 @@ def main(argv=None):
             return 0
         remote.load_env()
         holder = token_holder()
-        if holder and args.cmd in HUMAN and not (args.cmd in ("launch", "watch") and remote.connected()):
+        person = remote.is_person(holder) and remote.connected()
+        if holder and args.cmd in HUMAN and not (args.cmd in ("launch", "watch") and remote.connected()) \
+                and not (person and args.cmd in ("console", "watch")):
             raise Fail(f"`{args.cmd}` is for the human running the project, not for agents ({holder})")
         if holder and remote.connected():
             remote.sync({**ledger.client().info, "agent": holder})
@@ -185,7 +187,7 @@ def main(argv=None):
             from .core import sessions
             from .core.paths import tmux_session_for
             sessions.remember(ROOT, session=tmux_session_for(ROOT))
-        if holder and ledger.remote():
+        if holder and ledger.remote() and not person:
             ensure_remote_workspace(holder)
         before = ledger.size()
         try:
