@@ -130,6 +130,8 @@ every task starts a new one, so context stays small and nothing waits for input.
 - **Sub-teams and sub-agents:** `add sub-team` in the command bar (a few agents, one focus, one of them leads
   it); **+** in an agent's view adds a sub-agent under it.
 - **The command bar:** `/` or just start typing: every action by name, with completion (Tab) of agent names.
+- **Many agents at once:** `add 3`, `add 2 reviewers`, `add 4 codex` or `add 3 like carl` in the bar: one
+  confirmation, and they start. Sub-teams fold (Enter on their heading).
 - **Everything else** (the ledger, roles, the server, what is enforced and why): the [reference](docs/reference.md).
 
 ---

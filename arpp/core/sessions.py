@@ -80,6 +80,24 @@ def tcp_answers(address):
         return False
 
 
+def remote_overview(r):
+    """The owner's overview() for a followed project (remote.json `r`), or None if it doesn't answer."""
+    host, _, port = r.get("server", "").rpartition(":")
+    try:
+        with socket.create_connection((host.strip("[]"), int(port)), timeout=1.5) as sock:
+            sock.settimeout(3)
+            f = sock.makefile("rwb")
+            for req in ({"op": "hello", "token": r.get("token", "")}, {"op": "overview"}):
+                f.write(json.dumps(req).encode() + b"\n")
+                f.flush()
+                reply = json.loads(f.readline() or b"{}")
+                if not reply.get("ok"):
+                    return None
+            return reply["result"]
+    except (OSError, ValueError):
+        return None
+
+
 def ago(ts):
     try:
         t = dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
@@ -158,6 +176,11 @@ def rows():
             detail = ""
             entry["_info"] = {"connected": f"you are {r.get('agent', '?')} in a project led from {r.get('server')}",
                               "up": up}
+            if str(r.get("agent", "")).startswith("@") and up:    # a person: show the owner's state, not ours
+                ov = remote_overview(r) or {}
+                agents_up = bool(ov.get("running"))
+                entry["_info"].update(follow=True, stalled=ov.get("stalled", 0), waiting=ov.get("waiting", 0),
+                                      running=len(ov.get("running", [])))
         else:
             goal, version, n_agents, n_open, last = summary(root)
             state = f"{version} · {n_agents} agents · {n_open} open · server {'up' if server_answers(root) else 'down'}"

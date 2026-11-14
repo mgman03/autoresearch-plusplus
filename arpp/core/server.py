@@ -88,7 +88,18 @@ class Ledger:
         return ledger.file_size()
 
 
-PERSON_OPS = {"ping", "exists", "events", "size", "verify", "wait", "windows", "run", "lock", "unlock", "people"}
+PERSON_OPS = {"ping", "exists", "events", "size", "verify", "wait", "windows", "run", "lock", "unlock", "people",
+              "overview"}
+
+
+def overview():
+    """The project at a glance, for the project list on other machines: which agents run here, how many of
+    them stalled, how many changes wait for a decision."""
+    from .sessions import summary
+    from .paths import ROOT
+    running = [w for w in windows() if w not in ("server", "watch")]
+    summary(ROOT)
+    return {"running": running, "stalled": summary.stalled if running else 0, "waiting": summary.handed}
 SEEN_PEOPLE = {}                         # person -> when their console last asked something (online or not)
 
 
@@ -322,6 +333,8 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return windows()
         if op == "people":
             return people_list()
+        if op == "overview":
+            return overview()
         if op == "append":
             return st.append(req["kind"], req["agent"], req.get("data") or {})
         if op == "verify":

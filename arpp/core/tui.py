@@ -1140,6 +1140,28 @@ class Console:
         out += [{"name": h, "level": None, "seen": None, "agents": sorted(ns)} for h, ns in sorted(hosts.items())]
         return out
 
+    def team_rows(self):
+        """TEAM as shown: [("group", name) | ("agent", name)]; a folded sub-team shows only its heading. With
+        more than 12 agents, sub-teams start folded."""
+        team = self.team()
+        if not hasattr(self, "folded"):
+            self.folded = {self.team_of(n) for n in team if self.team_of(n)} if len(team) > 12 else set()
+        rows, group = [], ""
+        for n in team:
+            g = self.team_of(n)
+            if g and g != group:
+                rows.append(("group", g))
+            group = g
+            if not (g and g in self.folded):
+                rows.append(("agent", n))
+        return rows
+
+    def toggle_group(self, g):
+        if not hasattr(self, "folded"):
+            self.team_rows()
+        self.folded ^= {g}
+        self.scr.clear()                          # the rows below move: repaint all of it
+
     def elsewhere(self):
         """Agents that run on someone else's machine (their terminal isn't here)."""
         return {n for c in self.collaborators() for n in c["agents"]}
@@ -1394,7 +1416,7 @@ class Console:
                 "stuck"
         y = sc.banner(mood, " ".join(lines), key, label)
         bottom = h - 4
-        team_n = len(self.team())
+        team_n = len(self.team_rows())
         items_n = len(self.waiting())
         # the team is shown whole; the waiting list gets what it needs up to a few; the feed the rest (5 at least)
         collabs = self.collaborators()
@@ -1437,26 +1459,34 @@ class Console:
                 y += 1
             y += 1
         # TEAM
-        team = self.team()
-        heading(y, "TEAM", len(team))
+        team = self.team_rows()
+        heading(y, "TEAM", len(self.team()), "Enter on a sub-team folds it" if any(k == "group" for k, _ in team)
+                else "")
         y += 1
         where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
         from .config import team_lead
-        group = ""
-        for i, name in enumerate(team):
+        for i, (kind, name) in enumerate(team):
             if y >= bottom - feed_room - 2:
                 break
-            if self.team_of(name) != group:            # a sub-team: a heading line, its agents below
-                group = self.team_of(name)
-                focus = next((a.get("focus") for a in self.cfg["agents"] if a.get("team") == group and a.get("focus")),
-                             "")
-                x = sc.put(y, 3, f"▸ {group}", curses.color_pair(ACCENT) | curses.A_BOLD)
-                sc.put(y, x + 2, f"sub-team · led by {team_lead(self.cfg, group)}" + (f" · {focus}" if focus else ""),
-                       curses.color_pair(DIM_PAIR),
-                       w - x - 4)
-                y += 1
-            a = s["agents"][name]
             on = self.cur == len(items) + i
+            if kind == "group":                        # a sub-team: its heading, folded or with its agents below
+                members = [n for n in self.team() if self.team_of(n) == name]
+                up = sum(agent_window(n) in self.data.windows for n in members)
+                folded = name in self.folded
+                base = curses.color_pair(SEL) if on else 0
+                if on:
+                    sc.fill(y, base, 0, w)
+                focus = next((a.get("focus") for a in self.cfg["agents"] if a.get("team") == name and a.get("focus")),
+                             "")
+                x = sc.put(y, 1, ("➜ " if on else "  ") + ("▸ " if folded else "▾ "),
+                           base | (0 if on else curses.color_pair(ACCENT)) | curses.A_BOLD)
+                x = sc.put(y, x, name, base | (0 if on else curses.color_pair(ACCENT)) | curses.A_BOLD)
+                about = (f"{len(members)} agents · {up} running · " if folded else "") + \
+                    f"sub-team · led by {team_lead(self.cfg, name)}" + (f" · {focus}" if focus else "")
+                sc.put(y, x + 2, about, base | (0 if on else curses.color_pair(DIM_PAIR)), w - x - 4)
+                y += 1
+                continue
+            a = s["agents"][name]
             base = curses.color_pair(SEL) if on else 0
             if on:
                 sc.fill(y, base, 0, w)
@@ -2496,7 +2526,6 @@ class Console:
         """Name → role → CLI → model → sign-in → session style. Esc goes back one step (from the first, it
         cancels). The session style comes last, and only when the CLI has both kinds of runtime.
         team=True: a sub-team instead: its name, how many, its focus, then the same steps for all of them."""
-        from .paths import CONFIG
         roles = self.cfg["roles"]
 
         from .models import session_kind
@@ -2511,11 +2540,21 @@ class Console:
                     if (clis.tool_of(cmd) if name != "nothing" else "") == name or (name == "nothing"
                                                                                    and runs_nothing(cmd))]
 
+        def ask_how_many(st):
+            n = self.dlg.choose("How many agents?", [(str(i), str(i), "the next questions are asked once, for all"
+                                                      if i > 1 else "") for i in (1, 2, 3, 4, 5, 6, 8, 10)],
+                                filter_=False, start=st.get("count", "1"))
+            st["count"] = n
+            return bool(n) or None
+
         def ask_name(st):
-            st["name"] = self.dlg.name("Add an agent", "Its name:", st.get("name", ""),
-                                       help_="A new member of the team.")
-            if st["name"] and (st["name"] in (self.data.s or {}).get("agents", {})
-                               or any(x["name"] == st["name"] for x in self.cfg["agents"])):
+            many = int(st.get("count", "1")) > 1
+            st["name"] = self.dlg.name("Add agents" if many else "Add an agent",
+                                       "Their names start with:" if many else "Its name:", st.get("name", ""),
+                                       help_=f"They are called <name>-1 ... <name>-{st['count']}." if many else
+                                       "A new member of the team.")
+            taken = set((self.data.s or {}).get("agents", {})) | {x["name"] for x in self.cfg["agents"]}
+            if st["name"] and (st["name"] in taken if not many else any(n.startswith(st["name"] + "-") for n in taken)):
                 self.say(f"{st['name']} is already in the team", 1)
                 return False
             return bool(st["name"]) or None
@@ -2597,8 +2636,8 @@ class Console:
                                         st.get("focus", ""), help_="Each of its agents is told this, and prefers "
                                         "work about it. Empty: no particular focus.")
             return st["focus"] is not None or None
-        flow = ([ask_team, ask_count, ask_focus] if team else [ask_name]) + [ask_role, ask_cli, ask_model,
-                                                                             ask_auth, ask_session]
+        flow = ([ask_team, ask_count, ask_focus] if team else [ask_how_many, ask_name]) + [
+            ask_role, ask_cli, ask_model, ask_auth, ask_session]
         a = steps(*flow)
         if not a:
             return
@@ -2609,8 +2648,16 @@ class Console:
         if team:
             extra |= {"team": a["team"]} | ({"focus": a["focus"].replace('"', "'")} if a["focus"] else {})
             names = [f"{a['team']}-{i}" for i in range(1, int(a["count"]) + 1)]
+        elif int(a.get("count", "1")) > 1:
+            names = [f"{a['name']}-{i}" for i in range(1, int(a["count"]) + 1)]
         else:
             names = [a["name"]]
+        self.create_agents(names, role, runtime, extra, team_label=a["team"] if team else None)
+
+    def create_agents(self, names, role, runtime, extra, team_label=None):
+        """Write the agents to arpp.toml's team list, then start them if the team runs (else they join)."""
+        from .paths import CONFIG
+        team = bool(team_label)
         with open(CONFIG, "a") as f:
             for i, name in enumerate(names):
                 f.write(f'\n[[agents]]\nname = "{name}"\nrole = "{role}"\nruntime = "{runtime}"\n'
@@ -2619,7 +2666,7 @@ class Console:
         for i, name in enumerate(names):
             self.cfg["agents"].append({"name": name, "role": role, "runtime": runtime} | extra
                                       | ({"team_lead": True} if team and i == 0 else {}))
-        label = f"sub-team {a['team']}" if team else names[0]
+        label = f"sub-team {team_label}" if team else names[0] if len(names) == 1 else f"{len(names)} agents"
         if self.data.agents_up and self.logins_ok(names):
             self.act(f"add {label}", "launch", "--loop", "--only", *names)
         else:
@@ -2627,6 +2674,61 @@ class Console:
                 self.act(f"add {name}", "--as", name, "join", "--role", role)
             self.say(f"{label} ({len(names)} × {role}, {runtime}, led by {names[0]}) joined the team; s starts the agents"
                      if team else f"{label} ({role}, {runtime}) joined the team; s starts the agents", 2)
+
+    QUICK_PREFIX = {"developer": "dev", "reviewer": "rev", "researcher": "res", "analyst": "ana"}
+
+    def quick_add(self, arg):
+        """`add 3`, `add 2 reviewers`, `add 4 codex`, `add 3 like carl`: several agents with one confirmation.
+        Without `like`: the CLI most of the team uses, its default model, fresh sessions, your sign-in."""
+        import re
+        from collections import Counter
+        from .models import session_kind
+        words = arg.lower().split()
+        n = int(words[0]) if words and words[0].isdigit() else 1
+        words = words[1:] if words and words[0].isdigit() else words
+        if not 1 <= n <= 20:
+            self.say("between 1 and 20 at a time", 1)
+            return
+        roles = [r for r in self.cfg["roles"] if "accept" not in self.cfg["roles"][r]["can"]]
+        like = words[words.index("like") + 1] if "like" in words[:-1] else None
+        extra = {}
+        if like:
+            entry = next((x for x in self.cfg["agents"] if x["name"] == like), None)
+            if not entry:
+                self.say(f"no agent called {like} in arpp.toml's team list", 1)
+                return
+            role, runtime = entry["role"], entry.get("runtime", "manual")
+            extra = {k: entry[k] for k in ("model", "auth") if entry.get(k)}
+            if role not in roles:
+                role = next((r for r in ("developer", "researcher") if r in roles), roles[0])
+            stem = re.sub(r"-\d+$", "", like)
+        else:
+            role = next((r for r in roles for w in words if w.rstrip("s") == r or w == r), None) \
+                or next((r for r in ("developer", "researcher") if r in roles), roles[0])
+            tools = Counter(clis.tool_of(runtime_of(self.cfg, x["name"])[2]) for x in self.cfg["agents"])
+            tools = [t for t, _ in tools.most_common() if t not in NOTHING]
+            tool = next((w for w in words if w in ("claude", "codex", "gemini", "manual")), None) or \
+                (tools[0] if tools else "claude")
+            options = [(r, session_kind(r, c)) for r, c in self.cfg["runtimes"].items()
+                       if (runs_nothing(c) if tool == "manual" else clis.tool_of(c) == tool)]
+            if not options:
+                self.say(f"no runtime in arpp.toml runs {tool}", 1)
+                return
+            runtime = sorted(options, key=lambda o: o[1] != "fresh")[0][0]
+            stem = self.QUICK_PREFIX.get(role, role[:3])
+        taken = set((self.data.s or {}).get("agents", {})) | {x["name"] for x in self.cfg["agents"]}
+        names, i = [], 1
+        while len(names) < n:
+            if f"{stem}-{i}" not in taken:
+                names.append(f"{stem}-{i}")
+            i += 1
+        model = extra.get("model") or f"{clis.tool_of(self.cfg['runtimes'].get(runtime, '')) or 'its CLI'}'s default"
+        ok = self.dlg.confirm(f"Add {n} agent{'s' if n > 1 else ''}", f"{', '.join(names)}\n{role} · {runtime} · "
+                              f"{model} · {'API key' if extra.get('auth') == 'api-key' else 'your login'}\n"
+                              + ("They start right away." if self.data.agents_up else "They join; s starts them."),
+                              "add them" if n > 1 else "add it")
+        if ok:
+            self.create_agents(names, role, runtime, extra)
 
     def pick_model(self, who, tool, current=""):
         """A model for `tool` from the benchmark list, best first; "" = the CLI's default; None = cancelled."""
@@ -2906,7 +3008,9 @@ class Console:
         add("start", "start the agents (all, or the ones you name)", start, "launch", "[agents]")
         add("stop", "stop the agents (all, or the ones you name)", stop, "launch", "[agents]")
         if owner:
-            add("add agent", "a new member of the team, on this machine", lambda a: self.add_agent())
+            add("add", "quickly: add 3 · add 2 reviewers · add 4 codex · add 3 like carl", self.quick_add, "show",
+                "<how many> [role] [cli] [like agent]")
+            add("add agent", "a new member of the team, on this machine (or several)", lambda a: self.add_agent())
             add("add sub-team", "a few agents with the same settings and one focus", lambda a: self.add_agent(team=True))
             add("invite", "let a person follow the project from their machine", lambda a: self.invite_person())
         else:
@@ -2999,12 +3103,14 @@ class Console:
         cmds = self.bar_commands()
         q = query.strip()
         ql = q.lower()
-        exact = next((c for c in sorted(cmds, key=lambda c: -len(c[0])) if ql == c[0] or ql.startswith(c[0] + " ")), None)
+        longer = any(c[0].startswith(ql + " ") for c in cmds)       # "add": show add agent, add sub-team, ...
+        exact = next((c for c in sorted(cmds, key=lambda c: -len(c[0]))
+                      if ql.startswith(c[0] + " ") or (ql == c[0] and not longer)), None)
         out = []
         if exact:
             text, hint, desc, fn = exact
             arg = q[len(text):].strip()
-            if hint:                               # complete the argument: agents, or changes for open
+            if hint and "how many" not in hint:   # complete the argument: agents, or changes for open
                 last = arg.split()[-1] if arg and not query.endswith(" ") else ""
                 done = arg[:len(arg) - len(last)].strip()
                 pool = self.team() + ([it[0]["id"] for it in self.waiting()] + sorted(self.elsewhere())
@@ -3205,7 +3311,7 @@ class Console:
             self.data.slow_refresh(force=True)
 
     def entries(self):
-        return [("item", it[0]) for it in self.waiting()] + [("agent", n) for n in self.team()] \
+        return [("item", it[0]) for it in self.waiting()] + self.team_rows() \
             + [("person", c) for c in self.collaborators()]
 
     def selected(self):
@@ -3225,6 +3331,8 @@ class Console:
                 self.open_agent(what)
             elif kind == "person":
                 self.open_person(what)
+            elif kind == "group":
+                self.toggle_group(what)
         elif k == "n":
             self.run_next()
         elif k == "t":
@@ -3347,6 +3455,8 @@ class Picker:
         """stuck (an agent stalled, or the lead's server is gone), you (work waits for you), ok (running), idle."""
         root, session, up, state, detail, entry = item
         info = entry.get("_info", {})
+        if info.get("follow"):                     # followed: the owner's state (their decisions aren't yours)
+            return "stuck" if up and info.get("stalled") else "ok" if up else "idle"
         if info.get("connected"):
             return "ok" if info.get("up") else "stuck"
         if up and info.get("stalled"):             # stalled only matters while it runs; stopped is just stopped
@@ -3367,9 +3477,14 @@ class Picker:
             if others else ""
         if str(entry.get("agent", "")).startswith("@"):
             who = entry["agent"][1:]
-            return mood, (f"{name}: you follow it as {who}; its owner's server answers." if info.get("up") else
-                          f"{name}: you follow it as {who}, but its owner's server doesn't answer right now.") + more, \
-                "Enter", "open it"
+            if not info.get("up"):
+                text = f"{name}: you follow it as {who}, but its owner's server doesn't answer right now."
+            elif up:
+                text = (f"{name}: you follow it as {who}; {info.get('running')} of its agents run"
+                        + (f", {info['stalled']} stalled" if info.get("stalled") else "") + ".")
+            else:
+                text = f"{name}: you follow it as {who}; its agents are stopped (its owner starts them)."
+            return mood, text + more, "Enter", "open it"
         if info.get("connected"):
             return mood, (f"{name}: you are an agent here; the lead's server answers." if info.get("up") else
                           f"{name}: the lead's server doesn't answer, so your agent can't work.") + more, \
@@ -3455,7 +3570,7 @@ class Picker:
             sc.fill(y, base, 3, w - 4)
         if mood == "stuck":
             badge, battr = " ⚠ STALLED ", curses.color_pair(1) | curses.A_REVERSE | curses.A_BOLD
-        elif up or info.get("connected"):
+        elif up or (info.get("connected") and not info.get("follow")):
             badge, battr = " ● RUNNING ", curses.color_pair(ADDED) | curses.A_BOLD
         else:
             badge, battr = " ○ STOPPED ", curses.color_pair(REMOVED) | curses.A_BOLD
@@ -3468,7 +3583,13 @@ class Picker:
         if on:
             sc.put(y, w - len(root) - 3, root, base | curses.A_DIM)
         bits = []
-        if info.get("connected"):
+        if info.get("follow"):
+            if up and info.get("stalled"):
+                bits.append((f"{info['stalled']} stalled", 1))
+            if info.get("waiting"):
+                bits.append((f"{info['waiting']} waiting for its lead", 3))
+            bits.append((f"{info.get('running', 0)} agents running" if up else "its owner starts it", DIM_PAIR))
+        elif info.get("connected"):
             bits.append(("the lead's server answers", 2) if info.get("up") else ("the lead's server doesn't answer", 1))
         else:
             st, w8 = info.get("stalled", 0), info.get("waiting", 0)
