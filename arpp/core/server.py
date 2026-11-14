@@ -88,7 +88,15 @@ class Ledger:
         return ledger.file_size()
 
 
-PERSON_OPS = {"ping", "exists", "events", "size", "verify", "wait", "windows", "run", "lock", "unlock"}
+PERSON_OPS = {"ping", "exists", "events", "size", "verify", "wait", "windows", "run", "lock", "unlock", "people"}
+SEEN_PEOPLE = {}                         # person -> when their console last asked something (online or not)
+
+
+def people_list():
+    """The invited people for consoles: name, level, their agents, when they were last connected."""
+    from .people import people
+    return [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": SEEN_PEOPLE.get(n)}
+            for n, v in sorted(people().items())]
 
 
 def windows():
@@ -244,6 +252,9 @@ class Handler(socketserver.StreamRequestHandler):
                     if tcp:
                         known = holder
                         holder = check_remote(holder, req)
+                        if holder.startswith("@"):
+                            import time
+                            SEEN_PEOPLE[holder[1:]] = time.time()
                     if tcp and known is None:
                         from .remote import hello_info
                         from .people import level_of
@@ -309,6 +320,8 @@ class LedgerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             return ledger.file_size()
         if op == "windows":
             return windows()
+        if op == "people":
+            return people_list()
         if op == "append":
             return st.append(req["kind"], req["agent"], req.get("data") or {})
         if op == "verify":

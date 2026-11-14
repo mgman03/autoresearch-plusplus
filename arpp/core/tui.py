@@ -192,6 +192,11 @@ ESCAPES = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D":
            "Z": curses.KEY_BTAB, "H": curses.KEY_HOME, "F": curses.KEY_END}
 
 
+def usage_ago(ts):
+    s = time.time() - float(ts)
+    return f"{s / 60:.0f} min ago" if s < 3600 else f"{s / 3600:.0f} h ago" if s < 86400 else f"{s / 86400:.0f} days ago"
+
+
 def name_slug(text):
     """A typed name as arpp names go: letters, digits, - and _; spaces become -."""
     import re
@@ -855,6 +860,7 @@ class Data:
         self.s, self.evs = None, []
         self.server_up = self.agents_up = False
         self.windows = set()
+        self.people = []
         self.error = None
 
     def refresh(self, force=False):
@@ -896,6 +902,17 @@ class Data:
                                  capture_output=True, text=True)
             self.windows = set(out.stdout.split()) if out.returncode == 0 else set()
         self.agents_up = bool(self.windows - {"server", "watch"})     # the session alone isn't agents running
+        try:                                  # the invited people: from the server, else (no server) the file
+            from .ledger import client
+            c = client()
+            if c:
+                self.people = c.call("people")
+            else:
+                from .people import people
+                self.people = [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": None}
+                               for n, v in sorted(people().items())]
+        except Exception:
+            pass
 
 
 def capture(fn, *args):
@@ -1103,12 +1120,38 @@ class Console:
         entry = next((a for a in self.cfg["agents"] if a["name"] == name.split("/")[0]), {})
         return entry.get("team", "")
 
-    def team(self):
-        """Everyone, the agents of each sub-team together (after the rest), each sub-agent under its parent."""
+    def collaborators(self):
+        """[{name, level, seen, agents}]: each invited person with the agents they run on their machine, then
+        a group per other machine for agents elsewhere that no invited person runs."""
         s = self.data.s
         if not s:
             return []
         live = [n for n, a in s["agents"].items() if not a["retired"]]
+        out = []
+        for p in self.data.people:
+            mine = [n for n in live if n.split("/")[0] in p["agents"]]
+            out.append({**p, "agents": mine})
+        owned = {n for c in out for n in c["agents"]}
+        where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
+        hosts = {}
+        for n in live:
+            if n not in owned and (n.split("/")[0] in where or runtime_label(self.cfg, n.split("/")[0]) == "another machine"):
+                hosts.setdefault(where.get(n.split("/")[0]) or "elsewhere", []).append(n)
+        out += [{"name": h, "level": None, "seen": None, "agents": sorted(ns)} for h, ns in sorted(hosts.items())]
+        return out
+
+    def elsewhere(self):
+        """Agents that run on someone else's machine (their terminal isn't here)."""
+        return {n for c in self.collaborators() for n in c["agents"]}
+
+    def team(self):
+        """The agents on this machine, the agents of each sub-team together (after the rest), each
+        sub-agent under its parent. Agents on other machines are under COLLABORATORS."""
+        s = self.data.s
+        if not s:
+            return []
+        away = self.elsewhere()
+        live = [n for n, a in s["agents"].items() if not a["retired"] and n not in away]
         return sorted(live, key=lambda n: (self.team_of(n), n.split("/")[0], "/" in n, n))
 
     def waiting(self):
@@ -1271,7 +1314,8 @@ class Console:
         open_work = [e for e in s["experiments"].values() if e["status"] not in CLOSED]
         backlog = open_backlog(s)
         if not s["experiments"] and not backlog:
-            return [f"No work yet. Add a few {self.unit()}s, then start the agents (s)."], \
+            return [f"No work yet. Add a few {self.unit()}s" + (", then start the agents (s)." if self.may("launch")
+                                                                else ".")], \
                 "t", f"add {self.a_unit()}", self.add_task
         if not d.agents_up:
             return [f"The agents are stopped: {len(backlog)} {self.unit()}(s) to do, {len(open_work)} in progress."], \
@@ -1353,6 +1397,8 @@ class Console:
         team_n = len(self.team())
         items_n = len(self.waiting())
         # the team is shown whole; the waiting list gets what it needs up to a few; the feed the rest (5 at least)
+        collabs = self.collaborators()
+        team_n += len(collabs) + 2 if collabs else 0
         feed_room = max(3, bottom - y - team_n - 4 - (min(items_n, 6) + 2 if items_n else 0))
 
         def heading(y, text, count=None, note=""):
@@ -1441,6 +1487,37 @@ class Console:
             for t, c in tags:
                 tx = sc.put(y, tx, t, base | curses.A_BOLD | (0 if on else curses.color_pair(c))) + 2
             y += 1
+        if collabs and y < bottom - feed_room - 2:
+            from .util import parse_iso
+            y += 1
+            heading(y, "COLLABORATORS", len(collabs), "on their own machines · Enter shows what they run")
+            y += 1
+            for j, c in enumerate(collabs):
+                if y >= bottom - feed_room - 1:
+                    break
+                on = self.cur == len(items) + len(team) + j
+                base = curses.color_pair(SEL) if on else 0
+                if on:
+                    sc.fill(y, base, 0, w)
+                online = c["seen"] and time.time() - c["seen"] < 120 or any(
+                    where.get(n.split("/")[0]) and n in s["seen"] and time.time() - parse_iso(s["seen"][n]).timestamp()
+                    < 1800 for n in c["agents"])
+                x = sc.put(y, 1, ("➜ " if on else "  "), base | curses.A_BOLD)
+                x = sc.put(y, x, ("● " if online else "○ "), base | (0 if on else curses.color_pair(2 if online else DIM_PAIR))
+                           | curses.A_BOLD)
+                me = c["name"] == self.person
+                sc.put(y, x, c["name"] + (" (you)" if me else ""), base | curses.A_BOLD, 12)
+                x += 13
+                sc.put(y, x, c["level"] or "—", base | (0 if on else curses.color_pair(DIM_PAIR)), 11)
+                x += 12
+                if c["agents"]:
+                    for n in c["agents"]:
+                        if x > w - 12:
+                            break
+                        x = sc.put(y, x, n, base | (0 if on else curses.color_pair(DIM_PAIR))) + 3
+                else:
+                    sc.put(y, x, "no agents", base | (0 if on else curses.color_pair(DIM_PAIR)))
+                y += 1
         # the dancer gets a column on the right of everything below the team, when it fits
         from . import dancer
         from .models import tool_of
@@ -1850,7 +1927,8 @@ class Console:
                                 " (updates when one of its agents runs)", curses.color_pair(DIM_PAIR)))
             else:
                 row.append(("no reading yet: shows after one of its agents answers" + (
-                    " (not with claude -p; restart older agents: r)" if tool == "claude" else ""),
+                    (" (not with claude -p; restart older agents: r)" if self.may("launch") else " (not with claude -p)")
+                    if tool == "claude" else ""),
                     curses.color_pair(DIM_PAIR)))
             rows.append(row)
         if keyed:
@@ -1988,8 +2066,9 @@ class Console:
                 parts = wrap(why, max(30, self.sc.size[1] - 18))
                 head += [[("  ", ""), (" STALLED ", "alert"), ("  " + parts[0], "bad")]]
                 head += [[(" " * 13, ""), (p, "bad")] for p in parts[1:]]
-                head += [[(" " * 12, ""), (" s ", "key"), (" starts it again" + (", checking the login first" if real else ""),
-                                                    "dim")], []]
+                head += ([[(" " * 12, ""), (" s ", "key"), (" starts it again" + (", checking the login first" if real
+                                                                                 else ""), "dim")]]
+                         if self.may("launch") else []) + [[]]
 
             def row(label, value, vstyle="", note="", nstyle="dim"):
                 return [(f"  {label:<10}", "dim"), (f"{value:<26}" if note else value, vstyle)] + \
@@ -2042,7 +2121,9 @@ class Console:
                 head += ["  " + x for x in term[-15:]]
             else:
                 head += [[("▌ ", "acc"), ("Its terminal", "head")],
-                         [("  not running here", "dim")] + ([("   ", ""), (" s ", "key"), (" starts it", "dim")] if not where else [])]
+                         ([("  on another machine: its terminal isn't shown here", "dim")] if where or name in self.elsewhere()
+                          else [("  not running", "dim")] + ([("   ", ""), (" s ", "key"), (" starts it", "dim")]
+                                                            if self.may("launch") else []))]
             return head
         running = agent_window(name) in self.data.windows
         real = not runs_nothing(runtime_of(self.cfg, name)[2])
@@ -2866,10 +2947,47 @@ class Console:
         next(a for a in self.cfg["agents"] if a["name"] == name)["team_lead"] = True
         self.say(f"{name} leads {team} now; its agents learn it at their next session", 2)
 
+    def open_person(self, c):
+        """What a collaborator runs: their level, whether they are connected, their agents and what each does.
+        Their terminals stay on their machine."""
+        from .people import LEVEL_TEXT
+        s = self.data.s
+
+        def lines():
+            out = [[("▌ ", "acc"), (c["name"], "head"),
+                    (f"   {c['level']}: {LEVEL_TEXT[c['level']]}" if c["level"] else "   agents on that machine", "dim")]]
+            if c["level"]:
+                seen = c.get("seen")
+                out.append([("  ", ""), ("● connected now", "ok") if seen and time.time() - seen < 120 else
+                            (f"○ last connected {usage_ago(seen)}" if seen else "○ not connected since the server started",
+                             "dim")])
+            out += [[], [("▌ ", "acc"), ("Their agents", "head"), ("   on their machine: their terminals aren't shown here",
+                                                                 "dim")]]
+            where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
+            for n in c["agents"] or []:
+                text, _, _ = self.team_status(n, False, where.get(n.split("/")[0]))
+                a = s["agents"][n]
+                out.append([("  ", ""), (f"{n:<16}", f"agent:{n}"), (f"{a['role']:<11}", "dim"),
+                            (f"{runtime_label(self.cfg, n).replace('another machine', 'their own CLI'):<22}", "dim"),
+                            (text, "")])
+            if not c["agents"]:
+                out.append([("  none yet", "dim")] + ([("   (they add them with: add agent)", "dim")]
+                                                      if c["level"] in ("contribute", "manage") else []))
+            return out
+        keys = [("d", "take their access back")] if c["level"] and self.level is None else []
+        k = self.page(f"collaborator {c['name']}", lines(), keys, live=lines, follow=False)
+        if k == "d" and keys and self.dlg.confirm("Take access back", f"{c['name']} can't connect any more.\n"
+                                                  f"Their agents stay in the ledger.", "take it back"):
+            self.act(f"remove {c['name']}", "invite", "--remove", c["name"])
+        return k
+
     def bar_open(self, arg):
         item = next((it[0] for it in self.waiting() if it[0]["id"] == arg), None)
+        person = next((c for c in self.collaborators() if c["name"] == arg), None)
         if item:
             self.open_item(item)
+        elif person:
+            self.open_person(person)
         elif arg in self.team():
             self.open_agent(arg)
         else:
@@ -2889,7 +3007,8 @@ class Console:
             if hint:                               # complete the argument: agents, or changes for open
                 last = arg.split()[-1] if arg and not query.endswith(" ") else ""
                 done = arg[:len(arg) - len(last)].strip()
-                pool = self.team() + ([it[0]["id"] for it in self.waiting()] if text == "open" else [])
+                pool = self.team() + ([it[0]["id"] for it in self.waiting()] + sorted(self.elsewhere())
+                                      + [c["name"] for c in self.collaborators()] if text == "open" else [])
                 for n in pool:
                     if n.lower().startswith(last.lower()) and n not in done.split():
                         full = (done + " " + n).strip()
@@ -2990,8 +3109,8 @@ class Console:
                 sc.put(h - 3, x, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR))
                        | curses.A_BOLD, w - x - 1)
             else:
-                sc.put(h - 3, x, "type a command: start, stop, add agent, invite, message, open …",
-                       curses.color_pair(DIM_PAIR), w - x - 1)
+                names = [c[0] for c in self.bar_commands() if c[0] not in ("help", "quit", "history", "feed")][:6]
+                sc.put(h - 3, x, "type a command: " + ", ".join(names) + " …", curses.color_pair(DIM_PAIR), w - x - 1)
             return
         buf, matches, sel = bar
         sc.put(h - 3, x, buf, curses.A_BOLD, w - x - 1)
@@ -3086,7 +3205,8 @@ class Console:
             self.data.slow_refresh(force=True)
 
     def entries(self):
-        return [("item", it[0]) for it in self.waiting()] + [("agent", n) for n in self.team()]
+        return [("item", it[0]) for it in self.waiting()] + [("agent", n) for n in self.team()] \
+            + [("person", c) for c in self.collaborators()]
 
     def selected(self):
         e = self.entries()
@@ -3103,6 +3223,8 @@ class Console:
                 self.open_item(what)
             elif kind == "agent":
                 self.open_agent(what)
+            elif kind == "person":
+                self.open_person(what)
         elif k == "n":
             self.run_next()
         elif k == "t":
@@ -3243,6 +3365,11 @@ class Picker:
         others = sum(1 for i, r in enumerate(self.items) if i != self.sel and self.mood(r) in ("stuck", "you"))
         more = f"  ({others} other project{'s' if others > 1 else ''} need{'' if others > 1 else 's'} you too)" \
             if others else ""
+        if str(entry.get("agent", "")).startswith("@"):
+            who = entry["agent"][1:]
+            return mood, (f"{name}: you follow it as {who}; its owner's server answers." if info.get("up") else
+                          f"{name}: you follow it as {who}, but its owner's server doesn't answer right now.") + more, \
+                "Enter", "open it"
         if info.get("connected"):
             return mood, (f"{name}: you are an agent here; the lead's server answers." if info.get("up") else
                           f"{name}: the lead's server doesn't answer, so your agent can't work.") + more, \
@@ -3334,7 +3461,9 @@ class Picker:
             badge, battr = " ○ STOPPED ", curses.color_pair(REMOVED) | curses.A_BOLD
         x = sc.put(y, 3, badge, battr)
         x = sc.put(y, x + 2, Path(root).name, base | curses.A_BOLD)
-        sc.put(y, x + 2, info.get("version", "") if not info.get("connected") else "an agent in someone's project",
+        person = str(entry.get("agent", "")).startswith("@")
+        sc.put(y, x + 2, info.get("version", "") if not info.get("connected") else
+               f"you follow it as {entry['agent'][1:]}" if person else "an agent in someone's project",
                base | (0 if on else curses.color_pair(DIM_PAIR)))
         if on:
             sc.put(y, w - len(root) - 3, root, base | curses.A_DIM)
@@ -3570,6 +3699,8 @@ class Picker:
                     self.join()
                 elif cur and k in ENTER:
                     self.outside(lambda: sessions.arpp_in(cur[0], "console"))
+                elif cur and k in ("s", "x") and str(cur[5].get("agent", "")).startswith("@"):
+                    self.say(f"you follow {Path(cur[0]).name}; its owner starts and stops its agents", 1)
                 elif cur and k == "s":
                     if cur[2]:
                         self.say(f"{Path(cur[0]).name} is already running (x stops it)")

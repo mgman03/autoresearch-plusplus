@@ -73,6 +73,14 @@ class People(test_machines.TwoMachines):
         self.assertIn("goes through `run`", r.get("error", ""))       # never the ledger directly
         r = self.call(pat, "shutdown")
         self.assertIn("error", r)
+        r = self.ask(pat, "remote", "pat-dev", "--role", "developer")     # an agent of their own
+        self.assertEqual(r["ok"]["code"], 0, r)
+        listed = {p["name"]: p for p in self.call(pat, "people")["ok"]}  # what consoles show as COLLABORATORS
+        self.assertEqual(listed["pat"]["agents"], ["pat-dev"])
+        self.assertEqual(listed["pat"]["level"], "contribute")
+        self.assertIsNotNone(listed["pat"]["seen"])                     # online: their console asked just now
+        self.assertNotIn("digest", json.dumps(listed))                   # no secrets leave the owner's machine
+        self.assertNotIn("token", json.dumps(listed))
 
     def test_a_watcher_changes_nothing_and_can_only_fetch_code(self):
         self.start(git_remote=False)
