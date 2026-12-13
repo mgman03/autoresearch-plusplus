@@ -23,6 +23,7 @@ import curses
 from . import clis
 from .models import NOTHING, runs_nothing
 import io
+import json
 import locale
 import os
 import subprocess
@@ -190,6 +191,27 @@ class Screen:
 
 ESCAPES = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT,
            "Z": curses.KEY_BTAB, "H": curses.KEY_HOME, "F": curses.KEY_END}
+
+
+def tung_on():
+    """The dancer is a secret: off until you type /tung in the command bar (it remembers, for you)."""
+    from .paths import HOME
+    try:
+        return json.loads((HOME / "console.json").read_text()).get("tung", False)
+    except (OSError, ValueError):
+        return False
+
+
+def set_tung(on):
+    from .paths import HOME
+    f = HOME / "console.json"
+    try:
+        data = json.loads(f.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data["tung"] = on
+    HOME.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(data))
 
 
 def usage_ago(ts):
@@ -1557,7 +1579,7 @@ class Console:
             crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini"}.get(
                 tool_of(runtime_of(self.cfg, next(iter(s["agents"])))[2]))]
         spot = (dancer.area(crew, w - 90, bottom - y - 1) if curses.COLORS >= 256
-                and self.cfg.get("console", {}).get("dancer", True) else None)
+                and tung_on() else None)
         dance = spot is not None
         dw, dh = (spot[0], dancer.HEIGHT) if dance else (0, 0)
         right = w - (dw + 3 if dance else 0)      # where text below stops
@@ -3162,6 +3184,11 @@ class Console:
                 except curses.error:
                     continue
                 if k == "\x1b":
+                    return
+                if k in ENTER and buf.strip().lstrip("/").lower() == "tung":    # the secret one
+                    set_tung(not tung_on())
+                    self.say("♪ tung tung tung sahur ♪" if tung_on() else "the tung went home", 2)
+                    self.scr.clear()
                     return
                 if k in ENTER:
                     if not matches:
