@@ -1891,7 +1891,7 @@ class Console:
                 sc.put(0, 1, f"{unit}s · {n_open} open · {len(rows) - n_open} taken or done", curses.color_pair(BAR)
                        | curses.A_BOLD)
                 if not rows:
-                    sc.put(2, 3, f"No {unit}s yet. a adds the first one.", curses.A_BOLD)
+                    sc.put(2, 3, f"No {unit}s yet." + (" Press a to add the first one." if self.may(unit) else ""), curses.A_BOLD)
                 body = h - 3
                 start = max(0, sel - body + 1)
                 status_style = {"open": ("open", 3), "taken": ("in progress", 6), "tried": ("tried, back open", 3),
@@ -1920,7 +1920,7 @@ class Console:
                     sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR))
                            | curses.A_BOLD)
                 sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-                sc.keys(h - 1, 0, [("a", f"add {unit}")] * self.may(unit) + [("d", "delete")] * self.may("reject")
+                sc.keys(h - 1, 0, [("a", f"add {self.a_unit()}")] * self.may(unit) + [("d", "delete")] * self.may("reject")
                         + [("Enter", "details"), ("↑↓", "select"), ("Esc", "back")])
                 self.scr.refresh()
                 try:
@@ -3555,8 +3555,8 @@ class Console:
             add("add agent", "an agent of your own, on this machine", lambda a: self.add_own_agent(), "remote")
         add("sub-agent", "a sub-agent working for one agent", one(self.add_subagent), "launch", "<agent>")
         add("message", "tell every agent something", message, "post", "[text]")
-        add(unit, f"file a new {unit}", lambda a: self.add_task(), unit)
-        add(f"{unit}s", f"every {unit}: add, delete, details", lambda a: self.tasks_view())
+        add(f"{unit}s", f"every {unit}, with details" + (f"; add {self.a_unit()} there" if self.may(unit) else ""),
+            lambda a: self.tasks_view())
         add("feed", "everything that happened, in full", lambda a: self.open_feed())
         add("progress", "in detail: work by stage, version history and what each added, what waits", lambda a: self.progress_view())
         if owner:
@@ -3575,7 +3575,6 @@ class Console:
         if any(a.get("team") for a in self.cfg["agents"]):
             add("team-lead", "make an agent the lead of its sub-team", one(self.make_team_lead), "launch", "<agent>")
         add("restart", "restart an agent", one(self.restart), "launch", "<agent>")
-        add("help", "how it works, briefly", lambda a: self.help())
         def leave(arg):
             raise KeyboardInterrupt
         add("quit", "leave the console (the agents keep running)", leave)
@@ -3679,7 +3678,7 @@ class Console:
         for n in self.team() if ql else []:        # an agent's name alone opens it
             if n.lower().startswith(ql):
                 out.append((f"open {n}", "its view: what it does, its model, its terminal", self.bar_open, n))
-        return out[:12]
+        return out
 
     def command_bar(self, first=""):
         """Type a command (Claude Code style): matches show above the bar, ↑↓ pick one, Tab completes it,
@@ -3765,7 +3764,7 @@ class Console:
                 sc.put(h - 3, x, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR))
                        | curses.A_BOLD, w - x - 1)
             else:
-                names = [c[0] for c in self.bar_commands() if c[0] not in ("help", "quit", "feed")][:6]
+                names = [c[0] for c in self.bar_commands() if c[0] not in ("quit", "feed")][:6]
                 sc.put(h - 3, x, "type a command: " + ", ".join(names) + " …", curses.color_pair(DIM_PAIR), w - x - 1)
             return
         buf, matches, sel = bar
@@ -3774,6 +3773,12 @@ class Console:
         if len(buf) + len(hint) + 8 < w:
             sc.put(h - 3, w - len(hint) - 2, hint, curses.color_pair(DIM_PAIR))
         rows = matches or [("no command matches", "Backspace edits · Esc leaves", None, "")]
+        room = max(3, h - 6)                       # all of them where they fit, else the part around the picked one
+        if len(rows) > room:
+            first = max(0, min(sel - room // 2, len(rows) - room + 1))
+            more = len(rows) - first - (room - 1)
+            rows = rows[first:first + room - 1] + [(f"… {more} more" if more else "", "↑↓ scrolls", None, "")]
+            sel -= first
         top = h - 4 - len(rows)
         width = min(w - 2, max(len(m[0]) + len(m[1]) + 8 for m in rows))
         for i, (text, desc, _, _) in enumerate(rows):

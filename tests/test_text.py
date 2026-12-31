@@ -180,6 +180,17 @@ class LastModel(unittest.TestCase):
             db.close()
             self.assertEqual(runners.ask_opencode("uni")["tokens"], {"total": 102, "today": 71, "requests": 1})
 
+    def test_one_command_for_ideas(self):
+        from arpp.core import tui
+        for kind, unit in (("research", "idea"), ("tasks", "task")):
+            c = object.__new__(tui.Console)
+            c.cfg, c.level, c.team = {"project": {"kind": kind}, "agents": []}, None, lambda: []
+            c.may = lambda command: True
+            names = [x[0] for x in c.bar_commands()]
+            self.assertIn(unit + "s", names)
+            self.assertNotIn(unit, names)                 # adding one happens in the list
+            self.assertEqual(sorted(m[0].split(" [")[0].split(" <")[0] for m in c.bar_matches("")), sorted(names))
+
     def test_a_login_that_is_off_is_never_picked(self):
         import argparse, contextlib, io, tempfile
         from unittest import mock
