@@ -6,8 +6,10 @@ gives it a public https address. Everyone, also through the tunnel, signs in wit
 do is their level (see people), checked here for every request and again by people.run_for.
 """
 import json
+import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -20,9 +22,9 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import people, progress
+from . import link, people, progress
 from .config import load_config
-from .paths import ROOT, tmux_session_for
+from .paths import ROOT, STATE, tmux_session_for
 from .util import Fail
 
 COOKIE = "arpp_web"
@@ -95,6 +97,64 @@ def snapshot():
             "unit": "idea" if research else "task", "now": time.time()}
 
 
+def note_file():
+    return STATE / "share.json"              # while `arpp share` runs with a link: {"url", "pid", "join"}
+
+
+def shared():
+    """What is shared right now ({"url", "pid", "join"}), or None."""
+    try:
+        note = json.loads(note_file().read_text())
+        os.kill(int(note["pid"]), 0)
+        return note if note.get("url") else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ensure_shared(join=False):
+    """The public link, started in its own tmux window when there is none yet. join: people invited by link may
+    connect their arpp through it, too."""
+    note = shared()
+    if not note:
+        need_cloudflared()
+        from .onboarding import tmux_close, tmux_open
+        from .paths import ARPP
+        session = tmux_session_for(ROOT)
+        tmux_close(session, "share")
+        tmux_open(session, "share", f"cd {shlex.quote(str(ROOT))} && {ARPP} share")
+        end = time.time() + 45
+        while not note and time.time() < end:
+            time.sleep(0.3)
+            note = shared()
+        if not note:
+            raise Fail("no link came from Cloudflare within 45 s; is this computer online? Try again, or run "
+                       "`arpp share` in a terminal to see why")
+    if join and not note.get("join"):
+        note["join"] = True
+        write_note(note)
+    return note
+
+
+def write_note(note):
+    part = note_file().with_suffix(".part")
+    part.write_text(json.dumps(note))
+    part.replace(note_file())
+
+
+def stop_sharing():
+    """End the link. True if there was one."""
+    note = shared()
+    if note:
+        os.kill(int(note["pid"]), signal.SIGTERM)
+    return bool(note)
+
+
+def need_cloudflared():
+    if not shutil.which("cloudflared"):
+        raise Fail("a public link needs cloudflared on this computer (only here, and no account): "
+                   "`brew install cloudflared`. `arpp share --local` shows the page on this computer without it")
+
+
 class Web(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -102,6 +162,7 @@ class Web(ThreadingHTTPServer):
         self.write = write               # off: the page is read-only, whatever a person's level
         self.arpp_command, self.lock, self.wrong = arpp_command, threading.Lock(), []
         self.shot = (0.0, None)
+        self.joined = threading.BoundedSemaphore(200)       # connections through the link at once
         super().__init__(addr, Page)
 
     def snapshot(self):
@@ -161,6 +222,8 @@ class Page(BaseHTTPRequestHandler):
             nonce = secrets.token_urlsafe(16)
             page = Path(__file__).with_name("web.html").read_text().replace("NONCE", nonce)
             return self.reply(200, page, "text/html", nonce)
+        if self.path == link.PATH:
+            return self.join()
         if self.path != "/api/state":
             return self.reply(404, {"error": "not found"})
         who = people.web_person(self.token())
@@ -172,6 +235,30 @@ class Page(BaseHTTPRequestHandler):
                              "can": [c for c in ("post", "idea", "task") if people.may(level, c)]})
         except Fail as e:
             self.reply(503, {"error": str(e)})
+
+    def join(self):
+        """Another person's arpp: its bytes go to the arpp server's port here, which checks who it is."""
+        from .remote import listen_port
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        port = listen_port(load_config())
+        # a browser always says which site it comes from; arpp never does
+        if not (shared() or {}).get("join") or not port or self.headers.get("Origin"):
+            return self.reply(403, {"error": "not open for joining"})
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not 16 <= len(key) <= 64:
+            return self.reply(400, {"error": "bad request"})
+        if not self.server.joined.acquire(blocking=False):
+            return self.reply(503, {"error": "too many connections"})
+        try:
+            try:
+                plain = socket.create_connection(("127.0.0.1", port), timeout=5)
+            except OSError:
+                return self.reply(503, {"error": "the project's server isn't running"})
+            self.close_connection = True
+            self.connection.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                     f"Sec-WebSocket-Accept: {link.accept_key(key)}\r\n\r\n").encode())
+            link.relay(self.connection, plain, client=False)
+        finally:
+            self.server.joined.release()
 
     def do_POST(self):
         try:
@@ -229,14 +316,15 @@ def own_address():
 
 def share(cfg, port=0, local=False, wifi=False, write=False):
     from .remote import arpp_command
-    if not local and not wifi and not shutil.which("cloudflared"):
-        raise Fail("a public link needs cloudflared on this computer (only here, and no account): "
-                   "`brew install cloudflared`. `arpp share --local` shows the page on this computer without it")
+    if not local and not wifi:
+        need_cloudflared()
+        if shared():
+            raise Fail(f"already shared: {shared()['url']}  (`arpp share --stop` ends that link)")
     host = own_address() if wifi else "127.0.0.1"
     web = Web((host, port), arpp_command, write)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     here = f"http://{host}:{web.server_address[1]}"
-    tunnel = None
+    tunnel, url = None, None
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -249,16 +337,16 @@ def share(cfg, port=0, local=False, wifi=False, write=False):
             print("Asking Cloudflare for a link …", flush=True)
             tunnel = subprocess.Popen(["cloudflared", "tunnel", "--no-autoupdate", "--url", here], text=True,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            link = None
             for line in tunnel.stderr:
                 m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
                 if m:
-                    link = m[0]
+                    url = m[0]
                     break
-            if not link:
+            if not url:
                 raise Fail("cloudflared ended without giving a link; try again in a minute")
             threading.Thread(target=lambda: [None for _ in tunnel.stderr], daemon=True).start()
-            print(f"The link: {link}\nA new link every time you start this.", flush=True)
+            write_note({"url": url, "pid": os.getpid(), "join": False})
+            print(f"The link: {url}\nA new link every time you start this.", flush=True)
         print("Anyone who opens it needs a code: `arpp share NAME --level watch|contribute|manage`.\n"
               "Ctrl-C stops sharing.", flush=True)
         if tunnel:
@@ -269,6 +357,8 @@ def share(cfg, port=0, local=False, wifi=False, write=False):
     except KeyboardInterrupt:
         print("\nNot shared any more.")
     finally:
+        if url and (shared() or {}).get("pid") == os.getpid():
+            note_file().unlink(missing_ok=True)
         web.shutdown()
         if tunnel:
             tunnel.terminate()

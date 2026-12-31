@@ -66,7 +66,7 @@ renderer from its spec); pick the `manual` runtime to try everything for free.
 <td width="50%"><img src="docs/img/screens/agent.png" alt="One agent: its model, score, cost, sign-in and recent work"></td>
 </tr>
 <tr>
-<td><b>Decide on finished work.</b> The plan, the reviews and the diff in one view; <b>a</b> accepts, <b>r</b> rejects. In auto mode a lead agent decides for you.</td>
+<td><b>Decide on finished work.</b> The plan, the reviews and the diff in one view; <b>a</b> accepts, <b>r</b> rejects. While a lead agent runs, it decides for you.</td>
 <td><b>See each agent.</b> Its model, benchmark score and cost, how it signs in, its open work and its live terminal.</td>
 </tr>
 <tr>
@@ -115,8 +115,8 @@ every task starts a new one, so context stays small and nothing waits for input.
 | Key | | Key | |
 |---|---|---|---|
 | **n** | do what the top box says | **t** | tasks: add, look at, delete |
-| **Enter** | open finished work or an agent | **s** / **x** | start / stop the agents |
-| **m** | auto (an agent leads) / manual (you decide) | **f** | the whole feed |
+| **Enter** | open finished work or an agent | **s** / **x** | start / stop the selected agent (**m**: multiple agents) |
+| **f** | the whole feed | **l** | choose the lead (it decides while it runs, otherwise you do) |
 | **/** | more: add an agent, message everyone, change the lead | **?** | help |
 
 **Esc** always goes back one step.
@@ -125,7 +125,7 @@ every task starts a new one, so context stays small and nothing waits for input.
 
 - **Other people and machines:** type `invite` in the console's command bar (or `arpp invite NAME --level
   watch|contribute|manage`). You get a short code like `4K7-QM2`; they run `arpp connect 4K7-QM2` (it finds
-  your computer on the same network) and see the same console. *Contribute* adds tasks, messages and
+  your computer on the same network; `--link` lets them join from anywhere) and see the same console. *Contribute* adds tasks, messages and
   agents of their own (on their machine, their sign-in); *manage* also decides work. Starting and stopping stays yours.
 - **Sub-teams and sub-agents:** `add sub-team` in the command bar (a few agents, one focus, one of them leads
   it); **+** in an agent's view adds a sub-agent under it.

@@ -16,7 +16,7 @@ either through a shared directory (NFS, SMB: no flock needed, since only the ser
 ledger) or through a git remote ([git] remote, see history.py). Such a connection must first
 present an agent's token (`arpp remote NAME` issues one) and can then only append as that agent
 or its sub-agents, and can't stop the server. The traffic is not encrypted: use it on a trusted
-network or through an SSH tunnel.
+network, through an SSH tunnel or through a link (`arpp invite NAME --link`, see link.py).
 """
 import bisect
 import contextlib
@@ -135,7 +135,8 @@ def claim_code(code):
             return {"ok": False, "error": "too many wrong codes; try again in a few minutes"}
         try:
             from .people import claim
-            return {"ok": True, "result": claim(code)}
+            from .paths import ROOT
+            return {"ok": True, "result": claim(code) | {"project": ROOT.name}}
         except Fail as e:
             _claims["fails"].append(time.time())
             return {"ok": False, "error": str(e)}
@@ -246,7 +247,8 @@ class Handler(socketserver.StreamRequestHandler):
         holder = None                      # over TCP: the agent whose token this connection showed
         tcp = isinstance(self.server, RemoteServer)
         try:
-            for line in self.rfile:
+            # before it has shown a token, a caller can't make us read more than a short line
+            for line in iter(lambda: self.rfile.readline(65536 if tcp and holder is None else -1), b""):
                 req = json.loads(line)
                 op = req.get("op")
                 if tcp and holder is None and op == "claim":     # an invitation code, traded for a token

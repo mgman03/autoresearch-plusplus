@@ -81,6 +81,17 @@ class CliLogin(unittest.TestCase):
             clis._cache.clear()
 
 
+class Source(unittest.TestCase):
+    def test_no_method_hides_another_of_the_same_class(self):
+        import ast
+        from arpp import core
+        for f in Path(core.__file__).parent.rglob("*.py"):
+            for c in ast.walk(ast.parse(f.read_text())):
+                if isinstance(c, ast.ClassDef):
+                    names = [x.name for x in c.body if isinstance(x, ast.FunctionDef) and not x.decorator_list]
+                    self.assertEqual(sorted(names), sorted(set(names)), f"{f.name}: {c.name}")
+
+
 class Models(unittest.TestCase):
     def test_reads_the_benchmark_page(self):
         from arpp.core import models
@@ -114,7 +125,7 @@ class DialogFlows(unittest.TestCase):
     # Functions that open more than one dialog but don't need steps(), and why.
     NOT_A_FLOW = {
         "folder": "a browser: each choice opens the next folder; Esc closes it",
-        "toggle_mode": "one confirm or the other, never both",
+        "many_agents": "start or stop, then that list; Esc there cancels",
         "accounts_view": "a list that shows itself again after each dialog",
         "tasks_view": "a list that shows itself again after each dialog",
         "pick_model": "typing an id: Esc returns to the list (it asks again)",

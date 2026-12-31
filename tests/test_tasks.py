@@ -344,7 +344,7 @@ class Tasks(unittest.TestCase):
         self.assertTrue(done, "the console didn't quit on Esc:\n" + text[-2000:])
         self.assertEqual(os.waitstatus_to_exitcode(status), 0, text[-2000:])
         for bit in ("YOUR TURN", "TEAM", "PROGRESS", "FEED", "How it works", "no command matches",
-                    "↑↓ pick · Tab completes", "type a command", "tasks ·", "STOPPED · lead lead"):
+                    "↑↓ pick · Tab completes", "type a command", "tasks ·", "you decide · lead isn't running"):
             self.assertIn(bit, text)
 
     def test_agents_cant_give_the_lead_away_and_interactive_ones_keep_going(self):

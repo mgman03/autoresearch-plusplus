@@ -18,6 +18,7 @@ through git: [git] remote on the lead's side, or `--git` here (for example the l
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -178,7 +179,12 @@ def cmd_git_bridge(args):
     import threading as th
     load_env()
     host, _, port = args.address.rpartition(":")
-    sock = socket.create_connection((host, int(port)), timeout=15)
+    from .link import dial
+    try:
+        sock = dial(host, int(port), timeout=15)
+    except OSError as e:
+        print(f"arpp: can't reach the lead: {e}", file=sys.stderr)
+        sys.exit(1)
     f = sock.makefile("rwb")
     f.write(json.dumps({"git": args.service, "token": os.environ.get("ARPP_TOKEN", "")}).encode() + b"\n")
     f.flush()
@@ -215,27 +221,36 @@ def arpp_command():
 
 def cmd_connect(args):
     """Set this directory up as a connected copy of the lead's project and start the agent. Also takes an
-    invitation code alone (`arpp connect 4K7-QM2`, or CODE@HOST on another network)."""
+    invitation code alone (`arpp connect 4K7-QM2`, or CODE@HOST or CODE@LINK on another network); a link alone,
+    in a folder that is connected already, is the project's new address."""
+    from .link import address_of, dial
     project = None
+    if not args.token and "@" not in args.address and address_of(args.address):
+        return moved(address_of(args.address), Path(args.dir).expanduser().resolve() if args.dir else Path.cwd())
     if not args.token:
         code, _, where = args.address.partition("@")
         args.address, args.token, project = claim(code, where or None)
+    args.address = address_of(args.address) or args.address
     address = local_address(args.address)
     d = Path(args.dir).expanduser().resolve() if args.dir else Path.cwd()
     from .paths import HOME as ARPP_HOME
     if not args.dir and any(d.iterdir()):         # never set up in a folder that holds other things
-        d = d / f"arpp-{project or args.address.rpartition(':')[0].split('.')[0].lower() or 'project'}"
+        name = project or args.address.rpartition(":")[0].split("://")[-1].split(".")[0].lower()
+        d = d / f"arpp-{re.sub(r'[^A-Za-z0-9_-]+', '-', name).strip('-') or 'project'}"
     if d in (Path.home().resolve(), ARPP_HOME.resolve()) or ARPP_HOME.resolve() in d.parents:
         raise Fail(f"not in {d}: pick a folder for the project (--dir PATH)")
     d.mkdir(parents=True, exist_ok=True)
     host, _, port = address.rpartition(":")
     print(f"── reaching the lead at {address} ...", flush=True)
     try:
-        socket.create_connection((host, int(port)), timeout=6).close()
+        dial(host, int(port), timeout=6).close()
     except (OSError, ValueError) as e:
+        if address_of(address):
+            raise Fail(f"can't reach the project: {e}") from None
         raise Fail(f"can't reach the project at {address} ({e}). Its owner's arpp server isn't taking "
                    f"other machines right now: ask them to invite you again (that starts it), or a firewall is "
                    f"in the way.") from None
+    fresh = not (d / ".arpp").exists()
     (d / ".arpp").mkdir(parents=True, exist_ok=True)
     r = {"server": address, "token": args.token} | ({"git": args.git} if args.git else {})
     path = d / ".arpp" / "remote.json"
@@ -249,6 +264,8 @@ def cmd_connect(args):
     except subprocess.TimeoutExpired:
         raise Fail("getting the project took over 3 minutes; is the lead's machine still reachable?") from None
     if p.returncode:
+        if fresh:                                 # so the next try starts clean
+            shutil.rmtree(d / ".arpp", ignore_errors=True)
         raise Fail(f"connected, but setting up failed:\n{p.stderr.strip()}")
     agent = json.loads(path.read_text()).get("agent")
     from .paths import tmux_session_for
@@ -272,6 +289,33 @@ def cmd_connect(args):
         raise Fail("launching failed (see above); fix it and run `arpp launch --loop` there")
 
 
+def moved(address, d):
+    """The project's owner shares it at a new link: this folder follows it there."""
+    from .link import dial
+    path = d / ".arpp" / "remote.json"
+    if not path.exists():
+        raise Fail("to join you also need a code: arpp connect CODE@LINK. (A link alone is for a folder that has "
+                   "joined already: run it there)")
+    r = json.loads(path.read_text())
+    host, _, port = address.rpartition(":")
+    try:
+        with dial(host, int(port), timeout=10) as sock:
+            f = sock.makefile("rwb")
+            f.write(json.dumps({"op": "hello", "token": r.get("token", "")}).encode() + b"\n")
+            f.flush()
+            reply = json.loads(f.readline() or b"{}")
+    except (OSError, ValueError) as e:
+        raise Fail(f"can't reach the project there: {e}") from None
+    if not reply.get("ok"):                       # another project's link: keep the old address
+        raise Fail(f"that link isn't this project's: {reply.get('error', 'no answer')}")
+    r["server"] = address
+    if str(r.get("git", "")).startswith("ext::"):         # the code came through the old address
+        r.pop("git")
+    path.write_text(json.dumps(r, indent=1))
+    path.chmod(0o600)
+    print(f"{d} now follows the project at {host}")
+
+
 def shared_summary(cfg):
     """One line on what other machines get, so nothing is shared by surprise."""
     commit = project_commit(cfg)
@@ -283,19 +327,23 @@ def shared_summary(cfg):
             "minus .gitignore and [git] exclude (default: .env files and keys); check nothing secret is in it.")
 
 
-def enable_listen():
-    """Let other machines connect: [server] listen = "0.0.0.0:8766" in arpp.toml (if it isn't set)."""
+def enable_listen(link=False):
+    """Let other machines connect: [server] listen = "0.0.0.0:8766" in arpp.toml (if it isn't set). link: only
+    through a shared link, so the port is open to this computer alone. True if it changed something."""
     import re
     from .paths import CONFIG
     text = CONFIG.read_text()
+    new = 'listen = "127.0.0.1:8766"' if link else 'listen = "0.0.0.0:8766"'
+    if not link:                                  # so far only through a link: now the network too
+        text = re.sub(r'^listen = "127\.0\.0\.1:8766"', 'listen = ""', text, count=1, flags=re.M)
     if re.search(r'^listen = "[^"]+"', text, re.M):
         return False
     if re.search(r'^listen = ""', text, re.M):
-        text = re.sub(r'^listen = ""', 'listen = "0.0.0.0:8766"', text, count=1, flags=re.M)
+        text = re.sub(r'^listen = ""', new, text, count=1, flags=re.M)
     elif re.search(r"^\[server\]", text, re.M):
-        text = re.sub(r"^\[server\]\n", '[server]\nlisten = "0.0.0.0:8766"\n', text, count=1, flags=re.M)
+        text = re.sub(r"^\[server\]\n", f"[server]\n{new}\n", text, count=1, flags=re.M)
     else:
-        text += '\n[server]\nlisten = "0.0.0.0:8766"\n'
+        text += f"\n[server]\n{new}\n"
     CONFIG.write_text(text)
     return True
 
@@ -313,7 +361,7 @@ def accepting(port, host="127.0.0.1"):
         return False
 
 
-def ensure_listening():
+def ensure_listening(link=False):
     """After inviting someone or adding an agent elsewhere: [server] listen set, and a server running here
     that takes connections on it (started, or restarted if it doesn't listen yet). Returns what it did."""
     import time
@@ -321,10 +369,10 @@ def ensure_listening():
     from .config import load_config
     from .onboarding import tmux_open
     from .paths import ARPP, tmux_session_for
-    changed = enable_listen()
+    changed = enable_listen(link)
     cfg = load_config()
     port = listen_port(cfg)
-    if server.running() and accepting(port):
+    if not changed and server.running() and accepting(port):
         return ""
     did = "started"
     if server.running():                        # running, but without the port: restart it
@@ -348,6 +396,10 @@ def find_by_code(code, where=None, wait=2.5):
     import time
     from .server import DISCOVERY_PORT
     if where:
+        from .link import address_of
+        if address_of(where):
+            host, _, port = address_of(where).rpartition(":")
+            return [(host, int(port), "")]
         host, _, port = where.partition(":")
         return [(local_address(f"{host}:{port or 8766}").rpartition(":")[0], int(port or 8766), host)]
     from .paths import HOME
@@ -386,26 +438,27 @@ def claim(code, where=None):
     from .people import norm_code
     if len(norm_code(code)) != 6:
         raise Fail(f"{code!r} isn't an invitation code (like 4K7-QM2)")
-    print("── looking for the project on this network ...", flush=True)
+    from .link import dial, is_link
+    print("── reaching the project ..." if where else "── looking for the project on this network ...", flush=True)
     servers = find_by_code(code, where)
     errors = []
     for host, port, project in servers:
         try:
-            with socket.create_connection((host, port), timeout=6) as sock:
+            with dial(host, port, timeout=6) as sock:
                 f = sock.makefile("rwb")
                 f.write(json.dumps({"op": "claim", "code": code}).encode() + b"\n")
                 f.flush()
                 reply = json.loads(f.readline() or b"{}")
         except (OSError, ValueError) as e:
-            errors.append(f"{host}:{port}: {e}")
+            errors.append(str(e) if is_link(host) else f"{host}:{port}: {e}")
             continue
         if reply.get("ok"):
             print(f"── found {project or host} at {host}:{port}", flush=True)
-            return f"{host}:{port}", reply["result"]["token"], project or host
+            return f"{host}:{port}", reply["result"]["token"], project or reply["result"].get("project") or host
         errors.append(f"{project or host}: {reply.get('error')}")
     if not servers:
-        raise Fail("no arpp project on this network is waiting for an invitation code. On another network, add "
-                   "the owner's computer: arpp connect CODE@their-computer (they see its name with the code)")
+        raise Fail("no arpp project on this network is waiting for an invitation code. From elsewhere, ask the "
+                   "owner to invite you by link: arpp connect CODE@LINK")
     raise Fail("that code didn't work: " + "; ".join(errors))
 
 

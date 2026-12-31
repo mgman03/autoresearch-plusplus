@@ -12,7 +12,7 @@ opens a palette of every command and `?` explains the screen.
     TEAM ............................│ FEED (live) .............................
     WAITING FOR YOUR DECISION .......│
      status of the last action
-     Enter open  t tasks  s start  m auto/manual  f feed  / more  ? help  Esc quit
+     Enter open  s start  m start/stop multiple agents  / more  ? help  Esc quit
 
 Nothing that goes wrong ends it: errors land in the status line. Commands run in-process with
 their output captured. Used only on a real terminal; otherwise the line console runs.
@@ -769,15 +769,14 @@ class Dialogs:
             elif isinstance(k, str) and k.isprintable():
                 query, sel = query + k, 0
 
-    def ticks(self, title, items, preselect=None, help_="", yes="ok", or_row=False):
+    def ticks(self, title, items, preselect=None, help_="", yes="ok"):
         """A checklist: items [(value, label, note)], all ticked unless `preselect` says otherwise.
-        Space ticks, a ticks all or none, Enter is done (→ [values]), Esc goes back (→ None).
-        or_row: with nothing ticked, Enter takes the highlighted row."""
+        Space ticks, a ticks all or none, Enter is done (→ [values]), Esc goes back (→ None)."""
         chosen = {v for v, _, _ in items} if preselect is None else set(preselect)
         sel = 0
 
         def draw():
-            width = min(self.sc.size[1] - 10, max(56, len(title) + 6, *(len(lbl) + len(note) + 12
+            width = min(self.sc.size[1] - 10, max(64, len(title) + 6, *(len(lbl) + len(note) + 12
                                                                          for _, lbl, note in items)))
             helps = wrap(help_, width) if help_ else []
             top, left, _, w = self.sc.box(len(helps) + len(items) + 3, width, title)
@@ -796,7 +795,7 @@ class Dialogs:
                 if note:
                     self.sc.put(y + i, x + 2, note, a if on else curses.color_pair(BOX_DIM), left + w - x - 2)
             y += len(items) + 1
-            x = self.sc.put(y, left, f" Enter {yes}{f' {items[sel][1]}' if or_row and not chosen else ''} ", curses.color_pair(BAR) | curses.A_BOLD)
+            x = self.sc.put(y, left, f" Enter {yes} ", curses.color_pair(BAR) | curses.A_BOLD)
             self.sc.put(y, x + 2, f"{len(chosen)} of {len(items)} ticked · Space ticks · a all/none · Esc back",
                         curses.color_pair(BOX_DIM), left + w - x - 2)
             return None
@@ -804,7 +803,7 @@ class Dialogs:
             if k == "\x1b":
                 return None
             if k in ENTER:
-                return [v for v, _, _ in items if v in chosen] or ([items[sel][0]] if or_row and items else [])
+                return [v for v, _, _ in items if v in chosen]
             if k == " " and items:
                 chosen.symmetric_difference_update({items[sel][0]})
             elif k == "a":
@@ -1132,7 +1131,7 @@ class Console:
     # ---- what the screen is about
     def holder(self):
         """The lead: who holds the lease, or held it last (a lead that stopped keeps the job until
-        someone else takes over; in manual mode you act for it and the console renews its lease)."""
+        someone else takes over; while it is stopped you act for it and the console renews its lease)."""
         from .state import lease_holder
         s = self.data.s
         if not s:
@@ -1211,8 +1210,8 @@ class Console:
         return waiting(self.cfg, self.data.s, holder) if holder else []
 
     def auto(self):
-        """Auto mode: the lead is an agent that runs (here, or connected from elsewhere), so it decides.
-        Manual mode: nobody runs as the lead, so you decide here."""
+        """Does the lead run (here, or connected from elsewhere)? Then it decides, and you can step in on any
+        change. When it doesn't, everything waits for you. There is nothing to switch."""
         holder = self.holder()
         if not holder or not self.data.s:
             return False
@@ -1258,28 +1257,6 @@ class Console:
                 return
         self.act(f"review {e['id']}", "--as", who, "review", e["id"], verdict, f"{note} (by the human)")
 
-    def toggle_mode(self):
-        from .paths import ROOT, tmux_session_for
-        holder = self.holder()
-        if not holder:
-            return self.choose_lead()
-        if self.auto():
-            if self.dlg.confirm("Manual mode", f"Decide yourself instead of {holder}?\n{holder}'s agent pauses (its "
-                                               f"window stops) so you two don't both decide. m switches back.",
-                                "manual"):
-                tmux_close(tmux_session_for(ROOT), agent_window(holder))
-                self.me = holder
-                self.data.slow_refresh(force=True)
-                self.say(f"manual mode: you decide as {holder}", 2)
-        else:
-            runtime, _, command, _ = runtime_of(self.cfg, holder)
-            if not command or runs_nothing(command):
-                self.say(f"{holder} runs nothing ({runtime or 'not in the team list'}): make an agent with a real "
-                         f"runtime the lead (l) for auto mode", 1)
-                return
-            if self.dlg.confirm("Auto mode", f"Let {holder} decide again? Its agent starts.", "auto"):
-                self.act(f"start {holder}", "launch", "--loop", "--only", holder)
-
     def ready(self, item):
         e, ok, no = item
         need = self.cfg["review"]["min_approvals"] if self.cfg["review"]["required"] else 0
@@ -1294,7 +1271,7 @@ class Console:
     def a_unit(self):
         return "a task" if self.unit() == "task" else "an idea"
 
-    KEY_COMMAND = {"s": "launch", "x": "launch", "l": "lead", "m": "mode", "a": "accept", "r": "reject"}
+    KEY_COMMAND = {"s": "launch", "x": "launch", "l": "lead", "m": "launch", "a": "accept", "r": "reject"}
 
     def next_step(self):
         lines, key, label, action = self._next_step()
@@ -1316,13 +1293,14 @@ class Console:
         holder = self.holder()
         items = self.waiting()
         team = self.team()
+        stop = ("n", "stop them", self.stop_agents) if self.may("launch") else (None, None, None)
         if holder is None:
             self.mood = "stuck"
             return ["Nobody is the lead, so no work can be accepted."], "l", "choose a lead", self.choose_lead
         if not d.agents_up and team and (s["experiments"] or open_backlog(s)):
             self.mood = "idle"                    # stopped comes first: nothing moves until they run
             n = len(items)
-            waits = f": {n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for a decision (n opens one)" \
+            waits = f": {n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for a decision (Enter opens one)" \
                 if n else ""
             return [f"The agents are stopped{waits}. n starts them."], "n", "start them", self.start_agents
         blocked = [it[0] for it in items if not it[2] and self.cfg["review"]["required"]
@@ -1333,9 +1311,9 @@ class Console:
             what = f"{len(blocked)} changes need a review" if len(blocked) > 1 else f"{e['id']} needs a review"
             if self.auto():
                 self.mood = "ok"
-                return [f"Auto mode: {what} and no reviewer is running, so {holder} (the lead) reviews it itself."], \
+                return [f"{what[0].upper() + what[1:]} and no reviewer is running, so {holder} (the lead) reviews it itself."], \
                     "n", "look at it", lambda: self.open_item(e)
-            return [f"Manual mode: you decide as {holder}. {what} and no reviewer is running, so you review it "
+            return [f"{holder} isn't running, so you decide. {what[0].upper() + what[1:]} and no reviewer is running, so you review it "
                     f"as you decide."], "n", "look at it", lambda: self.open_item(e)
         if blocked and self.auto():
             return deadlock()
@@ -1349,8 +1327,7 @@ class Console:
             if not d.agents_up:
                 return ["The agents are stopped."], "n", "start them", self.start_agents
             self.mood = "ok"
-            return [f"Auto mode: the agents work and {holder} decides. Nothing needs you."], \
-                "m", "decide yourself", self.toggle_mode
+            return [f"The agents work and {holder} decides. Nothing needs you."], *stop
         self.me = holder                          # manual mode: you decide, as the lead
         self.keep_lease(holder)
         ready = [it for it in items if self.ready(it)]
@@ -1378,10 +1355,10 @@ class Console:
         if not backlog and not open_work:
             return ["The agents are out of work: the backlog is empty."], "t", f"add {self.a_unit()}", self.add_task
         self.mood = "ok"
-        return ["The agents are working. Nothing needs you right now."], None, None, None
+        return ["The agents are working. Nothing needs you right now."], *stop
 
     def keep_lease(self, holder):
-        """In manual mode you act as the lead; keep its lease from running out while you do."""
+        """While the lead is stopped you act for it; keep its lease from running out while you do."""
         from .state import lease_holder
         if self.level or lease_holder(self.data.s, self.cfg) == holder or time.time() - getattr(self, "_leased", 0) < 60:
             return
@@ -1447,7 +1424,7 @@ class Console:
         auto = self.auto()
         # top bar: the project, and who decides
         sc.topbar(f"arpp · {ROOT.name}" + (f" · you: {self.person} ({self.level})" if self.person else ""),
-                  f"{'AUTO' if auto else 'MANUAL' if self.data.agents_up else 'STOPPED'} · lead {holder or 'none'}")
+                  f"{holder} decides" if auto else f"you decide · {holder or 'no lead'} isn't running")
         lines, key, label, _ = self.next_step()
         mood = self.mood
         if self.data.error:
@@ -1675,16 +1652,19 @@ class Console:
         running = self.data.agents_up
         some_stopped = any(agent_window(n) not in self.data.windows for n in self.team())
         owner = self.level is None
+        n_up = sum(agent_window(n) in self.data.windows for n in self.team())
+        many = ["start"] * (len(self.team()) - n_up > 1) + ["stop"] * (n_up > 1)
         kind, who = self.selected()
         who = who if kind == "agent" else ""
         up = bool(who) and agent_window(who) in self.data.windows
-        sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit() + "s")]
+        sc.keys(h - 1, 0, [("Enter", "open")]
                 + ([("s", f"start {who}")] if who and not up and owner else [("s", "start")] if some_stopped and owner
                    and not who else [])
                 + ([("x", f"stop {who}")] if up and owner else [("x", "stop")] if running and owner and not who else [])
-                + ([("m", "manual" if auto else "auto")] if owner else []) + ([("a", "your agent")] if owner is False
+                + ([("m", "/".join(many) + " multiple agents")] if owner and many else [])
+                + ([("a", "your agent")] if owner is False
                                                                               and self.may("remote") else [])
-                + [("f", "feed"), ("/", "command"), ("?", "help"), ("Esc", "quit")])
+                + [("/", "command"), ("?", "help"), ("Esc", "quit")])
         if not getattr(self, "bar", None):        # the command bar keeps its cursor
             with contextlib.suppress(curses.error):
                 curses.curs_set(0)
@@ -1820,7 +1800,7 @@ class Console:
         from .commands.next import change_block, plan_lines
         from .state import last_eval
         e = self.data.s["experiments"].get(e["id"], e)
-        is_lead = self.me == self.holder()
+        is_lead = bool(self.holder()) and (self.level is None or self.me == self.holder())
         lines = [f"▌ {e['id']}  by {e['agent']}  ·  {e['status']}", ""]
         lines += [x.strip() for x in plan_lines(self.cfg, e)]
         if e["handoffs"]:
@@ -1837,20 +1817,22 @@ class Console:
             except Exception as err:
                 lines += ["", f"(no change to show: {err})"]
         open_ = e["status"] == "handed-off"
-        manual = is_lead and not self.auto() and open_
-        if manual:
-            lines[1:1] = [[("  ", ""), (" YOUR DECISION ", "key"), ("  You are the lead (manual mode): ", "dim"),
+        if is_lead and open_:
+            lines[1:1] = [[("  ", ""), (" YOUR DECISION ", "key"), (f"  {self.holder()} decides, but you can do it first: " if self.auto() else "  The lead isn't running, so it's yours: ",
+                                                       "dim"),
                            ("a", "acc+bold"), (" accepts it as the next version, ", "dim"), ("r", "acc+bold"),
                            (" rejects it.", "dim")]] + [[("  ⚠ " + x, "warn")] for x in self.concerns(e)]
-            keys = [("a", "accept"), ("r", "reject")]
+            keys = [("a", "accept"), ("r", "reject"), ("c", "ask for changes")]
         elif open_:
-            lines[1:1] = [[("  ", ""), (" WAITING ", "key"), (f"  {self.holder()} decides (auto mode). You can still review "
+            lines[1:1] = [[("  ", ""), (" WAITING ", "key"), (f"  {self.holder()} decides. You can still review "
                                                    f"it: ", "dim"), ("v", "acc+bold"), (" approves, ", "dim"),
                            ("c", "acc+bold"), (" asks for changes.", "dim")]]
             keys = [("v", "approve"), ("c", "ask for changes")]
         else:
             keys = []
         k = self.page(f"{e['id']} · {last_eval(e)['verdict'] if e['evals'] else e['status']}", lines, keys)
+        if k in ("a", "r") and not self.level:
+            self.me = self.holder() or self.me        # you decide in the lead's name
         if k == "a" and self.can("accept"):
             self.accept(e)
         elif k == "r" and self.can("reject"):
@@ -2724,13 +2706,24 @@ class Console:
         if msg:
             self.act("post", "--as", self.me or self.holder(), "post", msg)
 
+    def many_agents(self):
+        """m: start or stop several at once; asks which of the two only when both are possible."""
+        up = [n for n in self.team() if agent_window(n) in self.data.windows]
+        down = [a["name"] for a in self.cfg["agents"] if agent_window(a["name"]) not in self.data.windows]
+        what = "start" if not up else "stop" if not down else self.dlg.choose("Several agents at once", [
+            ("start", "Start agents", f"{len(down)} stopped"), ("stop", "Stop agents", f"{len(up)} running")], filter_=False)
+        if what == "start":
+            self.start_agents()
+        elif what == "stop":
+            self.stop_agents()
+
     def start_agents(self):
         from .paths import ROOT, tmux_session_for
         roster = [a["name"] for a in self.cfg["agents"] if agent_window(a["name"]) not in self.data.windows
                   and a["name"] in (self.data.s or {}).get("agents", {})
                   and not self.data.s["agents"][a["name"]]["retired"]]
         if not roster:
-            self.say("every agent here is already running (x stops them)" if self.cfg["agents"] else
+            self.say("every agent here is already running (m stops them)" if self.cfg["agents"] else
                      "nobody to start: / adds an agent", 1)
             return
         if len(roster) > 1:
@@ -2881,11 +2874,11 @@ class Console:
             self.restart(name)
 
     def pick_agents(self, title, names, yes):
-        """Some of these agents: the highlighted row, or every ticked one. Nothing is ticked beforehand."""
-        pick = self.dlg.ticks(title, [("*", "all of them", "")] + [(n, n, runtime_label(self.cfg, n)) for n in names],
-                              preselect=(), or_row=True, yes=yes,
-                              help_="Enter takes the highlighted row; tick several with Space.")
-        return names if pick and "*" in pick else pick
+        """Some of these agents: all are ticked at first, Space unticks. Enter only ever submits the ticks."""
+        pick = self.dlg.ticks(title, [(n, n, runtime_label(self.cfg, n)) for n in names], yes=yes)
+        if pick == []:
+            self.say(f"nobody was ticked: no agent to {yes}", 3)
+        return pick
 
     def start_one(self, name):
         if name in self.elsewhere() or name not in [a["name"] for a in self.cfg["agents"]]:
@@ -3287,30 +3280,88 @@ class Console:
             st["level"] = self.dlg.choose(f"What may {st['name']} do?", [
                 (lv, lv, LEVEL_TEXT[lv]) for lv in LEVELS], filter_=False, start=st.get("level", "contribute"))
             return bool(st["level"]) or None
-        st = steps(ask_name, ask_level)
+
+        def ask_how(st):
+            import shutil
+            st["how"] = self.dlg.choose(f"How does {st['name']} connect?", [
+                ("link", "Through a link", "from anywhere, encrypted; Cloudflare passes it on"
+                 + ("" if shutil.which("cloudflared") else " (first: brew install cloudflared)")),
+                ("network", "Same network", "both computers in the same Wi-Fi or VPN; not encrypted")],
+                filter_=False, start=st.get("how", "link"),
+                help_="Either way they need arpp on their computer. Only watching? /share needs nothing there.")
+            return bool(st["how"]) or None
+        st = steps(ask_name, ask_level, ask_how)
         if not st:
             return
         import socket
-        code, out = run_arpp("invite", st["name"], "--level", st["level"])
+        link = st["how"] == "link"
+        if link:
+            self.busy_line("asking Cloudflare for a link …")
+        code, out = run_arpp("invite", st["name"], "--level", st["level"], *(["--link"] if link else []))
         if code or "Their code:" not in out:
             self.page("couldn't invite them", out.splitlines())
             return
         invite_code = out.split("Their code:")[1].split()[0]
         host = socket.gethostname().split(".")[0]
-        copied = Path("/usr/bin/pbcopy").exists() and subprocess.run(
-            ["/usr/bin/pbcopy"], input=invite_code, text=True).returncode == 0
+        copied = self.copy(f"arpp connect {invite_code}")
         others = [f"  {n:14} {v['level']:11} {LEVEL_TEXT[v['level']]}" for n, v in sorted(people().items())]
         self.page(f"invite {st['name']}", [
             [("▌ ", "acc"), (f"{st['name']} may {st['level']}", "head"), (f": {LEVEL_TEXT[st['level']]}", "dim")], "",
-            [("  Their code   ", "dim"), (f" {invite_code} ", "key"), ("   (on your clipboard)" if copied else "", "dim")],
-            "",
-            "  On their machine, with arpp installed: run  arpp  and type the code (j), or  arpp connect "
-            + invite_code + ".",
-            "  It finds this computer on the same network by itself. On another network: "
-            f"arpp connect {invite_code}@{host}", "",
+            [("  On their computer, with arpp installed", "dim"), (" (copied)" if copied else "", "dim")], "",
+            [("  ", 0), (f" arpp connect {invite_code} ", "key")], "",
+            *(["  It works from anywhere, as long as you share. A new link later: they run  arpp connect LINK  in "
+               "their copy."] if link else
+              ["  It finds this computer on the same network by itself. Over a VPN: "
+               f"arpp connect {invite_code}@{host}"]), "",
             [("  · The code works once, for a day. Starting and stopping the team stays with you.", "dim")],
-            [("  · The connection is not encrypted: use it on a network you trust.", "dim")],
+            [("  · Invite only people you trust: their code runs on this computer when it is checked.", "dim")],
+            [("  · Encrypted on the way; it passes through Cloudflare. /share ends the link." if link else
+              "  · The connection is not encrypted: use it on a network you trust.", "dim")],
             "", [("▌ ", "acc"), ("Everyone invited", "head")], *others])
+
+    def copy(self, text):
+        return Path("/usr/bin/pbcopy").exists() and subprocess.run(["/usr/bin/pbcopy"], input=text, text=True).returncode == 0
+
+    def busy_line(self, text):
+        """One line at the bottom while something slow runs."""
+        h, w = self.sc.size
+        with contextlib.suppress(curses.error):
+            self.scr.addnstr(h - 1, 0, f" {text}".ljust(w - 1), w - 1, curses.A_REVERSE)
+        self.scr.refresh()
+
+    def share(self):
+        """Show the project in a browser: a link and a code for one person; or end the link."""
+        from . import web
+        note = web.shared()
+        if note:
+            what = self.dlg.choose("Shared now", [
+                ("code", "Let someone watch", "a code for one more person"),
+                ("stop", "Stop sharing", "the link ends for everyone" + (", also for people who joined through it"
+                                                                          if note.get("join") else ""))],
+                filter_=False, help_=note["url"])
+            if what == "stop":
+                web.stop_sharing()
+            if what != "code":
+                return
+        name = self.dlg.name("Share: watch in a browser", "Who is it for?", "",
+                             help_="They open a link, type a code and see the score, the team and the ledger, also on a "
+                                   "phone. They can't change anything and install nothing.")
+        if not name:
+            return
+        self.busy_line("asking Cloudflare for a link …")
+        code, out = run_arpp("share", name, "--background")
+        if code or "Their code:" not in out or "The link:" not in out:
+            self.page("couldn't share it", out.splitlines())
+            return
+        url, key = (out.split(x)[1].split()[0] for x in ("The link:", "Their code:"))
+        copied = self.copy(url)
+        self.page(f"share with {name}", [
+            [("▌ ", "acc"), (f"{name} can watch", "head"), (", and change nothing", "dim")], "",
+            [("  Link   ", "dim"), (f" {url} ", "key"), ("   (copied)" if copied else "", "dim")],
+            [("  Code   ", "dim"), (f" {key} ", "key")], "",
+            [("  · The code works once, for a day; that browser then stays signed in.", "dim")],
+            [("  · A new link can take a minute to open. It works while this computer is on.", "dim")],
+            [("  · /share again: a code for someone else, or stop sharing.", "dim")]])
 
     def add_own_agent(self):
         """A person adds an agent of their own: it runs on their machine, with their own sign-in."""
@@ -3436,7 +3487,8 @@ class Console:
                 "<how many> [role] [cli] [like agent]")
             add("add agent", "a new member of the team, on this machine (or several)", lambda a: self.add_agent())
             add("add sub-team", "a few agents with the same settings and one focus", lambda a: self.add_agent(team=True))
-            add("invite", "let a person follow the project from their machine", lambda a: self.invite_person())
+            add("share", "a link to watch the project in a browser, also on a phone", lambda a: self.share())
+            add("invite", "let a person work along from their own machine", lambda a: self.invite_person())
         else:
             add("add agent", "an agent of your own, on this machine", lambda a: self.add_own_agent(), "remote")
         add("sub-agent", "a sub-agent working for one agent", one(self.add_subagent), "launch", "<agent>")
@@ -3453,8 +3505,6 @@ class Console:
         add("open", "an agent's view, or a change waiting for a decision", self.bar_open, "show", "<agent or change>")
         add("lead", "change who decides (or name the new lead)", lambda a: self.take_lead(a) if a in self.team()
             else self.choose_lead(), "lead", "[agent]")
-        add("manual" if self.auto() else "auto", "decide yourself" if self.auto() else "let the lead decide",
-            lambda a: self.toggle_mode(), "mode")
         add("model", "change an agent's model", one(self.change_model), "launch", "<agent>")
         add("reasoning", "how hard an agent's model thinks: more uses up the subscription sooner",
             one(self.change_effort), "launch", "<agent>")
@@ -3462,7 +3512,7 @@ class Console:
         if any(a.get("team") for a in self.cfg["agents"]):
             add("team-lead", "make an agent the lead of its sub-team", one(self.make_team_lead), "launch", "<agent>")
         add("restart", "restart an agent", one(self.restart), "launch", "<agent>")
-        add("help", "the keys and how it works", lambda a: self.help())
+        add("help", "how it works, briefly", lambda a: self.help())
         def leave(arg):
             raise KeyboardInterrupt
         add("quit", "leave the console (the agents keep running)", leave)
@@ -3671,26 +3721,16 @@ class Console:
             sc.put(top + i, xx + 2, desc, attr | (0 if on else curses.A_DIM), max(0, width - (xx + 1)))
 
     def help(self):
-        """The keys, grouped, in a box over the screen. Any key closes it."""
+        """How it works in a few lines, then where every action is: the command bar. Any key closes it."""
         unit = self.unit()
         groups = [
             ("How it works", [
-                ("", f"Agents take {unit}s, change the code in their own copy, check it and hand it"),
-                ("", "to the lead, who accepts it as the next version or rejects it."),
-                ("", "The box at the top always says what needs you, and its key does it."),
-                ("", "It turns red (STALLED) when nothing can move until you act.")]),
-            ("Main screen", [
-                ("n", "do what the top box says"), ("↑ ↓  Enter", "select, and open: finished work or an agent"),
-                ("t", f"{unit}s: add, look at, delete"), ("s / x", "start / stop the agents"),
-                ("m", "auto (an agent leads) / manual (you decide)"), ("l", "choose the lead"),
-                ("f", "the whole feed"), ("/ledger", "every entry: who, what, result"),
-                ("/progress", "work by stage, what each version added, what waits"),
-                ("/accounts", "your logins: add a second account, choose who uses it"), ("PgUp PgDn", "scroll the feed"),
-                ("/", "the command bar: every action by name (or just start typing)"), ("Esc", "quit")]),
-            ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
-            ("An agent", [("s / x / r", "start / stop / restart it"), ("m", "change its model"), ("e", "how hard it thinks (reasoning level)"),
-                          ("l", "make it the lead"), ("d", "remove it from the team")]),
-            ("Shaping the agents", [("", "program.md and roles/<role>.md in the project; settings in arpp.toml")]),
+                ("", f"The agents pick {unit}s, change their own copy of the project and check it."),
+                ("", "The lead then accepts the change as the next version, or rejects it."),
+                ("", "While no lead runs, you decide. The box at the top says what needs you.")]),
+            ("What you can do", [
+                ("/", "type a command: every action is there, with a short explanation"),
+                ("↑ ↓  Enter", "pick an agent or a change, and open it")]),
         ]
         rows = []
         for title, items in groups:
@@ -3797,8 +3837,8 @@ class Console:
             if self.can("post"):
                 self.post()
         elif k == "m":
-            if self.can("mode"):
-                self.toggle_mode()
+            if self.can("launch"):
+                self.many_agents()
         elif k in ("l", "L"):
             if self.can("lead"):
                 self.choose_lead()
@@ -4209,7 +4249,7 @@ class Picker:
             st["line"] = self.dlg.text(
                 "Join a project", "The code you were given (like 4K7-QM2):",
                 st.get("line", ""), help_="The project's owner makes it in their console (/ invite). It finds their "
-                "computer on this network by itself; on another network add @their-computer.")
+                "computer on this network by itself; from elsewhere it comes with a link: paste all of it.")
             return bool(st["line"]) or None
 
         def folder(st):

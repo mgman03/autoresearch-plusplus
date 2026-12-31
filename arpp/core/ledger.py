@@ -153,7 +153,8 @@ class Client:
         addr = remote()
         if addr:
             try:
-                self.sock = socket.create_connection(addr, timeout=5)
+                from .link import dial
+                self.sock = dial(*addr, timeout=5)
             except OSError as e:
                 raise Fail(f"can't reach arpp serve at {addr[0]}:{addr[1]} (ARPP_SERVER): {e}") from None
         else:

@@ -266,8 +266,14 @@ def cmd_share(args, cfg):
     if os.environ.get("ARPP_TOKEN"):
         raise Fail("only the project's owner shares it")
     require_init()
+    if args.stop:
+        print("Not shared any more." if web.stop_sharing() else "It wasn't shared.")
+        return
     if args.name:
         code = people.web_code(args.name, args.level)
+        note = web.ensure_shared() if args.background else web.shared()
+        if note:
+            print(f"The link:  {note['url']}")
         print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}.\n\n  Their code:  {code}\n\n"
               f"They open the link `arpp share` shows and type the code. It works once, for {people.CODE_HOURS} hours; "
               f"that browser stays signed in.\n`arpp invite --remove {args.name}` ends it.")
@@ -293,12 +299,26 @@ def cmd_invite(args, cfg):
             mine = f"  agents: {', '.join(v['agents'])}" if v.get("agents") else ""
             print(f"{n:16} {v['level']:11} {people.LEVEL_TEXT[v['level']]}{mine}")
         return
+    note = None
+    if args.link:
+        from .. import web
+        note = web.ensure_shared()                       # first: without a link there is nothing to invite to
     people.invite(args.name, args.level)
     code = people.code_for(args.name)
-    did = remote.ensure_listening()
+    did = remote.ensure_listening(link=args.link)
+    if note:
+        web.ensure_shared(join=True)
     if did:
         print(f"── {did}")
     history.publish_all()
+    if note:
+        print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}.\n\n"
+              f"  Their code:  {code}@{note['url'].split('://')[1]}\n\n"
+              f"On their machine (arpp installed): `arpp connect` and the whole code, or in `arpp`: n, Join, then the "
+              f"code. It works from anywhere, once, for {people.CODE_HOURS} hours. The link lasts as long as you "
+              f"share; after a new one they run `arpp connect NEW-LINK` in their copy. Invite only people you "
+              f"trust: their code runs here when it is checked. `arpp invite --remove {args.name}` takes it back.")
+        return
     import socket
     host = socket.gethostname().split(".")[0]
     print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}.\n\n"
@@ -388,11 +408,16 @@ def register(add):
                    "(not encrypted: for a network you trust)")
     p.add_argument("--write", action="store_true", help="let people with the level contribute or manage send "
                    "messages, ideas and tasks from the page (without it the page is read-only for everyone)")
+    p.add_argument("--background", action="store_true", help="with a name: also start the link, in its own tmux "
+                   "window, if there is none yet")
+    p.add_argument("--stop", action="store_true", help="end the link")
     p.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     p = add("invite", cmd_invite, "invite a person to follow the project from their machine (watch, contribute "
             "or manage); no name lists them")
     p.add_argument("name", nargs="?")
     p.add_argument("--level", choices=("watch", "contribute", "manage"), default="contribute")
+    p.add_argument("--link", action="store_true", help="they join from anywhere, through a Cloudflare link "
+                   "(encrypted; only this computer needs cloudflared) instead of the local network")
     p.add_argument("--remove", metavar="NAME", help="take an invitation back")
     p = add("connect", None, "on another machine: connect this directory to the lead's server and start the agent")
     p.add_argument("address", metavar="HOST:PORT|CODE", help="the owner's address, or an invitation code alone")

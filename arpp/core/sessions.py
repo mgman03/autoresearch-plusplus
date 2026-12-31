@@ -72,9 +72,10 @@ def server_answers(root):
 
 
 def tcp_answers(address):
+    from .link import dial
     host, _, port = address.rpartition(":")
     try:
-        with socket.create_connection((host.strip("[]"), int(port)), timeout=0.5):
+        with dial(host.strip("[]"), int(port), timeout=0.5):
             return True
     except (OSError, ValueError):
         return False
@@ -82,9 +83,10 @@ def tcp_answers(address):
 
 def remote_overview(r):
     """The owner's overview() for a followed project (remote.json `r`), or None if it doesn't answer."""
+    from .link import dial
     host, _, port = r.get("server", "").rpartition(":")
     try:
-        with socket.create_connection((host.strip("[]"), int(port)), timeout=1.5) as sock:
+        with dial(host.strip("[]"), int(port), timeout=1.5) as sock:
             sock.settimeout(3)
             f = sock.makefile("rwb")
             for req in ({"op": "hello", "token": r.get("token", "")}, {"op": "overview"}):

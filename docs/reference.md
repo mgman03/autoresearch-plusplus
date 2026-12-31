@@ -474,6 +474,9 @@ Only your computer needs anything (`brew install cloudflared`, no account); ever
 prints. The link is new every time, and ends with the command (Ctrl-C). `--local` leaves the link out; `--wifi` lets
 devices on the same network open it instead, without cloudflared (not encrypted: for a network you trust).
 
+In the console: `/share` starts the link in the background, shows it with a code, and later ends it
+(`arpp share NAME --background`, `arpp share --stop`).
+
 `arpp share NAME` prints a one-time code for that person, valid for 24 hours. Without one the page shows
 only the sign-in. The page is read-only for everyone. Started with `arpp share --write`, people with the
 level *contribute* or *manage* (`arpp share NAME --level ...`) can also send messages and add ideas or tasks. Deciding on work, and running own agents, needs arpp on their machine
@@ -497,8 +500,18 @@ Starting and stopping the team, inviting people, the lead and removing agents st
 machines and prints a short code like `4K7-QM2`, valid once for 24 hours. The person runs `arpp connect
 4K7-QM2` (or types it into `arpp` → Join): their arpp asks the local network which arpp server is waiting
 for a code (the question carries no code), trades the code for their token there, fetches the project and
-opens its console, with their name and level in its top bar. On another network: `arpp connect
-4K7-QM2@owners-computer`. After 20 wrong codes in 10 minutes the server takes no codes for a while. `arpp invite` lists who is invited; `arpp invite
+opens its console, with their name and level in its top bar. Over a VPN: `arpp connect
+4K7-QM2@owners-computer`.
+
+**From anywhere:** `arpp invite NAME --link` (or *Through a link* when the console's `/invite` asks) sends the
+same connection through the Cloudflare link of `arpp share`, which it starts if needed. The person runs `arpp
+connect 4K7-QM2@some-words.trycloudflare.com`; they need arpp, not cloudflared. The connection is encrypted up to
+Cloudflare and on to your computer; Cloudflare itself could read it. Joining is off until you invite someone this
+way, and every connection still has to show its token. The link lasts as long as you share (computer on); after a new one, `arpp
+connect NEW-LINK` in the joined folder follows it. Invite only people you trust: their code runs on your
+computer when it is checked or accepted.
+
+ After 20 wrong codes in 10 minutes the server takes no codes for a while. `arpp invite` lists who is invited; `arpp invite
 --remove NAME` takes it back. People never write the ledger themselves: what they do in the console is
 sent to the owner's server, which checks it against their level and runs it there, as the lead (messages
 say who sent them). They can fetch the code but not push it.
@@ -590,9 +603,8 @@ here or on another machine, message everyone, change the lead, succession),
 PROGRESS shows when it last got better, and tasks done of all filed, or for research the
 metric from the baseline to the current version with a trend.
 
-**Auto and manual mode.** When the lead is an agent that runs, the console is in AUTO mode:
-the lead decides and nothing asks you to. MANUAL mode (no lead agent running, or `m`) makes you
-the one who decides; `m` pauses the lead agent so you two don't both decide, and switches back.
+**Who decides.** While the lead agent runs, it decides and nothing asks you to; you can still open any
+finished change and accept (a) or reject (r) it first. When no lead runs, everything waits for you.
 If changes wait for a review that no running agent can give, NEXT says so either way.
 When work is ready for you or an agent stalls, it rings and (on macOS) notifies
 (`ARPP_NOTIFY=0` turns that off). Nothing that goes wrong ends it.

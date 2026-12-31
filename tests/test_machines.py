@@ -222,5 +222,49 @@ class TwoMachines(unittest.TestCase):
         self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
 
 
+    def test_everything_goes_through_a_shared_link(self):
+        import json
+        address, token = self.start(git_remote=False)
+        port, note = free_port(), self.a / ".arpp" / "share.json"
+        page = subprocess.Popen([sys.executable, "arpp.py", "share", "--local", "--port", str(port)], cwd=self.a,
+                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                with socket.socket() as s:
+                    if s.connect_ex(("127.0.0.1", port)) == 0:
+                        break
+                time.sleep(0.05)
+            link = f"http://127.0.0.1:{port}"
+            self.assertIn("only shown there", self.run_in(self.b, "connect", link, token, "--no-launch", ok=False))         # sharing alone: no joining
+            note.write_text(json.dumps({"url": link, "pid": page.pid, "join": True}))
+            self.assertIn("not valid here", self.run_in(self.b, "connect", link, "wrong", "--no-launch", ok=False))
+            self.assertIn("as carol", self.run_in(self.b, "connect", link, token, "--no-launch"))
+            self.assertEqual(json.loads((self.b / ".arpp" / "remote.json").read_text())["server"], link)
+            self.fix_sub("carol-sub")                                # ledger, code down and code up
+            self.assertIn("ACCEPTED carol-sub as v1", self.lead("accept", "carol-sub"))
+            big = self.b / "work" / "carol" / "big.txt"
+            self.carol("start", "carol-big", "--title", "a big file", "--area", "data")
+            big.write_text("".join(f"{i * 7919 % 1000003}\n" for i in range(400000)))      # over a frame, both ways
+            self.carol("check", "carol-big")
+            self.carol("handoff", "carol-big", "--to", "lead", "big")
+            self.assertIn("ACCEPTED carol-big", self.lead("accept", "carol-big"))
+            # a person with a one-time code, and a new address later
+            code = next(x.split(":")[1].strip() for x in self.run_in(self.a, "invite", "ann").splitlines() if "Their code:" in x)
+            c = self.tmp / "c"
+            c.mkdir()
+            self.assertIn("as ann", self.run_in(c, "connect", f"{code}@{link}", "--no-launch"))
+            self.assertIn("carol-big", self.run_in(c, "status", "--full"))
+            self.assertIn("now follows", self.run_in(c, "connect", link))
+            self.run_in(c, "connect", f"{code}@{link}", "--no-launch", ok=False)              # used up
+            # a browser on another site can't use the way in
+            with socket.create_connection(("127.0.0.1", port)) as s:
+                s.sendall(b"GET /join HTTP/1.1\r\nHost: x\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\n"
+                          b"Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n")
+                self.assertIn(b"403", s.recv(200))
+        finally:
+            page.terminate()
+            page.wait(timeout=10)
+
+
 if __name__ == "__main__":
     unittest.main()
