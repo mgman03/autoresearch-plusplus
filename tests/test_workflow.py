@@ -330,6 +330,24 @@ class Workflow(unittest.TestCase):
         time.sleep(1.5)                                                            # a new message ends the wait
         self.arpp("bob", "post", "--to", "alice", "ring fixtures regress")
         waiting.wait(timeout=20)
+        self.assertFalse(list((self.dir / ".arpp").glob("idle-*")))                 # the idle mark goes with the wait
+
+    def test_idle_mark_and_a_researcher_rests_briefly(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        waiting = subprocess.Popen([sys.executable, "arpp.py", "--as", "alice", "wait", "--max", "3600"], cwd=self.dir,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            self.assertIn("(up to 120 s)", waiting.stdout.readline())      # it can always look for the next idea
+            mark = self.dir / ".arpp" / "idle-alice"
+            for _ in range(50):
+                if mark.exists():
+                    break
+                time.sleep(0.1)
+            self.assertEqual(json.loads(mark.read_text())["pid"], waiting.pid)
+        finally:
+            waiting.kill()
+            waiting.communicate()
         self.assertIn("list the commands you may run", self.arpp("alice", "help"))
         self.assertIn("one of: combine,", self.arpp("alice", "help"))
         self.assertIn("three-way merge", self.arpp("alice", "help", "combine"))

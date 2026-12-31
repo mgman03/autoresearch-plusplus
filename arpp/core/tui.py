@@ -20,7 +20,8 @@ their output captured. Used only on a real terminal; otherwise the line console 
 import contextlib
 import curses
 
-from . import clis
+from . import clis, runners
+from .idle import idle_since
 from .models import NOTHING, runs_nothing
 import io
 import json
@@ -1397,7 +1398,9 @@ class Console:
         s = self.data.s
         if name in s["stalled"] and running:
             return "stalled: its CLI keeps exiting · Enter shows why", 1, True
-        work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
+        mine = [e for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
+        work = [e["id"] for e in mine if e["status"] != "handed-off"]
+        given = [e["id"] for e in mine if e["status"] == "handed-off"]        # done for now: the lead decides
         more = f"  +{len(work) - 1} more" if len(work) > 1 else ""
         # what waits on it: handoffs it decides (the lead), or changes it hasn't reviewed (reviewers)
         handed = sorted((e for e in s["experiments"].values() if e["status"] == "handed-off"), key=lambda e: e["active"])
@@ -1406,15 +1409,24 @@ class Console:
                   and not any(r["agent"] == name and r["rev"] == e["evals"][-1]["rev"] for r in e["reviews"])]
         if running or remote:
             if work:
-                return f"working on {work[0]}{more}", 0, False
+                return f"working on {work[0]}{more}" + (f"  ·  {len(decide)} to decide" if decide else ""), 0, False
+            since = None if remote else idle_since(name)
+            if since:
+                mins = int((time.time() - since) / 60)
+                todo = f"{len(decide)} to decide" if decide else f"{len(review)} to review" if review else \
+                    f"{given[0]} is with the lead" if given else "waiting for work"
+                return "idle" + (f" {mins}m" if mins else "") + f" · {todo}", DIM_PAIR, False
             if decide:
                 extra = f"  +{len(decide) - 1} more" if len(decide) > 1 else ""
                 return f"reviewing and deciding {decide[0]}{extra}", 0, False
             if review:
                 extra = f"  +{len(review) - 1} more" if len(review) > 1 else ""
                 return f"reviewing {review[0]}{extra}", 0, False
-            return "idle, waiting for work", DIM_PAIR, False
-        waiting = [f"{len(work)} open"] * bool(work) + [f"{len(decide)} to decide"] * bool(decide)
+            if remote:                                  # no idle mark from another machine: can't tell
+                return "nothing open", DIM_PAIR, False
+            return ("planning the next " + self.unit() if "prereg" in self.caps(name) and name != self.holder()
+                    else "looking through the results"), 0, False
+        waiting = [f"{len(mine)} open"] * bool(mine) + [f"{len(decide)} to decide"] * bool(decide)
         return ("stopped · " + " · ".join(waiting) if waiting else "stopped"), DIM_PAIR, False
 
     def draw(self):
@@ -1527,9 +1539,15 @@ class Console:
             if w > 90:
                 sc.put(y, x, runtime_label(self.cfg, name), base | (0 if on else curses.color_pair(DIM_PAIR)), 22)
                 x += 24
+            try:                                       # its own subscription is used up: what runs it meanwhile
+                nth, now = runners.running(self.cfg, name) if running else (0, None)
+                stand_in = f"⇄ on {runners.label(self.cfg, now)}" if nth else None
+            except Exception:
+                stand_in = None
             sub_lead = self.team_of(name) and "/" not in name and team_lead(self.cfg, self.team_of(name)) == name
             tags = [t for t in (("♛ lead", 3) if name == holder else None, ("★ leads " + self.team_of(name), ACCENT)
                                 if sub_lead else None, (f"@{remote}", 6) if remote else None,
+                                (stand_in, 3) if stand_in else None,
                                 ("you", DIM_PAIR) if name == self.me and name != holder else None) if t]
             tag_w = sum(len(t) + 2 for t, _ in tags)
             room = max(4, w - x - tag_w - 2)
@@ -1573,30 +1591,26 @@ class Console:
         # the dancer gets a column on the right of everything below the team, when it fits
         from . import dancer
         from .models import tool_of
-        crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini"}.get(tool_of(runtime_of(self.cfg, n)[2]))
+        crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini", "agy": "gemini"}.get(tool_of(runtime_of(self.cfg, n)[2]))
                 for n in s["agents"] if agent_window(n) in self.data.windows]   # one tung per running agent
         if not crew and s["agents"]:              # asleep: dressed as the team's first agent
-            crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini"}.get(
+            crew = [{"claude": "claude", "codex": "codex", "gemini": "gemini", "agy": "gemini"}.get(
                 tool_of(runtime_of(self.cfg, next(iter(s["agents"])))[2]))]
         spot = (dancer.area(crew, w - 90, bottom - y - 1) if curses.COLORS >= 256
                 and tung_on() else None)
         dance = spot is not None
         dw, dh = (spot[0], dancer.HEIGHT) if dance else (0, 0)
         right = w - (dw + 3 if dance else 0)      # where text below stops
-        # PROGRESS
-        prog = self.progress(w)
-        if prog:
+        # PROGRESS: the score (tasks: how many are done), and when it last got better
+        rows = self.progress(right - 13)
+        if rows:
             y += 1
             heading(y, "PROGRESS")
-            bar, rest = prog
-            x = 12
-            if bar is not None:
-                size = 24 if w > 100 else 12
-                done = int(bar * size)
-                x = sc.put(y, x, "━" * done, curses.color_pair(2) | curses.A_BOLD)
-                x = sc.put(y, x, "━" * (size - done), curses.color_pair(DIM_PAIR)) + 2
-            sc.put(y, x, clip(rest, right - x - 1), 0, right - x - 1)
-            y += 1
+            for row in rows[:1 if bottom - y < 12 else None]:
+                x = 12
+                for text, attr in row:
+                    x = sc.put(y, x, text, attr, max(0, right - x - 1))
+                y += 1
         # USAGE: subscriptions (share of the 5-hour window and the week) and API-key cost
         rows = self.usage_rows()
         if rows and y + len(rows) + 4 < bottom:
@@ -1937,23 +1951,104 @@ class Console:
             self.scr.redrawwin()
             self.scr.timeout(TICK)
 
+    def ledger_rows(self, word=""):
+        """All work in the ledger, newest first; word keeps what mentions it (id, agent, area, status, plan)."""
+        from .state import summary
+        q = word.strip().lower()
+        return [e for e in sorted(self.data.s["experiments"].values(), key=lambda e: e["ts"], reverse=True)
+                if q in " ".join([e["id"], e["agent"], e["area"] or "", e["status"], summary(e),
+                                  *(e.get("tags") or [])]).lower()]
+
+    def ledger_view(self, word=""):
+        """The ledger as a table: every piece of work with its result; Enter opens one in full. Live."""
+        from .state import last_eval, outcome, result_text, summary
+        sc, sel_id, sel = self.sc, None, 0
+        colors = {"accepted": 2, "promising": 2, "passing": 2, "handed-off": 6, "registered": 6, "rejected": 1}
+        self.scr.timeout(1000)
+        self.scr.redrawwin()
+        try:
+            while True:
+                self.data.refresh()
+                rows = self.ledger_rows(word)
+                # new work arrives on top: stay on the same entry
+                sel = next((i for i, e in enumerate(rows) if e["id"] == sel_id), max(0, min(sel, len(rows) - 1)))
+                h, w = sc.size
+                self.scr.erase()
+                sc.fill(0, curses.color_pair(BAR))
+                n_acc = sum(1 for e in rows if e["status"] == "accepted")
+                sc.put(0, 1, f"ledger{f' · {word.strip()}' if word.strip() else ''} · {len(rows)} entries · "
+                             f"{n_acc} accepted · now {self.data.s['accepted']}",
+                       curses.color_pair(BAR) | curses.A_BOLD)
+                wide = max(16, min(34, w // 4))
+                sc.put(1, 1, f"{'status':<12}{'result':<9}{'name':<{wide}}{'agent':<9}{'area':<14}idea",
+                       curses.color_pair(DIM_PAIR))
+                if not rows:
+                    sc.put(3, 3, f"Nothing in the ledger mentions {word.strip()!r}." if word.strip()
+                           else "Nothing in the ledger yet.", curses.A_BOLD)
+                foot = wrap(outcome(rows[sel]), w - 4)[:3] if rows and rows[sel]["evals"] else []      # why it ended as it did
+                body = max(1, h - 4 - len(foot))
+                start = max(0, sel - body + 1)
+                for k, e in enumerate(rows[start:start + body]):
+                    y, on = 2 + k, start + k == sel
+                    base = curses.color_pair(SEL) if on else 0
+                    if on:
+                        sc.fill(y, base, 0, w)
+                    dim = 0 if on else curses.color_pair(DIM_PAIR)
+                    label = {"registered": "in progress", "handed-off": "with lead"}.get(e["status"], e["status"])
+                    x = 1
+                    for text, size, attr in (
+                            (label, 12, 0 if on else curses.color_pair(colors.get(e["status"], DIM_PAIR))),
+                            (result_text(last_eval(e) or {}), 9, 0), (e["id"], wide, curses.A_BOLD),
+                            (e["agent"], 9, 0 if on else self.style(f"agent:{e['agent']}")), (e["area"] or "", 14, dim)):
+                        sc.put(y, x, clip(text, size - 1), base | attr)
+                        x += size
+                    if w - x > 4:
+                        sc.put(y, x, clip(summary(e), w - x - 1), base | dim)
+                for k, text in enumerate(foot):
+                    sc.put(h - 1 - len(foot) + k, 2, text, curses.color_pair(DIM_PAIR))
+                sc.fill(h - 1, curses.color_pair(DIM_PAIR))
+                sc.keys(h - 1, 0, [("Enter", "open"), ("↑↓ PgUp PgDn", "select"), ("Esc", "back")])
+                self.scr.refresh()
+                try:
+                    k = read_key(self.scr, 1000)
+                except curses.error:
+                    continue
+                if k in ("\x1b", curses.KEY_LEFT):
+                    return
+                step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -body, curses.KEY_NPAGE: body}.get(k)
+                if step and rows:
+                    sel = max(0, min(len(rows) - 1, sel + step))
+                    sel_id = rows[sel]["id"]
+                elif k in ENTER and rows:
+                    sel_id = rows[sel]["id"]
+                    self.open_item(rows[sel])
+                    self.scr.timeout(1000)
+        finally:
+            self.scr.redrawwin()
+            self.scr.timeout(TICK)
+
     def usage_rows(self):
         """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
         from . import usage
         if time.time() - getattr(self, "_usage_at", 0) < 30:
             return self._usage
         self._usage_at = time.time()
-        tools, keyed = [], []
+        tools, keyed = [], []                 # tools: (cli, account), also the stand-ins agents may switch to
         for a in self.cfg["agents"]:
             if a["name"] not in (self.data.s or {}).get("agents", {}):
                 continue
-            tool = clis.tool_of(runtime_of(self.cfg, a["name"])[2])
-            if tool in NOTHING:
+            try:
+                every = runners.choices(self.cfg, a["name"])
+            except Exception:                 # a runtime that isn't defined: starting it says so
                 continue
-            if a.get("auth") == "api-key":
-                keyed.append((a["name"], tool))
-            elif tool not in tools:
-                tools.append(tool)
+            for i, c in enumerate(every):
+                tool = clis.tool_of(self.cfg["runtimes"][c["runtime"]])
+                if tool in NOTHING:
+                    continue
+                if i == 0 and a.get("auth") == "api-key":
+                    keyed.append((a["name"], tool))
+                elif (tool, c["account"]) not in tools:
+                    tools.append((tool, c["account"]))
         rows = []
 
         def meter(label, pct, reset):
@@ -1964,10 +2059,13 @@ class Console:
                     ("━" * (size - done), curses.color_pair(DIM_PAIR)), (f" {pct:>3.0f}%", curses.color_pair(col)
                                                                           | curses.A_BOLD),
                     (f" ↻{usage.until(reset)}   " if reset else "   ", curses.color_pair(DIM_PAIR))]
-        for tool in tools:
-            reading = {"codex": usage.codex, "claude": usage.claude}.get(tool, lambda: None)()
-            row = [(f"{tool:<8}", curses.A_BOLD)]
-            if tool not in ("codex", "claude"):
+        wide = max((len(runners.key(*x)) for x in tools), default=0) + 2
+        for tool, account in tools:
+            reading = usage.codex() if (tool, account) == ("codex", "") else runners.reading(tool, account)
+            row = [(f"{runners.key(tool, account):<{max(8, wide)}}", curses.A_BOLD)]
+            if account and not runners.account_dir(tool, account).exists():
+                row.append(("not logged in yet: /accounts", curses.color_pair(3)))
+            elif tool not in ("codex", "claude", "agy"):
                 row.append((f"no meter: {tool} doesn't report how much of its quota is used", curses.color_pair(DIM_PAIR)))
             elif reading:
                 for key, label in (("short", "5h"), ("week", "week")):
@@ -1978,10 +2076,10 @@ class Console:
                     row.append((f"as of {time.strftime('%H:%M' if age < 86400 else '%d %b %H:%M', time.localtime(time.time() - age))}"
                                 " (updates when one of its agents runs)", curses.color_pair(DIM_PAIR)))
             else:
-                row.append(("no reading yet: shows after one of its agents answers" + (
-                    (" (not with claude -p; restart older agents: r)" if self.may("launch") else " (not with claude -p)")
-                    if tool == "claude" else ""),
-                    curses.color_pair(DIM_PAIR)))
+                row.append(("no reading yet: shows once one of its agents starts a session", curses.color_pair(DIM_PAIR)))
+            until = runners.used_up(tool, account, self.cfg["usage"]["switch_at"])
+            if until:
+                row.append((f"used up, back in {usage.until(until)}", curses.color_pair(1) | curses.A_BOLD))
             rows.append(row)
         if keyed:
             from .paths import ROOT
@@ -2004,47 +2102,242 @@ class Console:
         self._usage = rows
         return rows
 
+
     def progress(self, width):
-        """(fraction done or None, text): how far the work has come: the metric over versions (research) or
-        tasks done of all filed (tasks)."""
+        """Rows of (text, attr): only how far it has come and when it last got better. /progress has the rest."""
+        from .progress import ago, cells, counts, last_step, score
         s = self.data.s
         if not s:
             return []
-        if self.unit() == "idea":                  # research: the metric, per accepted version
-            series, base_mean = [], None
-            last_eval = {}
-            for ev in self.data.evs:
-                if ev["kind"] == "eval_done" and not ev.get("holdout") and ev.get("scores"):
-                    last_eval[ev["exp"]] = ev
-                    if base_mean is None and ev.get("base") == "v0" and ev.get("base_scores"):
-                        b = list(ev["base_scores"].values())
-                        base_mean = sum(b) / len(b)
-                        series.append(("v0", base_mean))
-                elif ev["kind"] == "accept" and ev["exp"] in last_eval:
-                    sc = list(last_eval[ev["exp"]]["scores"].values())
-                    series.append((ev["version"], sum(sc) / len(sc)))
-            if not series:
-                return None, f"{self.cfg['metric'].get('name') or 'metric'}: no scores yet (the first check gives the baseline)"
-            lower = self.cfg["metric"]["direction"] == "minimize"
-            first, now = series[0][1], series[-1][1]
-            change = (first - now) / abs(first) if lower else (now - first) / abs(first) if first else 0.0
-            vals = [v for _, v in series]
-            lo, hi = min(vals), max(vals)
-            bars = "▁▂▃▄▅▆▇█"
-            spark = "".join(bars[0 if hi == lo else int((v - lo) / (hi - lo) * 7)] for v in vals[-30:])
+        dim, bold = curses.color_pair(DIM_PAIR), curses.A_BOLD
+        good = curses.color_pair(2) | bold
+        step = last_step(s, self.data.evs)
+        if self.unit() == "task":
+            n = counts(self.cfg, s)
+            done, total = n["accepted"], sum(n.values())
+            size = dict(cells({"done": done, "left": total - done}, 30))
+            rows = [[("━" * size.get("done", 0), good), ("━" * size.get("left", 0), dim), ("  " * bool(size), 0),
+                     (f"{done} of {total}", bold), (" tasks done", dim)]]
+        else:
             name = self.cfg["metric"].get("name") or "metric"
-            return None, (f"{name}  {series[0][0]} {first:.4g} → {series[-1][0]} {now:.4g}  ({change:+.1%}, "
-                          f"{'lower' if lower else 'higher'} is better)   {spark}")
-        from .state import CLOSED
-        items = [i for i in s["ideas"].values() if i.get("backlog") and i["status"] != "dropped"]
-        linked = {i.get("exp") for i in items} | {x for i in items for x in i.get("tried", [])}
-        adhoc = [e for e in s["experiments"].values() if e["id"] not in linked and not (e.get("plan") or {}).get("idea")
-                 and e["status"] not in ("rejected", "superseded")]  # work started without a filed task
-        done = sum(1 for i in items if i["status"] == "done") + sum(1 for e in adhoc if e["status"] == "accepted")
-        doing = sum(1 for e in s["experiments"].values() if e["status"] not in CLOSED)
-        total = len(items) + len(adhoc)
-        return (done / total if total else 0.0), (f"{done} of {total} tasks done · {doing} in progress · "
-                                                  f"version {s['accepted']}")
+            sc = score(self.cfg, s, self.data.evs)
+            if not sc:
+                return [[(f"{name}: no scores yet (the first check gives the baseline)", dim)]]
+            rows = [self.score_row(name, sc)]
+        if step:
+            row = [("last improvement ", dim), (ago(step["ts"]), bold), (f"  ·  {step['version']} by {step['agent']}", dim)]
+            if step["gain"] is not None:
+                row.append((f", {step['gain']:+.1%}", dim))
+        elif self.data.evs:
+            row = [("no improvement yet", dim), (f"  ·  started {ago(self.data.evs[0]['ts'])}", dim)]
+        else:
+            row = []
+        return rows + [row] * bool(row)
+
+    def score_row(self, name, sc):
+        dim, bold, series = curses.color_pair(DIM_PAIR), curses.A_BOLD, sc["series"]
+        row = [(f"{name}  ", dim), (f"{series[0][1]:.4g}", bold)]
+        if len(series) > 1:
+            vals = [v for _, v in series[-20:]]
+            lo, hi = min(vals), max(vals)
+            spark = "".join("▁▂▃▄▅▆▇█"[int((v - lo) / (hi - lo) * 7) if hi > lo else 0] for v in vals)
+            better = sc["gain"] >= 0
+            row += [(" → ", dim), (f"{series[-1][1]:.4g}", bold), (f"   {spark}   ", curses.color_pair(ACCENT)),
+                    (f"{abs(sc['gain']):.1%} {'better' if better else 'worse'}", curses.color_pair(2 if better else 1) | bold)]
+        return row
+
+    def progress_view(self):
+        """Everything about progress: the work by stage, the score, every version, what waits. Live."""
+        from .progress import ago, cells, counts, last_step, score, stage
+        from .state import last_eval, result_text, summary
+        means = {"accepted": "in the current version, or was", "approved": "a reviewer said yes, the lead decides",
+                 "passed": "passed the check, not reviewed yet", "in progress": "being worked on",
+                 "to do": "nobody has started", "closed": "rejected or replaced by a newer attempt"}
+
+        def styled(k):
+            return f"c{ {'accepted': 32, 'approved': 36, 'passed': 33, 'in progress': 34}.get(k, 0)}" \
+                if k not in ("to do", "closed") else "dim"
+
+        def lines():
+            self.data.refresh()
+            s, evs = self.data.s, self.data.evs
+            n = counts(self.cfg, s)
+            out = [[("▌ Work", "head")], []]
+            bar = [("━" * c, styled(k) + "+bold" * (styled(k) != "dim")) for k, c in cells(n, min(60, self.sc.size[1] - 6))]
+            out += [[("  ", "")] + bar, []] if bar else []
+            out += [[("  ● ", styled(k)), (f"{v:>3} ", "bold"), (f"{k:<13}", ""), (means[k], "dim")]
+                    for k, v in n.items() if v or k == "accepted"]
+            step = last_step(s, evs)
+            out += [[], [("▌ Versions", "head")], []]
+            if step:
+                out += [[("  last improvement ", "dim"), (ago(step["ts"]), "bold")], []]
+            values = {}
+            if self.unit() != "task":
+                sc = score(self.cfg, s, evs)
+                values = dict(sc["series"]) if sc else {}
+            for d in reversed(s["decisions"]):
+                if d["kind"] == "accept":
+                    e = s["experiments"].get(d["exp"], {})
+                    gain = f"{d['dev_improvement']:+.1%}" if d.get("dev_improvement") is not None else ""
+                    value = f"{values[d['version']]:.4g}" if d["version"] in values else ""
+                    out.append([(f"  {d['version']:<5}", "bold"), (f"{value:<8}", ""), (f"{gain:<8}", "ok"),
+                                (f"{ago(d['ts']):<18}", "dim"), (f"{e.get('agent', '?'):<9}", f"agent:{e.get('agent', '?')}"),
+                                (d["exp"], "")])
+                elif d["kind"] == "rollback":
+                    out.append([("  ↺ ", "warn"), (f"rolled back to {d['version']}  {ago(d['ts'])}", "dim")])
+            if "v0" in values:
+                out.append([("  v0   ", "bold"), (f"{values['v0']:<8.4g}", ""), ("the baseline", "dim")])
+            elif not step:
+                out.append([("  nothing accepted yet", "dim")])
+            for title, which in (("Waiting for a decision", ("approved", "passed")), ("In progress", ("in progress",))):
+                rows = [e for e in s["experiments"].values() if stage(self.cfg, s, e) in which]
+                if rows:
+                    out += [[], [(f"▌ {title}", "head")], []]
+                for e in sorted(rows, key=lambda e: e["ts"]):
+                    out.append([(f"  {e['agent']:<9}", f"agent:{e['agent']}"), (f"{e['id']}  ", "bold"),
+                                (f"{result_text(last_eval(e) or {})}  ", "ok"), (summary(e), "dim")])
+            return out
+        self.page("progress · live", lines(), live=lines, follow=False)
+
+    # ---- logins: one place to add an account, see its quota and choose who uses it
+    def accounts_view(self):
+        """Every login the team can use, with its quota; Enter changes one, the last row adds another."""
+        from concurrent.futures import ThreadPoolExecutor
+        start = None
+        while True:
+            uses = {}
+            for a in self.cfg["agents"]:
+                with contextlib.suppress(Exception):          # a runtime that isn't defined: starting it says so
+                    for i, c in enumerate(runners.choices(self.cfg, a["name"])):
+                        tool = clis.tool_of(self.cfg["runtimes"][c["runtime"]])
+                        if tool not in NOTHING:
+                            uses.setdefault((tool, c["account"]), []).append(a["name"])
+            logins = sorted({*uses, *runners.accounts()})
+
+            def state(login):
+                tool, account = login
+                ok = runners.logged_in(tool, account) if account else clis.check(tool)[0]
+                if ok is False:
+                    return "✗ not logged in"
+                r = runners.reading(tool, account, refresh=True) or {}
+                return "✓ logged in" + "".join(f" · {lbl} {r[k][0]:.0f}%" for k, lbl in (("short", "5h"), ("week", "week"))
+                                               if k in r)
+            self.say("checking the logins …")
+            self.draw()
+            self.scr.refresh()
+            with ThreadPoolExecutor(max(1, len(logins))) as pool:
+                states = list(pool.map(state, logins))
+            self.say("")
+            opts = [(x, runners.key(*x) + ("" if x[1] else " (your login)"),
+                     f"{st} · " + (f"for {', '.join(uses[x])}" if x in uses else "no agent uses it"))
+                    for x, st in zip(logins, states)]
+            pick = self.dlg.choose("Accounts", opts + [("add", "+ add an account", "a second login of Claude or Codex")],
+                                   filter_=False, start=start,
+                                   help_="Agents switch to their next login when one is used up, and back after its reset.")
+            if not pick:
+                return
+            start = pick
+            if pick == "add":
+                self.add_account()
+                continue
+            tool, account = pick
+            what = self.dlg.choose(runners.key(tool, account), [("who", "Choose which agents may use it", "")] * bool(account)
+                                   + [("login", "Log in again", "opens the browser" + ("" if account else "; this is the login you use yourself"))],
+                                   filter_=False)
+            if what == "who":
+                self.account_users(tool, account)
+            elif what == "login":
+                self.log_in(tool, account)
+
+    def add_account(self):
+        def tool(st):
+            st["tool"] = self.dlg.choose("Add an account of", [(t, t, "") for t in runners.CONFIG_VAR], filter_=False,
+                                         start=st.get("tool"),
+                                         help_="It is kept apart from your normal login: both stay logged in.")
+            return st["tool"] and True
+
+        def name(st):
+            taken = {a for t, a in runners.accounts() if t == st["tool"]}
+            free = next(n for n in ["second", "third", *(f"account{i}" for i in range(4, 99))] if n not in taken)
+            st["name"] = self.dlg.text(f"New {st['tool']} account", st.pop("problem", "A name for it"), free,
+                                       "Letters, digits, - and _. Next: its login.")
+            if st["name"] is None:
+                return None
+            if st["name"] in taken or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", st["name"]):
+                st["problem"] = "That name is taken: another one" if st["name"] in taken else "That name doesn't work: another one"
+                return False
+            return True
+        import re
+        st = steps(tool, name)
+        if st and self.log_in(st["tool"], st["name"]):
+            self.account_users(st["tool"], st["name"], new=True)
+
+    def log_in(self, tool, account):
+        """The CLI's own login in this terminal. True when it worked."""
+        import argparse
+        from .util import Fail
+        if not account:
+            self.suspend(lambda: clis.login(tool))
+            self._usage_at = 0
+            return clis.check(tool)[0] is not False
+        done = []
+
+        def run():
+            print(f"\033[H\033[2JLogging in to {tool} as '{account}'. In the browser, use the account you want to add.\n",
+                  flush=True)
+            try:
+                runners.cmd_login(argparse.Namespace(tool=tool, account=account), self.cfg)
+                done.append(1)
+            except (Fail, OSError) as e:
+                print(f"\n{e}")
+            input("\nEnter goes back to arpp. ")
+        try:
+            self.suspend(run)
+        except Fail as e:
+            self.say(str(e), 1)
+        self._usage_at = 0
+        self.say(f"{runners.key(tool, account)} is logged in" if done else f"{runners.key(tool, account)}: the login didn't finish",
+                 2 if done else 1)
+        return bool(done)
+
+    def account_users(self, tool, account, new=False):
+        """Tick the agents that may switch to this login; writes their fallback lists."""
+        from .models import session_kind
+        items, now = [], set()
+        for a in self.cfg["agents"]:
+            command = self.cfg["runtimes"].get(a.get("runtime"), "")
+            if not command or session_kind(a["runtime"], command) != "fresh":
+                continue                                      # only one-shot sessions can switch
+            own = clis.tool_of(command)
+            if (own, a.get("account", "")) == (tool, account):
+                continue                                      # it is this agent's own login already
+            items.append((a["name"], a["name"], f"normally on {runners.key(own, a.get('account', ''))}"))
+            if any((clis.tool_of(self.cfg["runtimes"].get(c["runtime"], "")), c["account"]) == (tool, account)
+                   for c in runners.choices(self.cfg, a["name"])[1:]) or new and own == tool:
+                now.add(a["name"])
+        if not items:
+            self.say("no agent here can switch logins (that needs a one-shot runtime such as claude-once)", 1)
+            return
+        picked = self.dlg.ticks(f"Who may use {runners.key(tool, account)}?", items, preselect=now,
+                                help_="They switch to it when their own login is used up.", yes="save")
+        if picked is None:
+            return
+        changed = []
+        for n, _, _ in items:
+            old = next(a for a in self.cfg["agents"] if a["name"] == n).get("fallback", [])
+            fb = runners.fallbacks(self.cfg, n, tool, account, n in picked)
+            if fb != old:
+                if not self.set_agent(n, "fallback", fb):
+                    return
+                changed.append(n)
+        self._usage_at = 0
+        live = [n for n in changed if agent_window(n) in self.data.windows]
+        if live and self.dlg.confirm("Restart them now?", f"{', '.join(live)} can use the change after a restart. "
+                                     "A restart ends the session they are in; their work so far is kept.", "restart"):
+            for n in live:
+                self.restart(n)
+        elif changed:
+            self.say(f"saved for {', '.join(changed)}" + ("; it counts after a restart" if live else ""), 2)
 
     def feed_rows(self, full=False):
         from .commands.watch import Paint, describe
@@ -2594,7 +2887,7 @@ class Console:
                 name = "nothing" if runs_nothing(cmd) else clis.tool_of(cmd)
                 if name not in tools:
                     tools.append(name)
-            labels = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI",
+            labels = {"claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "agy": "Antigravity (Gemini)",
                       "nothing": "nothing (manual): it prints its prompt, to try arpp for free"}
             st["tool"] = self.dlg.choose(f"Which CLI runs {st['name']}", [
                 (n, n if n != "nothing" else "manual", labels.get(n, n)) for n in tools], filter_=False,
@@ -2729,7 +3022,7 @@ class Console:
                 or next((r for r in ("developer", "researcher") if r in roles), roles[0])
             tools = Counter(clis.tool_of(runtime_of(self.cfg, x["name"])[2]) for x in self.cfg["agents"])
             tools = [t for t, _ in tools.most_common() if t not in NOTHING]
-            tool = next((w for w in words if w in ("claude", "codex", "gemini", "manual")), None) or \
+            tool = next((w for w in words if w in ("claude", "codex", "gemini", "agy", "manual")), None) or \
                 (tools[0] if tools else "claude")
             options = [(r, session_kind(r, c)) for r, c in self.cfg["runtimes"].items()
                        if (runs_nothing(c) if tool == "manual" else clis.tool_of(c) == tool)]
@@ -2773,8 +3066,9 @@ class Console:
         return "" if pick == "=default" else pick
 
     def set_agent(self, name, key, value):
-        """Set (or remove, value "") one field of an agent's [[agents]] entry in arpp.toml."""
+        """Set (or remove, value "" or []) one field of an agent's [[agents]] entry in arpp.toml."""
         import re
+        import tomllib
         from .paths import CONFIG
         text = CONFIG.read_text()
         m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', text)
@@ -2783,8 +3077,16 @@ class Console:
             return False
         block = re.sub(rf"^{key} = .*\n?", "", m.group(0), flags=re.M)
         if value:
-            block = block.rstrip("\n") + f'\n{key} = "{value}"\n'
-        CONFIG.write_text(text[:m.start()] + block + text[m.end():])
+            block = block.rstrip("\n") + f"\n{key} = {runners.toml_value(value)}\n"
+        text = text[:m.start()] + block + text[m.end():]
+        try:                                      # e.g. a list written over several lines: don't break the file
+            found = next(a for a in tomllib.loads(text)["agents"] if a["name"] == name)
+            if (found.get(key) or "") != (value or ""):
+                raise ValueError
+        except (ValueError, KeyError, StopIteration):
+            self.say(f"couldn't change {key} of {name} in arpp.toml: put its settings on one line each", 1)
+            return False
+        CONFIG.write_text(text)
         entry = next((a for a in self.cfg["agents"] if a["name"] == name), None)
         if entry is not None:
             entry.pop(key, None)
@@ -3042,6 +3344,12 @@ class Console:
         add(unit, f"file a new {unit}", lambda a: self.add_task(), unit)
         add(f"{unit}s", f"every {unit}: add, delete, details", lambda a: self.tasks_view())
         add("feed", "everything that happened, in full", lambda a: self.open_feed())
+        add("progress", "in detail: work by stage, every version, what waits", lambda a: self.progress_view())
+        if owner:
+            add("accounts", "your logins: add a second account, see its quota, choose who uses it",
+                lambda a: self.accounts_view())
+        add("ledger", f"every {'task' if self.unit() == 'task' else 'experiment'} so far: who, what, result",
+            self.ledger_view, "show", "[word]")
         add("open", "an agent's view, or a change waiting for a decision", self.bar_open, "show", "<agent or change>")
         add("lead", "change who decides (or name the new lead)", lambda a: self.take_lead(a) if a in self.team()
             else self.choose_lead(), "lead", "[agent]")
@@ -3132,7 +3440,7 @@ class Console:
         if exact:
             text, hint, desc, fn = exact
             arg = q[len(text):].strip()
-            if hint and "how many" not in hint:   # complete the argument: agents, or changes for open
+            if hint and "how many" not in hint and text != "ledger":   # complete the argument: agents, or changes for open
                 last = arg.split()[-1] if arg and not query.endswith(" ") else ""
                 done = arg[:len(arg) - len(last)].strip()
                 pool = self.team() + ([it[0]["id"] for it in self.waiting()] + sorted(self.elsewhere())
@@ -3285,7 +3593,9 @@ class Console:
                 ("n", "do what the top box says"), ("↑ ↓  Enter", "select, and open: finished work or an agent"),
                 ("t", f"{unit}s: add, look at, delete"), ("s / x", "start / stop the agents"),
                 ("m", "auto (an agent leads) / manual (you decide)"), ("l", "choose the lead"),
-                ("f", "the whole feed"), ("PgUp PgDn", "scroll the feed"),
+                ("f", "the whole feed"), ("/ledger", "every entry: who, what, result"),
+                ("/progress", "work by stage, every version, what waits"),
+                ("/accounts", "your logins: add a second account, choose who uses it"), ("PgUp PgDn", "scroll the feed"),
                 ("/", "the command bar: every action by name (or just start typing)"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
             ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "how it signs in: your login or an API key"),

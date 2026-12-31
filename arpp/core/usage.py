@@ -27,10 +27,10 @@ def _newest(paths, n):
     return sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)[:n]
 
 
-def codex():
+def codex(root=None):
     """{"short": (percent, resets_at), "week": (percent, resets_at), "at": time} from Codex's latest
     session log that has them, or None."""
-    root = Path.home() / ".codex" / "sessions"
+    root = root or Path.home() / ".codex" / "sessions"
     if not root.exists():
         return None
     try:
@@ -163,10 +163,9 @@ def cmd_usage_tap(args=None):
         if "used_percentage" in w:
             reading[name] = (float(w["used_percentage"]), w.get("resets_at"))
     if len(reading) > 1:
-        CLAUDE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = CLAUDE_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(reading))
-        os.replace(tmp, CLAUDE_FILE)
+        from .runners import save
+        own = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "").name       # a second account: ~/.arpp/accounts/claude-NAME
+        save(own if own.startswith("claude-") else "claude", reading)
     agent = os.environ.get("ARPP_AGENT", "")
     cost = (data.get("cost") or {}).get("total_cost_usd")
     sid = data.get("session_id")

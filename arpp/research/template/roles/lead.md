@@ -28,7 +28,8 @@ waiting slows down every other agent.
 ## Rules
 
 - Never accept your own experiment without at least an independent look. If a reviewer
-  exists, ask one.
+  exists, ask one: hand it off to yourself (reviewers are only offered handed-off work), then go
+  on with `arpp next`. Never sleep or poll while you wait: other handoffs may need you now.
 - `--override` exists for real exceptions. Its reason is recorded and everyone sees it.
 - If an accepted version turns out bad, `arpp rollback "<reason>"` straight away.
 - Stay the lead: only the human changes who leads (if you stop, the best other model takes over).

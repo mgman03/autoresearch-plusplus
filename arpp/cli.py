@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __doc__ as package_doc
-from .core import ledger, profile, remote
+from .core import ledger, profile, remote, runners
 from .core import sessions as sessions_mod
 from .core.commands import console, coord, hooks, lead, next as next_cmd, reading, setup, watch
 from .core.config import load_config
@@ -17,7 +17,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console, sessions_mod]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console, sessions_mod, runners]
 
 
 def current_profile():
@@ -88,13 +88,13 @@ def build_parser(visible=None):
     return ap
 
 
-INTERNAL = {"hook", "wait", "stalled"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite",
+INTERNAL = {"hook", "wait", "stalled", "pick-runtime"}   # called by the runtime hooks and by launch --loop, not by people or agents
+HUMAN = {"login", "init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite",
          "handover", "sessions", "new"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"invite", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
+QUIET = {"login", "pick-runtime", "invite", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
          "handover"}   # commands whose output is the notice, or machine-read
 
 

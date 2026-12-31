@@ -7,6 +7,7 @@ import os
 
 from .. import history, profile, remote, server
 from ..config import roster_role
+from ..idle import idle
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
 from ..onboarding import launch_command, onboarding, tmux_open
 from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
@@ -285,6 +286,7 @@ def cmd_invite(args, cfg):
           f"`arpp invite --remove {args.name}` takes it back.")
 
 
+RETHINK = 120       # seconds a researcher rests after a session without results, before it looks again
 NOT_PROGRESS = BOOKKEEPING | {"msg", "join", "rebase", "stalled", "resumed", "connected"}
 
 
@@ -300,8 +302,10 @@ def cmd_wait(args, cfg):
     since = int(marker.read_text()) if marker.exists() else 0
     progress = any(e.get("agent") == agent and e.get("kind") not in NOT_PROGRESS for e in events_since(since))
     deadline, seen, unread = time.time() + args.max, -1, None
+    if cfg["project"]["kind"] != "tasks" and "prereg" in caps_of(replay(), cfg, agent):
+        deadline = min(deadline, time.time() + RETHINK)    # it can always look for the next idea: no long rest
     if not progress:
-        print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {args.max} s)",
+        print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {deadline - time.time():.0f} s)",
               flush=True)
     renewed = time.time()
     while not progress and time.time() < deadline:
@@ -316,7 +320,8 @@ def cmd_wait(args, cfg):
             if unread is not None and n > unread:
                 break
             unread = n
-        wait_change(seen, max(0.0, min(deadline - time.time(), 60 if client() else args.poll)))
+        with idle(agent):
+            wait_change(seen, max(0.0, min(deadline - time.time(), 60 if client() else args.poll)))
     marker.write_text(str(size()))
 
 

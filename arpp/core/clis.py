@@ -1,7 +1,7 @@
 """Is an agent's CLI installed and logged in? Asked before agents start, so a missing login shows up
 before a session fails, with the command that fixes it.
 
-Each agent is its own run of its CLI (claude, codex, gemini) in a tmux window, as you: it uses the
+Each agent is its own run of its CLI (claude, codex, gemini, agy) in a tmux window, as you: it uses the
 same login as when you run that CLI yourself.
 """
 import json
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .models import tool_of  # noqa: F401  (the CLI a runtime command runs)
 
-LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"]}
+LOGIN = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"], "gemini": ["gemini"], "agy": ["agy"]}
 # An agent can sign in with an API key instead of your CLI login ([[agents]] auth = "api-key"). The key
 # is kept in ~/.arpp/keys/<cli>.env (only you can read it) and loaded only inside that agent's window:
 # never into your shell, and the CLI's own login (what you use yourself) is never touched.
@@ -103,6 +103,9 @@ def _check(tool):
         if tool == "gemini":
             ok = bool(os.environ.get("GEMINI_API_KEY")) or (Path.home() / ".gemini" / "oauth_creds.json").exists()
             return ok, "logged in" if ok else "not logged in"
+        if tool == "agy":                         # it can't be asked without starting a session
+            ok = any((Path.home() / ".gemini" / f).exists() for f in ("jetski-standalone-oauth-token", "oauth_creds.json"))
+            return (True, "logged in") if ok else (None, "login unknown")
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"couldn't ask {tool}: {e}"
     return None, "login unknown"
@@ -117,6 +120,6 @@ def login(tool):
         input(f"Log in to {tool} the way its documentation says, then press Enter. ")
         return
     print(f"Running `{' '.join(cmd)}`. Finish the login it asks for"
-          + (" (then type /exit to come back)" if tool == "gemini" else "") + ".\n")
+          + (" (then type /exit to come back)" if tool in ("gemini", "agy") else "") + ".\n")
     subprocess.run(cmd)
     input("\nEnter goes back to arpp. ")

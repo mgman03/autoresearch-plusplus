@@ -125,7 +125,7 @@ more, and an idle agent waits until something new arrives for it. Follow along i
 window `watch` (or run `arpp watch` anywhere), on the dashboard at http://127.0.0.1:8765/,
 or with `arpp status`.
 
-Starting an agent runs its CLI (`claude`, `codex`, `gemini`: its runtime command in arpp.toml)
+Starting an agent runs its CLI (`claude`, `codex`, `gemini`, or `agy`, which replaced it: its runtime command in arpp.toml)
 in its own tmux window, as you. Nothing is copied or pasted, and there is no separate account:
 the agent uses the same login as when you run that CLI yourself. So the CLI must be installed
 and logged in on the machine the agent runs on. Before starting agents, the console checks
@@ -136,6 +136,26 @@ an agent, and `K` in its view changes it). The key comes from your shell's varia
 kept in `~/.arpp/keys/<cli>.env` (only you can read it, never in the project), and is loaded only in
 that agent's window, so your own login and shell stay as they are. An agent
 whose CLI can't run exits at once, and after three quick exits it is marked stalled.
+
+**When a subscription runs out**, a stand-in can take over. List them in the agent's entry, in order:
+
+```toml
+[[agents]]
+name = "alice"
+role = "researcher"
+runtime = "claude-once"
+fallback = [{ runtime = "claude-once", account = "second" }, "codex-once", "agy-once"]
+
+[usage]
+switch_at = 95      # percent of the 5-hour or weekly limit at which the next one takes over
+```
+
+Before each session `launch --loop` picks the first one with quota left, so an agent returns to its own
+runtime once that has reset; when all are used up it waits for the first reset. The console's USAGE shows
+a meter per login (Claude, Codex and Antigravity report theirs) and TEAM marks who runs on a stand-in.
+`/accounts` in the console adds a second login and sets who may use it. From a shell,
+`arpp login claude second` adds a second account under the name `second` (also for `codex`): it is kept in
+`~/.arpp/accounts/`, apart from your normal login, so both stay logged in.
 
 Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
 you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
@@ -544,9 +564,11 @@ reviews and diff (`a` accepts, `r` rejects, `v` reviews it yourself when no revi
 agent shows its model and score, what it did lately and its terminal, live (`x`/`s` stop or
 start it, `L` makes it the lead, `d` removes it from the team). `t` opens the tasks (research:
 ideas): add with `a`, delete with `d`, Enter for details; tasks that failed twice show as stuck.
+`/ledger` lists all work with its result, newest first (`/ledger beam` only what mentions it); Enter opens an entry.
 `s`/`x` start and stop the agents, `f` shows the whole feed, `/` has the rest (add an agent
 here or on another machine, message everyone, change the lead, succession, accepted versions),
-`?` explains the screen, Esc leaves. PROGRESS shows tasks done of all filed, or for research the
+`?` explains the screen, Esc leaves. `/progress` has the details: work by stage, every version, what waits.
+PROGRESS shows when it last got better, and tasks done of all filed, or for research the
 metric from the baseline to the current version with a trend.
 
 **Auto and manual mode.** When the lead is an agent that runs, the console is in AUTO mode:

@@ -15,6 +15,7 @@ import time
 import zlib
 
 from ..ledger import BOOKKEEPING, events_since, require_init, size, wait_change
+from ..progress import STAGES, stage
 from ..state import CLOSED, lease_holder, open_backlog, replay, result_text
 from ..util import parse_iso
 
@@ -127,18 +128,20 @@ def line(ev, p):
     return f"{p(when, 2)}  {p.agent(ev['agent'])} {p(sym, color, 1)} {text}"
 
 
-def progress(s):
-    open_ = sum(1 for e in s["experiments"].values() if e["status"] not in CLOSED)
-    done = sum(1 for e in s["experiments"].values() if e["status"] == "accepted")
+def progress(cfg, s):
+    n = dict.fromkeys(STAGES, 0)
+    for e in s["experiments"].values():
+        n[stage(cfg, s, e)] += 1
     backlog = len(open_backlog(s))
-    return f"{done} accepted · {open_} in progress" + (f" · {backlog} on the backlog" if backlog else "")
+    return " · ".join(f"{n[k]} {k}" for k in ("accepted", "approved", "passed", "in progress")
+                      if n[k] or k in ("accepted", "in progress")) + (f" · {backlog} on the backlog" if backlog else "")
 
 
 def header(cfg, s, evs, p):
     lead = lease_holder(s, cfg) or "?"
     where = {e["agent"]: e.get("host") for e in evs if e["kind"] == "connected"}
     out = [p("arpp watch", 1) + p(f"  ·  {clip(cfg['goal']['statement'].strip(), 70)}", 2),
-           f"version {p(s['accepted'] or '-', 33, 1)}  ·  lead {lead}  ·  {progress(s)}"]
+           f"version {p(s['accepted'] or '-', 33, 1)}  ·  lead {lead}  ·  {progress(cfg, s)}"]
     for name, a in sorted(s["agents"].items()):
         if a["retired"]:
             continue
@@ -179,7 +182,7 @@ def cmd_watch(args, cfg):
             if text:
                 print(text, flush=True)
             if e["kind"] in ("accept", "rollback"):
-                rule = f"── {e['version']} · {progress(replay())} "
+                rule = f"── {e['version']} · {progress(cfg, replay())} "
                 print(p(rule + "─" * max(0, 72 - len(rule)), 33), flush=True)
         offset = new_offset
     sys.stdout.flush()

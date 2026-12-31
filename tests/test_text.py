@@ -6,8 +6,10 @@ import tempfile
 import os
 import re
 import sys
+import time
 import unittest
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -79,6 +81,7 @@ class DialogFlows(unittest.TestCase):
     NOT_A_FLOW = {
         "folder": "a browser: each choice opens the next folder; Esc closes it",
         "toggle_mode": "one confirm or the other, never both",
+        "accounts_view": "a list that shows itself again after each dialog",
         "tasks_view": "a list that shows itself again after each dialog",
         "pick_model": "typing an id: Esc returns to the list (it asks again)",
         "choose_auth": "a loop: Esc on the key comes back to this choice",
@@ -112,6 +115,124 @@ class DialogFlows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Progress(unittest.TestCase):
+    CFG = {"project": {"kind": "research"}, "metric": {"direction": "minimize"}, "lead": "lead"}
+
+    def test_bar_cells(self):
+        from arpp.core.progress import cells
+        n = {"accepted": 0, "approved": 1, "passed": 1, "in progress": 60, "closed": 2}
+        got = dict(cells(n, 24))
+        self.assertEqual(sum(got.values()), 24)
+        self.assertNotIn("accepted", got)                       # nothing there: no cell
+        self.assertTrue(all(v >= 1 for v in got.values()))      # whatever exists is visible
+        self.assertEqual(cells({"accepted": 0}, 24), [])
+
+    def test_approved_work_shows_before_it_is_accepted(self):
+        from unittest import mock
+        from arpp.core import progress
+        ev = {"kind": "eval_done", "exp": "x", "rev": 1, "base": "v0", "base_scores": {"a": 200.0}, "scores": {"a": 190.0}}
+        e = {"id": "x", "agent": "bob", "status": "handed-off", "class": "good", "evals": [ev], "reviews": []}
+        s = {"experiments": {"x": e}, "ideas": {}, "accepted": "v0"}
+        with mock.patch.object(progress, "review_state", lambda c, s, e, r: (["rita"], [])):
+            self.assertEqual(progress.counts(self.CFG, s)["approved"], 1)
+            got = progress.score(self.CFG, s, [ev])
+            self.assertEqual((got["series"], got["waiting"]), ([("v0", 200.0)], ("x", 190.0, 0.05)))
+        with mock.patch.object(progress, "review_state", lambda c, s, e, r: (["rita"], ["carl"])):
+            self.assertEqual(progress.stage(self.CFG, s, e), "in progress")        # somebody asked for changes
+        e["status"] = "accepted"
+        got = progress.score(self.CFG, s, [ev, {"kind": "accept", "exp": "x", "version": "v1"},
+                                           {"kind": "rollback", "version": "v0"}])
+        self.assertEqual([v for v, _ in got["series"]], ["v0", "v1", "v0"])
+        self.assertEqual((got["gain"], got["waiting"]), (0.0, None))
+
+
+    def test_last_improvement(self):
+        from arpp.core.progress import ago, last_step
+        s = {"accepted": "v1", "versions": {"v0": {"id": "v0", "exp": None, "ts": "x"},
+                                            "v1": {"id": "v1", "exp": "x", "ts": "2026-01-01T00:00:00+00:00"}},
+             "experiments": {"x": {"agent": "bob"}}}
+        got = last_step(s, [{"kind": "accept", "version": "v1", "dev_improvement": 0.02}])
+        self.assertEqual((got["agent"], got["gain"]), ("bob", 0.02))
+        at = datetime.fromisoformat(got["ts"]).timestamp()
+        self.assertEqual([ago(got["ts"], at + x) for x in (5, 720, 7500, 90000, 200000)],
+                         ["just now", "12 min ago", "2 h 05 min ago", "1 day ago", "2 days ago"])
+        self.assertIsNone(last_step({**s, "accepted": "v0"}, []))       # rolled back to the start
+
+
+class Runners(unittest.TestCase):
+    CFG = {"runtimes": {"claude-once": "claude -p {prompt_q}", "codex-once": "codex exec {prompt_q}"},
+           "usage": {"switch_at": 95}, "agents": [{"name": "alice", "runtime": "claude-once", "fallback": [
+               {"runtime": "claude-once", "account": "second"}, "codex-once"]}]}
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        from arpp.core import runners
+        self.r, self.dir = runners, Path(tempfile.mkdtemp())
+        for name, value in (("HOME", self.dir), ("STATE", self.dir), ("ask", lambda *a: None),
+                            ("logged_in", lambda t, a: True)):
+            p = mock.patch.object(runners, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def pick(self):
+        import argparse, contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.r.cmd_pick(argparse.Namespace(agent="alice"), self.CFG)
+        return out.getvalue().strip()
+
+    def test_readings(self):
+        got = self.r.parse_claude("Current session: 80% used · resets Dec 31 at 5:50pm (Europe/Berlin)\n"
+                                  "Current week (all models): 22% used · day 3 of 7 · resets Jan 5, 2027 at 8am (Europe/Berlin)")
+        self.assertEqual(got["week"], (22.0, 1799132400.0))
+        self.assertEqual(got["short"][0], 80.0)
+        self.assertEqual(self.r.parse_claude("something else"), {})
+        for said, hit in (("You've hit your limit · resets 5pm", True), ("Weekly limit reached", True),
+                          ("The 48 register limit decides which values a search may use", False)):
+            self.assertEqual(bool(self.r.LIMIT.search(said)), hit, said)
+
+    def test_the_next_choice_takes_over_and_gives_back(self):
+        soon = time.time() + 3600
+        self.assertEqual(self.pick(), "0")                                       # no reading: its own runtime
+        self.r.save("claude", {"short": (97, soon), "at": time.time()})
+        self.assertEqual(self.pick(), "1")                                       # the second account
+        self.r.save("claude-second-limit", {"until": soon})                      # it said "limit" itself
+        self.assertEqual(self.pick(), "2")
+        self.assertEqual(self.r.label(self.CFG, self.r.running(self.CFG, "alice")[1]), "codex")
+        self.r.save("claude", {"short": (97, time.time() - 5), "at": time.time()})   # its window has reset
+        self.assertEqual(self.pick(), "0")
+
+    def test_who_may_use_an_account(self):
+        import tomllib
+        cfg = {"runtimes": {**self.CFG["runtimes"]}, "agents": [
+            {"name": "a", "runtime": "claude-once", "model": "opus", "fallback": ["codex-once"]},
+            {"name": "b", "runtime": "codex-once"}]}
+        new = {"runtime": "claude-once", "account": "two"}
+        got = self.r.fallbacks(cfg, "a", "claude", "two", True)
+        self.assertEqual(got, [{**new, "model": "opus"}, "codex-once"])          # its own CLI first
+        self.assertEqual(self.r.fallbacks(cfg, "b", "claude", "two", True), [new])
+        self.assertEqual(tomllib.loads("x = " + self.r.toml_value(got))["x"], got)
+        cfg["agents"][0]["fallback"] = got
+        self.assertEqual(self.r.fallbacks(cfg, "a", "claude", "two", True), got)     # not twice
+        self.assertEqual(self.r.fallbacks(cfg, "a", "claude", "two", False), ["codex-once"])
+        (self.dir / "accounts" / "claude-two").mkdir(parents=True)
+        self.assertEqual(self.r.accounts(), [("claude", "two")])
+
+    def test_an_account_without_a_login_is_skipped(self):
+        from unittest import mock
+        self.r.save("claude", {"short": (97, time.time() + 3600), "at": time.time()})
+        with mock.patch.object(self.r, "logged_in", lambda t, a: not a):
+            self.assertEqual(self.pick(), "2")
+        self.assertFalse((self.dir / "accounts").exists())                       # looking creates nothing
+
+    def test_the_loop_runs_what_was_picked(self):
+        import subprocess
+        case = self.r.loop_case(["echo own", "echo second", "echo third"])
+        for run, said in (("0", "own"), ("1", "second"), ("2", "third"), ("", "own"), ("junk", "own")):
+            self.assertEqual(subprocess.run(["sh", "-c", f"run={run}; {case}"], capture_output=True, text=True).stdout.strip(), said)
 
 
 class Dancers(unittest.TestCase):

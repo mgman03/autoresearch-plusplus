@@ -27,6 +27,8 @@ DEFAULT_RUNTIMES = {
     "claude": "claude {prompt_q}",
     "codex": "codex {prompt_q}",
     "gemini": "gemini -i {prompt_q}",
+    "agy": "agy -i {prompt_q}",              # Google's Antigravity CLI, which replaced the Gemini CLI
+    "agy-once": "agy --mode auto --sandbox -p {prompt_q}",
     "claude-once": "claude -p {prompt_q}",
     "codex-once": "codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true {prompt_q}",
     "manual": "echo {prompt_q}",
@@ -41,6 +43,7 @@ DEFAULTS = {
     "review": {"required": False, "min_approvals": 1, "lead_after_minutes": 20},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
+    "usage": {"switch_at": 95},
     "server": {"autostart": True, "port": 8765, "listen": ""},
     "models": {},
     "git": {"remote": "", "exclude": [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",

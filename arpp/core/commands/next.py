@@ -17,6 +17,7 @@ import time
 
 from .. import profile
 from ..changes import change_summary, model_summary
+from ..idle import idle
 from ..ledger import client, require_init, size, wait_change
 from ..permissions import caps_of, lead_may_review, require_agent, review_state
 from ..reports import clip, stale_conflicts
@@ -239,7 +240,8 @@ def cmd_next(args, cfg):
             print(f"Nothing for {agent} yet ({waiting_on(s, agent)}); waiting up to "
                   f"{args.wait} s ...", flush=True)
             announced = True
-        wait_change(seen, min(left, 60 if client() else 2))
+        with idle(agent):
+            wait_change(seen, min(left, 60 if client() else 2))
 
 
 def register(add):

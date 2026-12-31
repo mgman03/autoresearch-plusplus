@@ -37,7 +37,7 @@ def tokens(name):
 # what the CLIs' short model names mean today
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
            "fable": "claude-fable-5-1", "default": ""}
-VENDOR = {"claude": "Claude", "codex": "GPT", "gemini": "Gemini"}
+VENDOR = {"claude": "Claude", "codex": "GPT", "gemini": "Gemini", "agy": "Gemini"}
 _defaults = {}
 
 
@@ -54,6 +54,8 @@ def cli_default(tool):
             model = json.loads((home / ".claude" / "settings.json").read_text()).get("model", "")
         elif tool == "gemini":
             model = (json.loads((home / ".gemini" / "settings.json").read_text()).get("model") or {}).get("name", "")
+        elif tool == "agy":
+            model = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text()).get("model", "")
     except (OSError, ValueError, AttributeError):
         model = ""
     model = str(model or "").split("[")[0]
@@ -155,7 +157,9 @@ def model_flag(command, model):
     if not model or re.search(r"(?:--model[ =]|(?<!\S)-m )", command):
         return command
     tool = command.split()[0] if command.split() else ""
-    flag = {"claude": "--model", "codex": "-m", "gemini": "-m"}.get(Path(tool).name)
+    flag = {"claude": "--model", "codex": "-m", "gemini": "-m", "agy": "--model"}.get(Path(tool).name)
     if not flag or "{prompt_q}" not in command:
         return command
+    if Path(tool).name == "agy":      # its -p takes the next word as the prompt: flags go first
+        return command.replace(tool, f"{tool} {flag} {model}", 1)
     return command.replace("{prompt_q}", f"{flag} {model} {{prompt_q}}", 1)

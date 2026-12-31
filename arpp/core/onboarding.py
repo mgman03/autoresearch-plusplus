@@ -71,6 +71,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     if not tpl:
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
     from .models import model_flag
+    from . import runners
     entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
     tpl = model_flag(tpl, entry.get("model", ""))         # [[agents]] model = "..." reaches the CLI
     # One-shot runtimes (claude -p, codex exec) end after each piece of work and the loop starts a fresh
@@ -78,20 +79,36 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     from .models import runs_nothing, session_kind, tool_of
     oneshot = session_kind(runtime, tpl) == "fresh"
     prompt = onboarding(cfg, s, name, loop and oneshot)
-    if tool_of(tpl) == "claude" and "--settings" not in tpl:   # its status line notes usage and cost for arpp
+
+    def session(tpl, account):
+        """The command of one session, with its login and (Claude) the status line that notes usage and cost."""
+        if tool_of(tpl) != "claude" or "--settings" in tpl:
+            return runners.with_account(tpl.format(**fill), tool_of(tpl), account)
         from .remote import arpp_command
         line = json.dumps({"statusLine": {"type": "command", "command": " ".join(map(shlex.quote,
                                                                                     [*arpp_command(), "usage-tap"]))}})
         settings = shlex.quote(line).replace("{", "{{").replace("}", "}}")   # tpl is formatted below
-        tpl = tpl.replace("claude", f"claude --settings {settings}", 1)
-    inner = tpl.format(prompt=prompt, prompt_q=shlex.quote(prompt), name=name, root=str(ROOT))
+        return runners.with_account(tpl.replace("claude", f"claude --settings {settings}", 1).format(**fill),
+                                    "claude", account)
+    fill = {"prompt": prompt, "prompt_q": shlex.quote(prompt), "name": name, "root": str(ROOT)}
+    account = entry.get("account", "")
+    inner = session(tpl, account)
     if loop and runs_nothing(tpl):
         # A runtime that runs nothing (manual): show the prompt, then again whenever something new
         # arrives for this agent. It never "fails", so it never stalls.
         inner = (f"while :; do {inner}; echo 'arpp: manual runtime: nothing runs here (Ctrl-C stops)'; "
                  f"{ARPP} --as {shlex.quote(name)} wait --max 3600; done")
     elif loop:
-        inner = (f"fails=0; while :; do start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
+        pick = ""
+        if oneshot:                      # before each session: whichever of its runtimes has quota left
+            every = [c for c in runners.choices(cfg, name)[1:]
+                     if session_kind(c["runtime"], cfg["runtimes"][c["runtime"]]) == "fresh"]
+            if len(every) != len(entry.get("fallback", [])):
+                raise Fail(f"agent {name}: a fallback has to be a one-shot runtime (claude-once, codex-once, agy-once)")
+            inner = runners.loop_case([inner] + [session(model_flag(cfg["runtimes"][c["runtime"]], c["model"]), c["account"])
+                                                 for c in every])
+            pick = f"run=$({ARPP} --as {shlex.quote(name)} pick-runtime); "
+        inner = (f"fails=0; while :; do {pick}start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
                  f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ]; then fails=$((fails + 1)); "
                  f"if [ $fails -ge {MANUAL_AFTER} ]; then {ARPP} --as {shlex.quote(name)} stalled --fails $fails; "
                  f"fails=0; continue; fi; "
