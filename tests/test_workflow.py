@@ -66,6 +66,22 @@ class Workflow(unittest.TestCase):
         self.assertEqual(p.returncode == 0, ok, p.stdout + p.stderr)
         return p.stdout + p.stderr
 
+    def test_status_never_scores(self):
+        """After the evaluator changes, status must not re-score the accepted version while it holds
+        the ledger lock (that blocked every agent), and simultaneous scorers share one run."""
+        self.arpp("lead", "init")
+        for a in ("alice", "bob"):
+            self.arpp(a, "join")
+        ev = self.dir / "evaluate.py"
+        ev.write_text(ev.read_text().replace("def main():\n", "def main():\n    open('runs.txt', 'a').write('x')\n", 1))
+        self.assertIn("not scored with the current evaluator", self.arpp("alice", "status"))
+        self.assertFalse((self.dir / "runs.txt").exists())
+        with ThreadPoolExecutor(2) as pool:
+            outs = list(pool.map(lambda a: self.arpp(a, "next", "--wait", "0"), ("alice", "bob")))
+        self.assertTrue(all("weakest dev fixtures" in o for o in outs), outs)
+        self.assertEqual((self.dir / "runs.txt").read_text(), "x")          # one seed, scored once
+        self.assertIn("dev mean", self.arpp("alice", "status", "--full"))
+
     def test_full_cycle(self):
         self.arpp("lead", "init")
         self.arpp("alice", "join")

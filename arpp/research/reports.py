@@ -6,7 +6,7 @@ from ..core.state import last_eval, outcome
 from ..core.util import fmt
 from ..core.workspace import version_dir
 from . import combine
-from .evaluation import evaluate, rel
+from .evaluation import rel, stored
 
 
 def evaluations_md(cfg, e):
@@ -90,7 +90,10 @@ def area_sections(cfg, s, area, exps):
 
 
 def status_now(cfg, s):
-    base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
+    base = stored(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
+    if not base:       # e.g. the evaluator was edited; status holds the ledger lock, so it never scores
+        return [f"- Score of {s['accepted']}: not scored with the current evaluator yet (the next `arpp eval` "
+                "or `arpp next` does it)"]
     return [f"- Score of {s['accepted']}: dev mean {cfg['metric']['name']} = {fmt(base['mean'])} "
             f"({cfg['metric']['direction']})"]
 

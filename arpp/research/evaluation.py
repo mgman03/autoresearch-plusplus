@@ -1,4 +1,5 @@
 """Scoring candidates: running the evaluator, verdicts, the evaluation budget."""
+import fcntl
 import hashlib
 import json
 import os
@@ -25,13 +26,34 @@ def evaluator_fingerprint(cfg):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
 
 
-def evaluate(cfg, snap, fixtures, seeds):
-    """Score snapshot `snap` on fixtures, averaged over seeds. Cached by content hash."""
+def result_file(cfg, snap, fixtures, seeds):
     key = f"{tree_hash(snap)}-{evaluator_fingerprint(cfg)}-" + hashlib.sha256(
         json.dumps([fixtures, seeds]).encode()).hexdigest()[:12]
-    cache = RESULTS / f"{key}.json"
+    return RESULTS / f"{key}.json"
+
+
+def stored(cfg, snap, fixtures, seeds):
+    """The recorded result, or None. Never runs the evaluator, so it is safe under the ledger lock."""
+    cache = result_file(cfg, snap, fixtures, seeds)
+    return json.loads(cache.read_text()) if cache.exists() else None
+
+
+def evaluate(cfg, snap, fixtures, seeds):
+    """Score snapshot `snap` on fixtures, averaged over seeds. Cached by content hash. Can take
+    minutes: don't call it with the ledger locked (use `stored` there). Agents that need the same
+    score at the same time wait for one run instead of each starting their own."""
+    cache = result_file(cfg, snap, fixtures, seeds)
     if cache.exists():
         return json.loads(cache.read_text())
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    with open(cache.with_suffix(".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if cache.exists():                 # someone else scored it while we waited
+            return json.loads(cache.read_text())
+        return run_seeds(cfg, snap, fixtures, seeds, cache)
+
+
+def run_seeds(cfg, snap, fixtures, seeds, cache):
     runs, errors = [], []
     for seed in seeds:
         out, err = run_evaluator(cfg, snap, fixtures, seed)
@@ -50,9 +72,10 @@ def evaluate(cfg, snap, fixtures, seeds):
             scores[f] = sum(vals) / len(vals)
     result = {"scores": scores, "errors": errors, "seeds": seeds, "fixtures": fixtures,
               "mean": sum(scores.values()) / len(scores) if scores else None, "runs": runs}
-    RESULTS.mkdir(parents=True, exist_ok=True)
     if not errors:  # never cache a broken run
-        cache.write_text(json.dumps(result, indent=1))
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, indent=1))
+        tmp.replace(cache)                 # `stored` reads without the lock: never show it half a file
     return result
 
 
