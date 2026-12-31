@@ -117,7 +117,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
                  f"else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop and oneshot:
-        secret += " ARPP_LOOP=1"
+        secret += f" ARPP_LOOP=1 ARPP_RUNS={shlex.quote(json.dumps(runners.choices(cfg, name)))}"
     from .clis import key_loader, tool_of
     keys = key_loader(tool_of(tpl)) if entry.get("auth") == "api-key" else ""   # only this agent's window
     return (f"{keys}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "

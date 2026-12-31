@@ -68,6 +68,13 @@ def check_agent(cfg, name):
     tool = tool_of(cfg["runtimes"].get(entry.get("runtime", ""), ""))
     if entry.get("auth") == "api-key":
         return (True, "API key") if key_saved(tool) else (False, "API key not saved")
+    if entry.get("account"):                      # a login only arpp uses
+        from .runners import logged_in
+        k = (tool, entry["account"])
+        hit = _cache.get(k)
+        if not hit or time.time() - hit[0] >= 30:
+            hit = _cache[k] = (time.time(), logged_in(*k))
+        return hit[1], f"account '{entry['account']}' " + ("logged in" if hit[1] else "not logged in")
     return check(tool)
 
 

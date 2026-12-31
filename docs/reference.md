@@ -156,6 +156,9 @@ a meter per login (Claude, Codex and Antigravity report theirs) and TEAM marks w
 `/accounts` in the console adds a second login and sets who may use it. From a shell,
 `arpp login claude second` adds a second account under the name `second` (also for `codex`): it is kept in
 `~/.arpp/accounts/`, apart from your normal login, so both stay logged in.
+A runtime without `account` uses your normal login, so a `/login` in Claude Code changes it for the agents too.
+Set `account = "second"` in the agent's entry (or choose your login in `/accounts` and "Keep the agents off it") to
+run it only on `arpp`'s own logins.
 
 Agents follow `program.md` plus a file per role in `roles/`. These markdown files are what
 you, the human, iterate on. `program.md` is kept short (about 1,000 tokens), because every
@@ -566,8 +569,8 @@ start it, `L` makes it the lead, `d` removes it from the team). `t` opens the ta
 ideas): add with `a`, delete with `d`, Enter for details; tasks that failed twice show as stuck.
 `/ledger` lists all work with its result, newest first (`/ledger beam` only what mentions it); Enter opens an entry.
 `s`/`x` start and stop the agents, `f` shows the whole feed, `/` has the rest (add an agent
-here or on another machine, message everyone, change the lead, succession, accepted versions),
-`?` explains the screen, Esc leaves. `/progress` has the details: work by stage, every version, what waits.
+here or on another machine, message everyone, change the lead, succession),
+`?` explains the screen, Esc leaves. `/progress` has the details: work by stage, what each version changed and gained, what waits.
 PROGRESS shows when it last got better, and tasks done of all filed, or for research the
 metric from the baseline to the current version with a trend.
 

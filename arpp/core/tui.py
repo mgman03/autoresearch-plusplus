@@ -20,7 +20,7 @@ their output captured. Used only on a real terminal; otherwise the line console 
 import contextlib
 import curses
 
-from . import clis, runners
+from . import activity, clis, runners
 from .idle import idle_since
 from .models import NOTHING, runs_nothing
 import io
@@ -2182,9 +2182,24 @@ class Console:
                     value = f"{values[d['version']]:.4g}" if d["version"] in values else ""
                     out.append([(f"  {d['version']:<5}", "bold"), (f"{value:<8}", ""), (f"{gain:<8}", "ok"),
                                 (f"{ago(d['ts']):<18}", "dim"), (f"{e.get('agent', '?'):<9}", f"agent:{e.get('agent', '?')}"),
-                                (d["exp"], "")])
+                                (d["exp"], "bold")])
+                    room = max(30, self.sc.size[1] - 11)
+                    # a combination only says "apply the changes of X": show what X was
+                    parts_of = [s["experiments"][p] for p in e.get("parents") or [] if p in s["experiments"]] or [e]
+                    for label, text in (("why", " + ".join(filter(None, map(summary, parts_of)))),
+                                        ("change", " + ".join(filter(None, (x.get("change") for x in parts_of))))):
+                        parts = wrap(text, room - 8) if text else []
+                        if len(parts) > 3:
+                            parts = parts[:2] + [parts[2][:room - 10] + " …"]
+                        out += [[(f"       {label if not i else '':<8}", "dim"), (x, "")] for i, x in enumerate(parts)]
+                    facts = [f"{d['holdout']['improvement']:+.1%} on the holdout cases" if self.unit() != "task" and
+                             (d.get("holdout") or {}).get("improvement") is not None else "",
+                             f"approved by {', '.join(d['approvals'])}" if d.get("approvals") else "",
+                             f"accepted by {d['agent']}"]
+                    out += [[("       ", ""), (" · ".join(x for x in facts if x), "dim")], []]
                 elif d["kind"] == "rollback":
-                    out.append([("  ↺ ", "warn"), (f"rolled back to {d['version']}  {ago(d['ts'])}", "dim")])
+                    out += [[("  ↺ ", "warn"), (f"rolled back to {d['version']}  {ago(d['ts'])}", "bold"),
+                             (f"  {d.get('reason', '')}", "dim")], []]
             if "v0" in values:
                 out.append([("  v0   ", "bold"), (f"{values['v0']:<8.4g}", ""), ("the baseline", "dim")])
             elif not step:
@@ -2227,13 +2242,19 @@ class Console:
             self.scr.refresh()
             with ThreadPoolExecutor(max(1, len(logins))) as pool:
                 states = list(pool.map(state, logins))
+                who = list(pool.map(lambda x: runners.identity(*x), logins))
+            for i, x in enumerate(who):           # one account twice gives no extra quota
+                if x and x in who[:i]:
+                    states[i] = f"⚠ now the same account as {runners.key(*logins[who.index(x)])}: Enter logs in to the other one"
             self.say("")
             opts = [(x, runners.key(*x) + ("" if x[1] else " (your login)"),
                      f"{st} · " + (f"for {', '.join(uses[x])}" if x in uses else "no agent uses it"))
                     for x, st in zip(logins, states)]
             pick = self.dlg.choose("Accounts", opts + [("add", "+ add an account", "a second login of Claude or Codex")],
                                    filter_=False, start=start,
-                                   help_="Agents switch to their next login when one is used up, and back after its reset.")
+                                   help_="Agents switch to their next login when one is used up, and back after its reset."
+                                         + (" \"Your login\" is the one Claude Code uses: /login there changes it here too."
+                                            if any("now the same" in s for s in states) else ""))
             if not pick:
                 return
             start = pick
@@ -2242,12 +2263,29 @@ class Console:
                 continue
             tool, account = pick
             what = self.dlg.choose(runners.key(tool, account), [("who", "Choose which agents may use it", "")] * bool(account)
+                                   + [("off", "Keep the agents off it", "they use only arpp's own logins; yours can "
+                                       "change freely")] * (not account and tool in runners.CONFIG_VAR and pick in uses)
                                    + [("login", "Log in again", "opens the browser" + ("" if account else "; this is the login you use yourself"))],
                                    filter_=False)
             if what == "who":
                 self.account_users(tool, account)
+            elif what == "off":
+                self.keep_off_shared(tool)
             elif what == "login":
                 self.log_in(tool, account)
+
+    def keep_off_shared(self, tool):
+        """Move the agents from the human's own login of a CLI to arpp's own ones."""
+        new = {a["name"]: runners.off_shared(self.cfg, a["name"], tool) for a in self.cfg["agents"]}
+        new = {n: x for n, x in new.items() if x}
+        if not new:
+            self.say(f"nothing to move: add an account of {tool} for the agents first", 1)
+            return
+        for n, x in new.items():
+            if not (self.set_agent(n, "account", x["account"]) and self.set_agent(n, "fallback", x["fallback"])):
+                return
+        self._usage_at = 0
+        self.offer_restart(list(new))
 
     def add_account(self):
         def tool(st):
@@ -2331,6 +2369,9 @@ class Console:
                     return
                 changed.append(n)
         self._usage_at = 0
+        self.offer_restart(changed)
+
+    def offer_restart(self, changed):
         live = [n for n in changed if agent_window(n) in self.data.windows]
         if live and self.dlg.confirm("Restart them now?", f"{', '.join(live)} can use the change after a restart. "
                                      "A restart ends the session they are in; their work so far is kept.", "restart"):
@@ -2458,11 +2499,24 @@ class Console:
             out = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", target, "-S", "-60"],
                                  capture_output=True, text=True)
             head += [[]]
+            doing = None
+            if running and not idle_since(name):
+                with contextlib.suppress(Exception):          # only an extra: the terminal is shown anyway
+                    doing = activity.current(self.cfg, name)
+            if doing:
+                mins = int((time.time() - doing["since"]) / 60)
+                head += [[("▌ ", "acc"), ("Now", "head"), (f"   session on {doing['on']}, started "
+                                                          + (f"{mins} min ago" if mins else "just now"), "dim")]]
+                head += [[(f"  {time.strftime('%H:%M', time.localtime(at))}  ", "dim"),
+                          (clip(text, max(20, self.sc.size[1] - 12)), "")] for at, text in doing["steps"]] \
+                    or [[("  starting", "dim")]]
+                head += [[]]
             if out.returncode == 0:
                 term = [x.rstrip() for x in out.stdout.splitlines()]
                 while term and not term[-1]:
                     term.pop()
-                head += [[("▌ ", "acc"), ("Its terminal", "head"), (f"   live · tmux {target}", "dim")]]
+                head += [[("▌ ", "acc"), ("Its terminal", "head"), (f"   {'results of its earlier sessions' if doing else 'live'}"
+                                                                    f" · tmux {target}", "dim")]]
                 head += ["  " + x for x in term[-15:]]
             else:
                 head += [[("▌ ", "acc"), ("Its terminal", "head")],
@@ -2724,7 +2778,9 @@ class Console:
                     opts.append((f"key:{tool}", f"Save the {clis.KEY_NAMES[tool]} API key", f"for {', '.join(who)}"))
                     continue
                 if tool in clis.LOGIN and "not installed" not in text:
-                    opts.append((f"login:{tool}", f"Log in to {tool}", f"in this terminal; for {', '.join(who)}"))
+                    account = next((a.get("account", "") for a in self.cfg["agents"] if a["name"] == who[0]), "") \
+                        if text.startswith("account '") else ""
+                    opts.append((f"login:{runners.key(tool, account)}", f"Log in to {runners.key(tool, account)}", f"in this terminal; for {', '.join(who)}"))
                 if tool in clis.KEY_VARS:
                     opts.append((f"use:{tool}", f"Give {', '.join(who)} an API key instead",
                                  "your own login stays as it is"))
@@ -2739,7 +2795,9 @@ class Console:
                 return True
             what, tool = pick.split(":", 1)
             if what == "login":
-                self.suspend(lambda: clis.login(tool))
+                tool, _, account = tool.partition("-")
+                clis._cache.pop((tool, account), None)
+                self.log_in(tool, account)
             elif what == "key":
                 self.get_key(tool)
             elif what == "use" and (clis.key_saved(tool) or self.get_key(tool)):
@@ -3344,7 +3402,7 @@ class Console:
         add(unit, f"file a new {unit}", lambda a: self.add_task(), unit)
         add(f"{unit}s", f"every {unit}: add, delete, details", lambda a: self.tasks_view())
         add("feed", "everything that happened, in full", lambda a: self.open_feed())
-        add("progress", "in detail: work by stage, every version, what waits", lambda a: self.progress_view())
+        add("progress", "in detail: work by stage, version history and what each added, what waits", lambda a: self.progress_view())
         if owner:
             add("accounts", "your logins: add a second account, see its quota, choose who uses it",
                 lambda a: self.accounts_view())
@@ -3359,7 +3417,6 @@ class Console:
         if any(a.get("team") for a in self.cfg["agents"]):
             add("team-lead", "make an agent the lead of its sub-team", one(self.make_team_lead), "launch", "<agent>")
         add("restart", "restart an agent", one(self.restart), "launch", "<agent>")
-        add("history", "accepted versions: what each added", lambda a: self.history())
         add("help", "the keys and how it works", lambda a: self.help())
         def leave(arg):
             raise KeyboardInterrupt
@@ -3550,7 +3607,7 @@ class Console:
                 sc.put(h - 3, x, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR))
                        | curses.A_BOLD, w - x - 1)
             else:
-                names = [c[0] for c in self.bar_commands() if c[0] not in ("help", "quit", "history", "feed")][:6]
+                names = [c[0] for c in self.bar_commands() if c[0] not in ("help", "quit", "feed")][:6]
                 sc.put(h - 3, x, "type a command: " + ", ".join(names) + " …", curses.color_pair(DIM_PAIR), w - x - 1)
             return
         buf, matches, sel = bar
@@ -3568,18 +3625,6 @@ class Console:
             xx = sc.put(top + i, 1, (" ➜ " if on else "   ") + text, attr | curses.A_BOLD)
             sc.put(top + i, xx + 2, desc, attr | (0 if on else curses.A_DIM), max(0, width - (xx + 1)))
 
-    def history(self):
-        s = self.data.s
-        rows = []
-        for d in reversed(s["decisions"]):
-            if d["kind"] == "accept":
-                e = s["experiments"].get(d["exp"], {})
-                rows.append(f"{d['version']:<5} {d['exp']} by {e.get('agent', '?')}: "
-                            + next((e[k] for k in ("title", "hypothesis") if e.get(k)), ""))
-            elif d["kind"] == "rollback":
-                rows.append(f"↺     rolled back to {d['version']}: {d.get('reason', '')}")
-        self.page("accepted versions, newest first", rows or ["nothing accepted yet"])
-
     def help(self):
         """The keys, grouped, in a box over the screen. Any key closes it."""
         unit = self.unit()
@@ -3594,7 +3639,7 @@ class Console:
                 ("t", f"{unit}s: add, look at, delete"), ("s / x", "start / stop the agents"),
                 ("m", "auto (an agent leads) / manual (you decide)"), ("l", "choose the lead"),
                 ("f", "the whole feed"), ("/ledger", "every entry: who, what, result"),
-                ("/progress", "work by stage, every version, what waits"),
+                ("/progress", "work by stage, what each version added, what waits"),
                 ("/accounts", "your logins: add a second account, choose who uses it"), ("PgUp PgDn", "scroll the feed"),
                 ("/", "the command bar: every action by name (or just start typing)"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),

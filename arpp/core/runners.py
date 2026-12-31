@@ -80,6 +80,19 @@ def cmd_login(args, cfg):
               "in their [[agents]] entry (or account = ... to always use it); /accounts in the console sets that for you.")
 
 
+def identity(tool, account=""):
+    """Who a login belongs to, to notice two logins of one account; None when the CLI doesn't say."""
+    if tool != "claude":
+        return None
+    try:
+        p = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, timeout=20,
+                           env={**os.environ, **env_of(tool, account)})
+        d = json.loads(p.stdout)
+        return (d.get("email"), d.get("orgId")) if d.get("loggedIn") and d.get("email") else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        return None
+
+
 def logged_in(tool, account):
     """False only when we know it isn't."""
     if not account:
@@ -240,6 +253,26 @@ def fallbacks(cfg, name, tool, account, on):
     return out[:at] + [new] + out[at:]
 
 
+def off_shared(cfg, name, tool):
+    """{"account", "fallback"} that keep an agent on arpp's own logins of a CLI instead of the one the human uses
+    (and may log in to something else at any time), or None if there is nothing to change or no such login."""
+    entry = next(a for a in cfg["agents"] if a["name"] == name)
+    every = choices(cfg, name)
+    is_tool = [tool_of(cfg["runtimes"][c["runtime"]]) == tool for c in every]
+    out = {"account": every[0]["account"], "fallback": list(entry.get("fallback", []))}
+    if not any(t and c["account"] for t, c in zip(is_tool, every)):
+        return None
+    if is_tool[0] and not every[0]["account"]:
+        own = next((i for i, c in enumerate(every) if i and is_tool[i] and c["account"]
+                    and c["runtime"] == every[0]["runtime"] and c["model"] in ("", every[0]["model"])), None)
+        if own is None or entry.get("auth") == "api-key":
+            return None
+        out["account"] = every[own]["account"]
+        every[own] = None
+    out["fallback"] = [f for f, c, t in zip(out["fallback"], every[1:], is_tool[1:]) if c and (c["account"] or not t)]
+    return out if out != {"account": entry.get("account", ""), "fallback": entry.get("fallback", [])} else None
+
+
 def toml_value(v):
     """A string, or a list of strings and flat tables, as it goes into arpp.toml (on one line)."""
     if isinstance(v, list):
@@ -257,10 +290,21 @@ def running(cfg, name):
     """(index, choice) of what runs the agent's current session: 0 is its own runtime."""
     every = choices(cfg, name)
     try:
-        i = int(session_file(name).read_text())
-        return (i, every[i])
-    except (OSError, ValueError, IndexError):
+        m = json.loads(session_file(name).read_text())
+        if isinstance(m, dict):
+            return m["i"], m["choice"]
+        return m, every[m]                     # written by an older arpp
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
         return 0, every[0]
+
+
+def launched(cfg, name):
+    """The choices the agent's window was started with: its loop runs them by number, so a list changed in
+    arpp.toml since then counts only after a restart."""
+    try:
+        return json.loads(os.environ["ARPP_RUNS"])
+    except (KeyError, ValueError):
+        return choices(cfg, name)
 
 
 def hit_limit(name):
@@ -278,11 +322,11 @@ def cmd_pick(args, cfg):
     import sys
     from .idle import idle
     name = args.agent or os.environ.get("ARPP_AGENT")
-    every = choices(cfg, name)
+    every = launched(cfg, name)
     at = cfg["usage"]["switch_at"]
     tools = [tool_of(cfg["runtimes"][c["runtime"]]) for c in every]
     keyed = next((a.get("auth") for a in cfg["agents"] if a.get("name") == name.split("/")[0]), "") == "api-key"
-    before = running(cfg, name)[0]             # keyed: an API key has no quota to use up
+    before = min(running(cfg, name)[0], len(every) - 1)      # keyed: an API key has no quota to use up
     if hit_limit(name):
         k = key(tools[before], every[before]["account"])
         now = time.time()
@@ -295,9 +339,11 @@ def cmd_pick(args, cfg):
         for i, c in enumerate(every):
             u = None if i == 0 and keyed else used_up(tools[i], c["account"], at, refresh=True)
             if not u and logged_in(tools[i], c["account"]):
-                session_file(name).write_text(str(i))
-                if i != before:
-                    print(f"arpp: {name} now runs on {label(cfg, c)}", file=sys.stderr, flush=True)
+                session_file(name).write_text(json.dumps({"i": i, "choice": c}))
+                print(f"\narpp: {time.strftime('%H:%M')} {name} starts a session on {label(cfg, c)}"
+                      + (" (switched)" if i != before else "")
+                      + ("; its answer shows here when it ends, its steps in the console" if tools[i] == "claude" else ""),
+                      file=sys.stderr, flush=True)
                 print(i)
                 return
             if u:

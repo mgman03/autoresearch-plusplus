@@ -221,6 +221,34 @@ class Runners(unittest.TestCase):
         (self.dir / "accounts" / "claude-two").mkdir(parents=True)
         self.assertEqual(self.r.accounts(), [("claude", "two")])
 
+    def test_a_list_changed_after_the_start_doesnt_shift_the_loop(self):
+        import json
+        from unittest import mock
+        new = {**self.CFG, "agents": [{**self.CFG["agents"][0], "fallback": [
+            {"runtime": "claude-once", "account": "first"}, *self.CFG["agents"][0]["fallback"]]}]}
+        soon = time.time() + 3600
+        for k in ("claude", "claude-second"):
+            self.r.save(k, {"short": (97, soon), "at": time.time()})
+        with mock.patch.dict(os.environ, {"ARPP_RUNS": json.dumps(self.r.choices(self.CFG, "alice"))}):
+            self.assertEqual(self.pick(), "2")                                   # still codex, as its window knows it
+        self.assertEqual(self.r.label(new, self.r.running(new, "alice")[1]), "codex")
+
+    def test_agents_can_stay_off_the_humans_login(self):
+        new = self.r.off_shared(self.CFG, "alice", "claude")
+        self.assertEqual(new, {"account": "second", "fallback": ["codex-once"]})
+        moved = {**self.CFG, "agents": [{**self.CFG["agents"][0], **new}]}
+        self.assertIsNone(self.r.off_shared(moved, "alice", "claude"))
+        self.assertIsNone(self.r.off_shared(moved, "alice", "codex"))        # no second login of it: left alone
+
+    def test_steps_of_a_claude_session(self):
+        import json
+        from arpp.core.activity import steps
+        f = self.dir / "s.jsonl"
+        f.write_text("\n".join(["not json", json.dumps({"type": "user"}), json.dumps(
+            {"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": [
+                {"type": "text", "text": "Looking\nnow"}, {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}})]))
+        self.assertEqual([t for _, t in steps(f)], ["Looking now", "Bash: ls"])
+
     def test_an_account_without_a_login_is_skipped(self):
         from unittest import mock
         self.r.save("claude", {"short": (97, time.time() + 3600), "at": time.time()})
