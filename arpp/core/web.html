@@ -96,6 +96,7 @@ function chart(series, lower, name) {
 const stat = (big, small, cls) => el("div", "", el("div", "big " + (cls || ""), big), el("div", "soft small", small));
 function overview() {
   const out = [], v = S.versions.find(x => !x.rollback), st = el("div", "stats");
+  if (S.total) st.append(stat(S.total.now.toLocaleString("en"), S.total.name + " (the goal)"), stat(Math.abs(S.total.gain).toLocaleString("en"), S.total.gain < 0 ? "worse than the start" : "better than the start", S.total.gain > 0 ? "up" : ""));
   if (S.series.length) st.append(stat(num(S.series.at(-1)[1]), S.metric + (S.lower ? " (lower is better)" : "")), stat(pct(S.gain), "better than the start", S.gain > 0 ? "up" : ""));
   st.append(stat(S.accepted, "version in use"), stat(v ? ago(v.ts) : "–", "last improvement"));
   out.push(el("div", "card", st));

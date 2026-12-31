@@ -89,12 +89,15 @@ def next_start(cfg, s, agent):
     ideas = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)[:3]
     L = [f"NEXT for {agent}: plan a new experiment on {s['accepted']}.",
          "  weakest dev fixtures: " + ", ".join(f"{f} ({v:.4g})" for f, v in weakest)]
+    if cfg["goal"].get("next"):                        # the project's own word on what to do first
+        L.insert(1, "  " + " ".join(cfg["goal"]["next"].split()))
     if claimed:
         L.append("  areas in use (pick another): " + ", ".join(f"{a} ({c['agent']})" for a, c in claimed.items()))
     if ideas:
         L += ["  open ideas:"] + [f"  {x}" for x in idea_lines(ideas)]
     L += ["What has been tried, by area:"] + [f"  {x}" for x in area_overview(cfg, s)[:12]] or []
-    return "\n".join(L + ["", "Do: find a real failure on a weak fixture, then `arpp prereg <you>-<mechanism> --area ... "
+    return "\n".join(L + ["", ("For an experiment" if cfg["goal"].get("next") else "Do") + ": find a real failure on a weak fixture, then "
+                               "`arpp prereg <you>-<mechanism> --area ... "
                                "--tags ... --hypothesis ... --criteria ...` (add `--idea <n>` to take an open idea)."])
 
 

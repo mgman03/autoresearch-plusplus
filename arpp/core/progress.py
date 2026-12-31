@@ -97,6 +97,23 @@ def last_step(s, evs):
             "ts": v["ts"], "gain": ev.get("dev_improvement")}
 
 
+def total(cfg):
+    """The project's real score when experiments are only compared on test cases: a JSON file that the project keeps
+    up to date ([metric] total = "path"): {"name", "direction", "start", "now", "last": {"ts", "gain", "by", "what"} or null}."""
+    import json
+    from .paths import ROOT
+    name = cfg.get("metric", {}).get("total")
+    if not name:
+        return None
+    try:
+        t = json.loads((ROOT / name).read_text())
+        sign = -1 if t.get("direction") == "minimize" else 1
+        return {"name": str(t.get("name") or "total"), "start": t["start"], "now": t["now"],
+                "gain": sign * (t["now"] - t["start"]), "last": t.get("last") or None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def ago(ts, now=None):
     """'just now', '12 min ago', '2 h 05 min ago', '3 days ago' for an ISO time."""
     import time

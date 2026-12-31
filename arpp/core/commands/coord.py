@@ -155,6 +155,13 @@ def cmd_post(args, cfg):
         for name in to:
             append("msg", agent, to=name, **text, **({"raw": raw} if raw else {}))
     print("posted" + (f" to {', '.join(to)}" if args.to else " to everyone"))
+    if args.to:
+        from ..permissions import running_agents
+        s = replay()
+        off = [n for n in to if n not in running_agents(s)]
+        if off:
+            print(f"not running now: {', '.join(off)}. No answer will come until the human starts "
+                  f"{'it' if len(off) == 1 else 'them'} again, so don't wait for one: go on without it.")
 
 
 def register(add):

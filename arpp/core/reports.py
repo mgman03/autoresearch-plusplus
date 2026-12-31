@@ -238,6 +238,16 @@ def is_lead(cfg, s, me):
     return me not in s["agents"] or lease_holder(s, cfg) == me or "accept" in cfg["roles"][s["agents"][me]["role"]]["can"]
 
 
+def total_line(cfg):
+    from .progress import ago, total
+    t = total(cfg)
+    if not t:
+        return []
+    last = t["last"]
+    return [f"- **The goal, {t['name']}: {t['now']:,}** (start {t['start']:,}, {t['gain']:,} better"
+            + (f"; last {ago(last['ts'])}: {last['gain']:,} on {last['what']} by {last['by']})" if last else ")")]
+
+
 def build_status(cfg, s, me=None):
     lead = is_lead(cfg, s, me)
     acc = s["versions"][s["accepted"]]
@@ -247,7 +257,7 @@ def build_status(cfg, s, me=None):
          f"Updated {iso()}", "", "## Goal", "", cfg["goal"]["statement"].strip(), "",
          "## Now", "",
          f"- Accepted: **{acc['id']}** ({acc['hash']}" + (f", from {acc['exp']})" if acc["exp"] else ", baseline)"),
-         *prof.status_now(cfg, s),
+         *total_line(cfg), *prof.status_now(cfg, s),
          f"- Lease holder: {lease_holder(s, cfg) or 'nobody (free)'}",
          f"- Review gate: {'required' if cfg['review']['required'] else 'optional'}",
          f"- Evaluations in the last hour: {used}/{cfg['budget']['evals_per_hour']} "

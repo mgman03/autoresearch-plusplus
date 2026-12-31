@@ -529,6 +529,19 @@ def has_key(cfg, name):
     return next((a.get("auth") for a in cfg["agents"] if a.get("name") == name.split("/")[0]), "") == "api-key"
 
 
+def back_at(cfg, name):
+    """When an agent whose subscriptions are all used up can go on (seconds), or None while one has quota left."""
+    try:
+        if has_key(cfg, name):
+            return None
+        off = turned_off()
+        ends = [used_up(quota_of(cfg["runtimes"][c["runtime"]]), c["account"], cfg["usage"]["switch_at"])
+                for c in launched(cfg, name) if label(cfg, c) not in off]
+    except Exception:                          # a runtime that isn't defined, a broken reading: nothing to say
+        return None
+    return min(ends) if ends and all(ends) else None
+
+
 def cmd_pick(args, cfg):
     """Print the number of the choice to run (0: the agent's own runtime); waits while none has quota left."""
     import sys

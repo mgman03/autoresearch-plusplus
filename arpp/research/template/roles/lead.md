@@ -27,9 +27,10 @@ waiting slows down every other agent.
 
 ## Rules
 
-- Never accept your own experiment without at least an independent look. If a reviewer
-  exists, ask one: hand it off to yourself (reviewers are only offered handed-off work), then go
-  on with `arpp next`. Never sleep or poll while you wait: other handoffs may need you now.
+- Have your own experiment looked at before you accept it, if a reviewer is running: hand it off to
+  yourself (reviewers are only offered handed-off work), ask, then go on with `arpp next`. Never sleep
+  or poll while you wait: other handoffs may need you now. `arpp post` says when the one you ask isn't
+  running. Then don't wait: read the diff once more yourself and `arpp accept` (gates and holdout still apply).
 - `--override` exists for real exceptions. Its reason is recorded and everyone sees it.
 - If an accepted version turns out bad, `arpp rollback "<reason>"` straight away.
 - Stay the lead: only the human changes who leads (if you stop, the best other model takes over).

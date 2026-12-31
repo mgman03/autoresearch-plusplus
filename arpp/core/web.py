@@ -93,7 +93,7 @@ def snapshot():
     return {"project": ROOT.name, "goal": cfg["goal"].get("statement", ""), "accepted": s["accepted"],
             "metric": cfg["metric"]["name"] if research else "", "lower": research and cfg["metric"]["direction"] == "minimize",
             "series": sc["series"] if sc else [], "gain": sc["gain"] if sc else None, "lead": lease_holder(s, cfg),
-            "counts": progress.counts(cfg, s), "versions": versions, "agents": agents, "feed": feed, "ledger": ledger,
+            "total": progress.total(cfg), "counts": progress.counts(cfg, s), "versions": versions, "agents": agents, "feed": feed, "ledger": ledger,
             "unit": "idea" if research else "task", "now": time.time()}
 
 

@@ -1420,6 +1420,12 @@ class Console:
                 mins = int((time.time() - since) / 60)
                 todo = f"{len(decide)} to decide" if decide else f"{len(review)} to review" if review else \
                     f"{given[0]} is with the lead" if given else "waiting for work"
+                from . import runners
+                back = runners.back_at(self.cfg, name)
+                if back:
+                    return "out of usage until " + time.strftime("%H:%M" if back - time.time() < 86400 else "%a %H:%M",
+                                                                 time.localtime(back)) \
+                        + (f" · {todo}" if decide or review else ""), 3, False
                 return "idle" + (f" {mins}m" if mins else "") + f" · {todo}", DIM_PAIR, False
             if decide:
                 extra = f"  +{len(decide) - 1} more" if len(decide) > 1 else ""
@@ -2175,12 +2181,23 @@ class Console:
 
     def progress(self, width):
         """Rows of (text, attr): only how far it has come and when it last got better. /progress has the rest."""
-        from .progress import ago, cells, counts, last_step, score
+        from .progress import ago, cells, counts, last_step, score, total
         s = self.data.s
         if not s:
             return []
         dim, bold = curses.color_pair(DIM_PAIR), curses.A_BOLD
         good = curses.color_pair(2) | bold
+        whole = total(self.cfg)
+        if whole:                                  # the real score comes first; the versions are in /progress
+            gain, last = whole["gain"], whole["last"]
+            row = [(f"{whole['name']}  ", dim), (f"{whole['start']:,}", 0 if gain else bold)]
+            if gain:
+                row += [(" → ", dim), (f"{whole['now']:,}", bold), (f"   {abs(gain):,} {'better' if gain > 0 else 'worse'}",
+                                                                   curses.color_pair(2 if gain > 0 else 1) | bold)]
+            if last:
+                return [row, [("last improvement ", dim), (ago(last["ts"]), bold),
+                              (f"  ·  {last['gain']:,} on {last['what']} by {last['by']}", dim)]]
+            return [row, [("no improvement yet", dim)]]
         step = last_step(s, self.data.evs)
         if self.unit() == "task":
             n = counts(self.cfg, s)

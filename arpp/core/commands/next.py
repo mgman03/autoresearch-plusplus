@@ -21,7 +21,7 @@ from .. import profile
 from ..changes import change_summary, model_summary
 from ..idle import idle
 from ..ledger import client, require_init, size, wait_change
-from ..permissions import caps_of, lead_may_review, require_agent, review_state
+from ..permissions import caps_of, lead_may_review, other_reviewers, require_agent, review_state, running_agents
 from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
 from ..util import Fail
@@ -126,9 +126,11 @@ def find(cfg, s, agent):
                                   "Do: check that it does what the plan says, with tests that fail without it, and "
                                   f"breaks nothing else. Then `arpp accept {e['id']} --reviewed \"<what you checked>\"`,"
                                   f" or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
+            asked = [n for n in other_reviewers(cfg, s, e) if n in running_agents(s)]
+            nobody = "nobody (review is optional" + ("" if asked else "; no reviewer is running, so don't wait for one") + ")"
             return "\n".join([f"NEXT for {agent}: accept or reject {e['id']} by {e['agent']}.",
                               *plan_lines(cfg, e), f"  handoff: {clip(h.get('text', ''), 300)}",
-                              f"  approved by: {', '.join(ok) or 'nobody (review is optional)'}", "",
+                              f"  approved by: {', '.join(ok) or nobody}", "",
                               *change_block(cfg, e, with_diff=True), "",
                               f"Do: `arpp accept {e['id']}` (work based on an older version is merged and re-checked "
                               f"for you), or `arpp reject {e['id']} \"<why>\" --lesson \"<one line>\"`."])
