@@ -89,12 +89,12 @@ def build_parser(visible=None):
 
 
 INTERNAL = {"hook", "wait", "stalled", "pick-runtime"}   # called by the runtime hooks and by launch --loop, not by people or agents
-HUMAN = {"login", "init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite",
+HUMAN = {"login", "init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite", "share",
          "handover", "sessions", "new"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
-QUIET = {"login", "pick-runtime", "invite", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
+QUIET = {"login", "pick-runtime", "invite", "share", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
          "handover"}   # commands whose output is the notice, or machine-read
 
 

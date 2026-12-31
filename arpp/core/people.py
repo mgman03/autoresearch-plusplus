@@ -117,6 +117,61 @@ def claim(code):
     raise Fail("no invitation with that code here")
 
 
+# ---- the same people in a browser (`arpp share`). Kept apart from the token of their arpp, so a code for
+# one never ends the other.
+
+WEB_LOGINS = 5                                         # browsers per person; a new one ends the oldest
+
+
+def web_code(name, level):
+    """A one-time code that signs person `name` in on the shared web page. Sets their level."""
+    import time
+    p = people()
+    if name not in p:
+        invite(name, level)                            # checks the name and level too
+        p = people()
+        p[name]["page_only"] = True                    # no agents of their own: not a collaborator in the console
+    elif level not in LEVELS:
+        raise Fail(f"level must be one of {', '.join(LEVELS)}")
+    code = new_code()
+    p[name] |= {"level": level, "web_pending": {"code": _digest(norm_code(code)),
+                                                "expires": time.time() + CODE_HOURS * 3600}}
+    _save(p)
+    return code
+
+
+def web_claim(code):
+    """(name, token) for a web code (used up by this), or None."""
+    import time
+    digest, p = _digest(norm_code(code)), people()
+    for name, v in p.items():
+        pend = v.get("web_pending")
+        if pend and secrets.compare_digest(pend["code"], digest):
+            v.pop("web_pending")
+            token = secrets.token_urlsafe(32)
+            good = pend["expires"] > time.time()
+            if good:
+                v["web"] = [*v.get("web", []), _digest(token)][-WEB_LOGINS:]
+            _save(p)
+            return (name, token) if good else None
+    return None
+
+
+def web_person(token):
+    """The person signed in with this browser token, or None."""
+    digest = _digest(token or "")
+    return next((n for n, v in people().items() if any(secrets.compare_digest(x, digest) for x in v.get("web", []))), None)
+
+
+def web_logout(token):
+    digest, p = _digest(token or ""), people()
+    for v in p.values():
+        if digest in v.get("web", []):
+            v["web"].remove(digest)
+            _save(p)
+            return
+
+
 def remove(name):
     p = people()
     if p.pop(name, None) is None:

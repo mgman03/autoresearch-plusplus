@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,6 +47,16 @@ def account_dir(tool, account):
 
 def env_of(tool, account):
     return {CONFIG_VAR[tool]: str(account_dir(tool, account))} if account else {}
+
+
+OTHER = re.compile(r"\bmodel_provider=[\"']*(?:arpp_)?([\w-]+)")
+
+
+def quota_of(command):
+    """Whose quota a command uses: its CLI's login ("codex"), or another provider the CLI is pointed at
+    ("openrouter"), whose limit says nothing about the login and the other way round."""
+    other = OTHER.search(command)
+    return other.group(1) if other else tool_of(command)
 
 
 def key(tool, account=""):
@@ -150,19 +161,63 @@ def parse_agy(text):
     return out
 
 
+def quiet_env(tool, account):
+    """The environment for a question to a CLI: with that login, and unknown to the terminal app around us (its
+    hooks would announce it as an agent's run)."""
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("SUPERSET_")}, **env_of(tool, account)}
+
+
+def ask_codex(account="", wait=15):
+    """Codex's own answer (its app server; no model runs, no session is saved). A reading, or None."""
+    try:
+        p = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True, cwd=tempfile.gettempdir(),
+                             env=quiet_env("codex", account))
+    except OSError:
+        return None
+    timer = threading.Timer(wait, p.kill)
+    timer.start()
+    try:
+        for m in ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "arpp", "version": "1"}}},
+                  {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}):
+            p.stdin.write(json.dumps(m) + "\n")
+        p.stdin.flush()
+        for line in p.stdout:
+            m = json.loads(line)
+            if m.get("id") == 2:
+                limits, out = (m.get("result") or {}).get("rateLimits") or {}, {}
+                for k, name in (("primary", "short"), ("secondary", "week")):
+                    w = limits.get(k) or {}
+                    if "usedPercent" in w:
+                        out[name] = (float(w["usedPercent"]), w.get("resetsAt"))
+                return {**out, "at": time.time()} if out else None
+    except (OSError, ValueError, AttributeError):
+        pass
+    finally:
+        timer.cancel()
+        p.kill()
+        p.wait()
+        p.stdin.close()
+        p.stdout.close()
+    return None
+
+
 def ask(tool, account=""):
     """Ask the CLI itself (its /usage: no model runs, nothing is spent). A reading, or None."""
     if account and not logged_in(tool, account):  # asking would only create its folder
         return None
-    if tool == "codex":                          # its session logs say it
-        return usage.codex(Path(env_of(tool, account).get("CODEX_HOME") or Path.home() / ".codex") / "sessions")
-    cmd = {"claude": ["claude", "-p", "--strict-mcp-config", "/usage"],
+    if tool == "openrouter":
+        return ask_openrouter()
+    if tool == "codex":                          # an older Codex: its session logs say it
+        return ask_codex(account) or usage.codex(
+            Path(env_of(tool, account).get("CODEX_HOME") or Path.home() / ".codex") / "sessions")
+    cmd = {"claude": ["claude", "-p", "--no-session-persistence", "--strict-mcp-config", "/usage"],
            "agy": ["agy", "-p", "/usage", "--output-format", "json"]}.get(tool)
     if not cmd:
         return None
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=45, stdin=subprocess.DEVNULL,
-                           cwd=tempfile.gettempdir(), env={**os.environ, **env_of(tool, account)})
+                           cwd=tempfile.gettempdir(), env=quiet_env(tool, account))
         out = parse_claude(p.stdout) if tool == "claude" else parse_agy(p.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return None
@@ -188,13 +243,51 @@ def save(k, data):
     os.replace(tmp, f)
 
 
+def ask_openrouter():
+    """What the project's OpenRouter key has spent: {"usd": {"total"}, "at"}, and with only free
+    models "day": (percent of today's free requests, resets_at) and "free": (used, limit). None: no answer."""
+    import urllib.request
+    from .config import load_config
+    from .models import model_of
+    cfg = load_config()
+    mine = [a["name"] for a in cfg["agents"] if quota_of(cfg["runtimes"].get(a.get("runtime"), "")) == "openrouter"]
+    commands = [c for c in cfg["runtimes"].values() if quota_of(c) == "openrouter"]
+    file = next((m.group(1) for c in commands for m in [re.search(r'auth\.args=\["([^"]+)"\]', c)] if m), "")
+    try:
+        secret = Path(file).read_text().strip() if file else os.environ.get("OPENROUTER_API_KEY", "")
+        if not secret:
+            return None
+        q = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {secret}"})
+        with urllib.request.urlopen(q, timeout=15) as r:
+            d = json.load(r)["data"]
+        out = {"at": time.time(), "usd": {"total": float(d.get("usage") or 0)}}
+        free = d.get("free_model_daily_requests") or {}
+        if free.get("limit") and mine and all(model_of(cfg, n).endswith(":free") for n in mine):
+            out["free"] = (free["used"], free["limit"])
+            out["day"] = (100 * free["used"] / free["limit"], (time.time() // 86400 + 1) * 86400)      # midnight UTC
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+_asking = set()
+
+
 def reading(tool, account="", refresh=False):
     """The latest reading: {"short": (percent, resets_at), "week": ..., "at": time}, or None."""
-    if tool == "codex":                          # its logs are always up to date, and quick to read
-        return ask(tool, account)
     k = key(tool, account)
     old = saved(k)
-    if not refresh or old and time.time() - old.get("at", 0) < FRESH:
+    current = old and time.time() - old.get("at", 0) < FRESH
+    if tool in ("codex", "openrouter") and not refresh and not current and k not in _asking:
+        _asking.add(k)                           # it answers in a second and for free: renew it meanwhile
+
+        def renew():
+            new = ask(tool, account)
+            if new:
+                save(k, new)
+                _asking.discard(k)               # no answer: not asked again by this process
+        threading.Thread(target=renew, daemon=True).start()
+    if not refresh or current:
         return old
     new = ask(tool, account)
     if new:
@@ -208,7 +301,7 @@ def used_up(tool, account, at, refresh=False):
     now = time.time()
     block = (saved(key(tool, account) + "-limit") or {}).get("until", 0)
     until = [block] if block > now else []
-    for name in ("short", "week"):
+    for name in ("short", "day", "week"):
         pct, reset = ((reading(tool, account, refresh) or {}).get(name) or (0, None))
         if pct >= at and (reset is None or reset > now):
             until.append(reset or now + BLOCK)
@@ -224,7 +317,9 @@ def choices(cfg, name):
     for f in entry.get("fallback", []):
         f = {"runtime": f} if isinstance(f, str) else f
         out.append({"runtime": f.get("runtime", ""), "account": f.get("account", ""), "model": f.get("model", "")})
+    level = entry.get("effort") or cfg.get("usage", {}).get("effort", "")
     for c in out:
+        c["effort"] = level
         if c["runtime"] not in cfg["runtimes"]:
             raise Fail(f"agent {name}: unknown runtime {c['runtime']!r}")
         if c["account"]:
@@ -298,6 +393,20 @@ def running(cfg, name):
         return 0, every[0]
 
 
+def as_running(cfg, name):
+    """cfg with the runtime and model that run the agent's session right now as its own, so that everything
+    said about it is true while another subscription stands in."""
+    try:
+        nth, c = running(cfg, name)
+    except Exception:                          # a runtime that isn't defined: starting it says so
+        return cfg
+    now = {"runtime": c["runtime"], "model": c["model"], "account": c["account"], "auth": ""} if nth else {}
+    if c.get("effort"):
+        now["effort"] = c["effort"]
+    return {**cfg, "agents": [{**a, **now}
+                              if a["name"] == name.split("/")[0] else a for a in cfg["agents"]]}
+
+
 def launched(cfg, name):
     """The choices the agent's window was started with: its loop runs them by number, so a list changed in
     arpp.toml since then counts only after a restart."""
@@ -324,7 +433,7 @@ def cmd_pick(args, cfg):
     name = args.agent or os.environ.get("ARPP_AGENT")
     every = launched(cfg, name)
     at = cfg["usage"]["switch_at"]
-    tools = [tool_of(cfg["runtimes"][c["runtime"]]) for c in every]
+    tools = [quota_of(cfg["runtimes"][c["runtime"]]) for c in every]
     keyed = next((a.get("auth") for a in cfg["agents"] if a.get("name") == name.split("/")[0]), "") == "api-key"
     before = min(running(cfg, name)[0], len(every) - 1)      # keyed: an API key has no quota to use up
     if hit_limit(name):
@@ -340,9 +449,8 @@ def cmd_pick(args, cfg):
             u = None if i == 0 and keyed else used_up(tools[i], c["account"], at, refresh=True)
             if not u and logged_in(tools[i], c["account"]):
                 session_file(name).write_text(json.dumps({"i": i, "choice": c}))
-                print(f"\narpp: {time.strftime('%H:%M')} {name} starts a session on {label(cfg, c)}"
-                      + (" (switched)" if i != before else "")
-                      + ("; its answer shows here when it ends, its steps in the console" if tools[i] == "claude" else ""),
+                print(f"\narpp: {time.strftime('%H:%M')} {name} starts a session"
+                      + ("; its result shows here when it ends" if tools[i] == "claude" else ""),
                       file=sys.stderr, flush=True)
                 print(i)
                 return
@@ -358,7 +466,7 @@ def cmd_pick(args, cfg):
 
 
 def label(cfg, c):
-    return key(tool_of(cfg["runtimes"][c["runtime"]]), c["account"])
+    return key(quota_of(cfg["runtimes"][c["runtime"]]), c["account"])
 
 
 def loop_case(commands):

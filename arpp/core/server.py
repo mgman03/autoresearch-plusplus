@@ -106,7 +106,8 @@ SEEN_PEOPLE = {}                         # person -> when their console last ask
 def people_list():
     """The invited people for consoles: name, level, their agents, when they were last connected."""
     from .people import people
-    return [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": SEEN_PEOPLE.get(n)}
+    return [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": SEEN_PEOPLE.get(n),
+             "page_only": v.get("page_only", False)}
             for n, v in sorted(people().items())]
 
 

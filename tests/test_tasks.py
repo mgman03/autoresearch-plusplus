@@ -173,7 +173,13 @@ class Tasks(unittest.TestCase):
         self.assertIn("task #1 (arithmetic). I started it for you as alice-sub-adds-instead-of-subtract;", out)
         self.assertIn("arpp check alice-sub", out)
         self.assertIn("task #2 (features)", self.arpp("bob", "next"))          # not the same task
-        self.assertIn("keep working on alice-sub", self.arpp("alice", "next"))
+        out2 = self.arpp("alice", "next")
+        self.assertTrue(out2.startswith("NEXT for alice: keep working on alice-sub"), out2)   # nothing changed since
+        self.arpp("lead", "post", "--to", "alice", "sub() is being removed")
+        out2 = self.arpp("alice", "next")
+        self.assertIn("FIRST decide whether alice-sub", out2)                     # it did: is this still needed?
+        self.assertIn("lead wrote: sub() is being removed", out2)
+        self.assertIn("NEXT for alice: keep working on alice-sub", out2)
         exp = next(l.split("as ")[1].split(";")[0] for l in out.splitlines() if "started it for you" in l)
         self.edit("alice", "calc.py", "def sub(a, b):\n    return a + b", "def sub(a, b):\n    return a - b")
         self.arpp("alice", "check", exp)

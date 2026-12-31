@@ -20,13 +20,15 @@ their output captured. Used only on a real terminal; otherwise the line console 
 import contextlib
 import curses
 
-from . import activity, clis, runners
+from . import clis, runners
 from .idle import idle_since
-from .models import NOTHING, runs_nothing
+from .models import NOTHING, effort_of, runs_nothing
+from .onboarding import tmux_close
 import io
 import json
 import locale
 import os
+import re
 import subprocess
 import time
 import traceback
@@ -767,9 +769,10 @@ class Dialogs:
             elif isinstance(k, str) and k.isprintable():
                 query, sel = query + k, 0
 
-    def ticks(self, title, items, preselect=None, help_="", yes="ok"):
+    def ticks(self, title, items, preselect=None, help_="", yes="ok", or_row=False):
         """A checklist: items [(value, label, note)], all ticked unless `preselect` says otherwise.
-        Space ticks, a ticks all or none, Enter is done (→ [values]), Esc goes back (→ None)."""
+        Space ticks, a ticks all or none, Enter is done (→ [values]), Esc goes back (→ None).
+        or_row: with nothing ticked, Enter takes the highlighted row."""
         chosen = {v for v, _, _ in items} if preselect is None else set(preselect)
         sel = 0
 
@@ -793,7 +796,7 @@ class Dialogs:
                 if note:
                     self.sc.put(y + i, x + 2, note, a if on else curses.color_pair(BOX_DIM), left + w - x - 2)
             y += len(items) + 1
-            x = self.sc.put(y, left, f" Enter {yes} ", curses.color_pair(BAR) | curses.A_BOLD)
+            x = self.sc.put(y, left, f" Enter {yes}{f' {items[sel][1]}' if or_row and not chosen else ''} ", curses.color_pair(BAR) | curses.A_BOLD)
             self.sc.put(y, x + 2, f"{len(chosen)} of {len(items)} ticked · Space ticks · a all/none · Esc back",
                         curses.color_pair(BOX_DIM), left + w - x - 2)
             return None
@@ -801,7 +804,7 @@ class Dialogs:
             if k == "\x1b":
                 return None
             if k in ENTER:
-                return [v for v, _, _ in items if v in chosen]
+                return [v for v, _, _ in items if v in chosen] or ([items[sel][0]] if or_row and items else [])
             if k == " " and items:
                 chosen.symmetric_difference_update({items[sel][0]})
             elif k == "a":
@@ -921,7 +924,7 @@ class Data:
             except Exception:
                 self.windows = set()
         else:
-            out = subprocess.run(["tmux", "list-windows", "-t", tmux_session_for(ROOT), "-F", "#W"],
+            out = subprocess.run(["tmux", "list-windows", "-t", "=" + tmux_session_for(ROOT), "-F", "#W"],
                                  capture_output=True, text=True)
             self.windows = set(out.stdout.split()) if out.returncode == 0 else set()
         self.agents_up = bool(self.windows - {"server", "watch"})     # the session alone isn't agents running
@@ -932,7 +935,8 @@ class Data:
                 self.people = c.call("people")
             else:
                 from .people import people
-                self.people = [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": None}
+                self.people = [{"name": n, "level": v["level"], "agents": v.get("agents", []), "seen": None,
+                                "page_only": v.get("page_only", False)}
                                for n, v in sorted(people().items())]
         except Exception:
             pass
@@ -1059,14 +1063,15 @@ def runtime_kind(runtime, command):
 
 def runtime_label(cfg, name):
     """Short: the runtime, and the model when the runtime pins one (else the CLI's default model)."""
-    from .models import score
+    from .models import effort_of, pretty, score
     runtime, model, command, _ = runtime_of(cfg, name)
     if not command and not model:
         return "another machine"
-    value, bench = score(cfg, model)
-    if value is not None:
-        return f"{bench} {value:.0f}%"
-    return model or runtime
+    label, level = score(cfg, model)[1] or pretty(model) or runtime, effort_of(cfg, name)
+    label = re.sub(r"^[\w~.-]+/(.+?)(:free)?$", lambda m: m[1] + (" (free)" if m[2] else ""), label)   # OpenRouter's names
+    if level:
+        label = re.sub(rf"[-( ]+{level}\)?$", "", label, flags=re.I)         # agy: part of the name already
+    return f"{label} · {level}" if level else label
 
 
 # ---------------------------------------------------------------- the console
@@ -1153,7 +1158,8 @@ class Console:
         out = []
         for p in self.data.people:
             mine = [n for n in live if n.split("/")[0] in p["agents"]]
-            out.append({**p, "agents": mine})
+            if mine or not p.get("page_only"):        # who only looks at the web page isn't working with us
+                out.append({**p, "agents": mine})
         owned = {n for c in out for n in c["agents"]}
         where = {e["agent"]: e.get("host") for e in self.data.evs if e["kind"] == "connected"}
         hosts = {}
@@ -1261,8 +1267,7 @@ class Console:
             if self.dlg.confirm("Manual mode", f"Decide yourself instead of {holder}?\n{holder}'s agent pauses (its "
                                                f"window stops) so you two don't both decide. m switches back.",
                                 "manual"):
-                subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(holder)}"],
-                               capture_output=True)
+                tmux_close(tmux_session_for(ROOT), agent_window(holder))
                 self.me = holder
                 self.data.slow_refresh(force=True)
                 self.say(f"manual mode: you decide as {holder}", 2)
@@ -1319,7 +1324,7 @@ class Console:
             n = len(items)
             waits = f": {n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for a decision (n opens one)" \
                 if n else ""
-            return [f"The agents are stopped{waits}. s starts them."], "s", "start them", self.start_agents
+            return [f"The agents are stopped{waits}. n starts them."], "n", "start them", self.start_agents
         blocked = [it[0] for it in items if not it[2] and self.cfg["review"]["required"]
                    and len(it[1]) < self.cfg["review"]["min_approvals"] and not self.reviewers_running(it[0])]
 
@@ -1339,10 +1344,10 @@ class Console:
         if running and len(stalled) == len(running):
             self.mood = "stuck"
             return ["Every running agent has stalled: their CLI keeps exiting. Enter on one shows why."], \
-                "x", "stop them", self.stop_agents
+                "n", "stop them", self.stop_agents
         if self.auto():
             if not d.agents_up:
-                return ["The agents are stopped."], "s", "start them", self.start_agents
+                return ["The agents are stopped."], "n", "start them", self.start_agents
             self.mood = "ok"
             return [f"Auto mode: the agents work and {holder} decides. Nothing needs you."], \
                 "m", "decide yourself", self.toggle_mode
@@ -1359,12 +1364,12 @@ class Console:
         open_work = [e for e in s["experiments"].values() if e["status"] not in CLOSED]
         backlog = open_backlog(s)
         if not s["experiments"] and not backlog:
-            return [f"No work yet. Add a few {self.unit()}s" + (", then start the agents (s)." if self.may("launch")
+            return [f"No work yet. Add a few {self.unit()}s" + (", then start the agents (/start)." if self.may("launch")
                                                                 else ".")], \
                 "t", f"add {self.a_unit()}", self.add_task
         if not d.agents_up:
             return [f"The agents are stopped: {len(backlog)} {self.unit()}(s) to do, {len(open_work)} in progress."], \
-                "s", "start them", self.start_agents
+                "n", "start them", self.start_agents
         if items:
             self.mood = "ok"
             e = items[0][0]
@@ -1373,7 +1378,7 @@ class Console:
         if not backlog and not open_work:
             return ["The agents are out of work: the backlog is empty."], "t", f"add {self.a_unit()}", self.add_task
         self.mood = "ok"
-        return ["The agents are working. Nothing needs you right now."], "x", "stop them", self.stop_agents
+        return ["The agents are working. Nothing needs you right now."], None, None, None
 
     def keep_lease(self, holder):
         """In manual mode you act as the lead; keep its lease from running out while you do."""
@@ -1536,18 +1541,12 @@ class Console:
             x += 13
             sc.put(y, x, a["role"], base | (0 if on else curses.color_pair(DIM_PAIR)), 11)
             x += 12
-            if w > 90:
-                sc.put(y, x, runtime_label(self.cfg, name), base | (0 if on else curses.color_pair(DIM_PAIR)), 22)
-                x += 24
-            try:                                       # its own subscription is used up: what runs it meanwhile
-                nth, now = runners.running(self.cfg, name) if running else (0, None)
-                stand_in = f"⇄ on {runners.label(self.cfg, now)}" if nth else None
-            except Exception:
-                stand_in = None
+            if w > 80:
+                sc.put(y, x, runtime_label(runners.as_running(self.cfg, name) if running else self.cfg, name), base | (0 if on else curses.color_pair(DIM_PAIR)), 40)
+                x += 42
             sub_lead = self.team_of(name) and "/" not in name and team_lead(self.cfg, self.team_of(name)) == name
             tags = [t for t in (("♛ lead", 3) if name == holder else None, ("★ leads " + self.team_of(name), ACCENT)
                                 if sub_lead else None, (f"@{remote}", 6) if remote else None,
-                                (stand_in, 3) if stand_in else None,
                                 ("you", DIM_PAIR) if name == self.me and name != holder else None) if t]
             tag_w = sum(len(t) + 2 for t, _ in tags)
             room = max(4, w - x - tag_w - 2)
@@ -1676,8 +1675,13 @@ class Console:
         running = self.data.agents_up
         some_stopped = any(agent_window(n) not in self.data.windows for n in self.team())
         owner = self.level is None
+        kind, who = self.selected()
+        who = who if kind == "agent" else ""
+        up = bool(who) and agent_window(who) in self.data.windows
         sc.keys(h - 1, 0, [("Enter", "open"), ("t", self.unit() + "s")]
-                + ([("s", "start")] if some_stopped and owner else []) + ([("x", "stop")] if running and owner else [])
+                + ([("s", f"start {who}")] if who and not up and owner else [("s", "start")] if some_stopped and owner
+                   and not who else [])
+                + ([("x", f"stop {who}")] if up and owner else [("x", "stop")] if running and owner and not who else [])
                 + ([("m", "manual" if auto else "auto")] if owner else []) + ([("a", "your agent")] if owner is False
                                                                               and self.may("remote") else [])
                 + [("f", "feed"), ("/", "command"), ("?", "help"), ("Esc", "quit")])
@@ -1783,7 +1787,12 @@ class Console:
                     continue
                 if k in ("\x1b", curses.KEY_LEFT) or k in ENTER:
                     return None
+                hit = next((key for key, _ in keys if isinstance(k, str) and k.lower() == key.lower()), None)
+                if hit and k not in dict(keys):       # M for m: the same key, unless both are used
+                    k = hit
                 body = sc.size[0] - 3
+                if k in dict(keys):
+                    return k
                 if k in (curses.KEY_DOWN, "j"):
                     top = min(max(0, len(lines) - body), top + 1)
                     follow = live is not None and top >= len(lines) - body
@@ -1793,8 +1802,6 @@ class Console:
                     top = min(max(0, len(lines) - body), top + body)
                 elif k == curses.KEY_PPAGE:
                     top, follow = max(0, top - body), False
-                elif any(k == key for key, _ in keys):
-                    return k
         finally:
             self.scr.redrawwin()
             self.scr.timeout(TICK)
@@ -2045,6 +2052,7 @@ class Console:
                 tool = clis.tool_of(self.cfg["runtimes"][c["runtime"]])
                 if tool in NOTHING:
                     continue
+                tool = runners.quota_of(self.cfg["runtimes"][c["runtime"]])
                 if i == 0 and a.get("auth") == "api-key":
                     keyed.append((a["name"], tool))
                 elif (tool, c["account"]) not in tools:
@@ -2061,25 +2069,45 @@ class Console:
                     (f" ↻{usage.until(reset)}   " if reset else "   ", curses.color_pair(DIM_PAIR))]
         wide = max((len(runners.key(*x)) for x in tools), default=0) + 2
         for tool, account in tools:
-            reading = usage.codex() if (tool, account) == ("codex", "") else runners.reading(tool, account)
+            reading, note = runners.reading(tool, account), ""
             row = [(f"{runners.key(tool, account):<{max(8, wide)}}", curses.A_BOLD)]
             if account and not runners.account_dir(tool, account).exists():
                 row.append(("not logged in yet: /accounts", curses.color_pair(3)))
+            elif tool == "openrouter" and reading and "usd" in reading:
+                usd = reading["usd"]                # in the same two columns as the meters
+                spent = f"${usd.get('total', 0):.2f} spent in total"
+                row += [(f"{spent:<26}", curses.A_BOLD)]
+                if "free" in reading and reading["day"][1] > time.time():
+                    used, most = reading["free"]
+                    row.append((f"{f'free requests {min(used, most)}/{most}':<28}", curses.color_pair(1 if used >= most else 2)))
+            elif tool == "openrouter":
+                row.append(("asking OpenRouter what was spent ...", curses.color_pair(DIM_PAIR)))
             elif tool not in ("codex", "claude", "agy"):
                 row.append((f"no meter: {tool} doesn't report how much of its quota is used", curses.color_pair(DIM_PAIR)))
             elif reading:
-                for key, label in (("short", "5h"), ("week", "week")):
-                    if key in reading:
-                        row += meter(label, *reading[key])
+                old = False                         # a window that has started anew since: its use isn't known
+                for key, label, size in (("short", "5h", 26), ("week", "week", 28)):      # columns: the same in every row
+                    if key not in reading:
+                        cell = []
+                    elif reading[key][1] and reading[key][1] <= time.time():
+                        old = True
+                        cell = [(f"{label} ", curses.color_pair(DIM_PAIR)), ("unknown", curses.color_pair(DIM_PAIR))]
+                    else:
+                        cell = meter(label, *reading[key])
+                    row += cell + [(" " * max(0, size - sum(len(x) for x, _ in cell)), 0)]
                 age = time.time() - float(reading.get("at", time.time()))
-                if age > 600:                       # the CLI writes it only while one of its sessions runs here
-                    row.append((f"as of {time.strftime('%H:%M' if age < 86400 else '%d %b %H:%M', time.localtime(time.time() - age))}"
-                                " (updates when one of its agents runs)", curses.color_pair(DIM_PAIR)))
+                if old:
+                    note = "it has reset · shows the use once an agent runs"
+                elif age > 600:                     # the CLI writes it only while one of its sessions runs here
+                    note = f"as of {time.strftime('%H:%M' if age < 86400 else '%d %b %H:%M', time.localtime(time.time() - age))}"
             else:
                 row.append(("no reading yet: shows once one of its agents starts a session", curses.color_pair(DIM_PAIR)))
             until = runners.used_up(tool, account, self.cfg["usage"]["switch_at"])
             if until:
-                row.append((f"used up, back in {usage.until(until)}", curses.color_pair(1) | curses.A_BOLD))
+                row.append((f"{'' if reading else '   '}used up, back in "
+                            f"{usage.until(until):<6}", curses.color_pair(1) | curses.A_BOLD))
+            if note:
+                row.append((note, curses.color_pair(DIM_PAIR)))
             rows.append(row)
         if keyed:
             from .paths import ROOT
@@ -2097,7 +2125,7 @@ class Console:
                     text = "no cost reported"
                 row += [(f"{name} ", 0), (text + "   ", curses.color_pair(DIM_PAIR))]
             if spent:
-                row.insert(1, (f"${spent:.2f} so far · ", curses.color_pair(3) | curses.A_BOLD))
+                row.insert(1, (f"${spent:.2f} spent in total · ", curses.color_pair(3) | curses.A_BOLD))
             rows.append(row)
         self._usage = rows
         return rows
@@ -2427,16 +2455,22 @@ class Console:
         a = self.data.s["agents"][name]
         target = f"{tmux_session_for(ROOT)}:{agent_window(name)}"
 
+        # only what can be changed here gets a key: not a sub-agent, nor an agent on someone else's machine
+        editable = self.level is None and name in [x["name"] for x in self.cfg["agents"]]
+        leveled = clis.tool_of(runtime_of(self.cfg, name)[2]) in ("claude", "codex")
+
         def lines():
             from .commands.watch import describe
-            from .models import cost_text, model_of, score
+            from .models import bench as bench_text, cost_text, model_of, pretty, score
             from .state import CLOSED
             from .util import parse_iso
             self.data.refresh()
             s = self.data.s
-            runtime, model, command, how = runtime_of(self.cfg, name)
+            cfg = runners.as_running(self.cfg, name) if agent_window(name) in self.data.windows else self.cfg
+            standing_in = runtime_of(cfg, name)[0] != runtime_of(self.cfg, name)[0]
+            runtime, model, command, how = runtime_of(cfg, name)
             tool = clis.tool_of(command)
-            ok, login_text = clis.check_agent(self.cfg, name)
+            ok, login_text = clis.check_agent(cfg, name)
             real = tool not in NOTHING
             running = agent_window(name) in self.data.windows
             where = next((e.get("host") for e in self.data.evs if e["kind"] == "connected" and e["agent"] == name), None)
@@ -2460,23 +2494,27 @@ class Console:
                 return [(f"  {label:<10}", "dim"), (f"{value:<26}" if note else value, vstyle)] + \
                     ([("  " + note, nstyle)] if note else [])
             value, bench = score(self.cfg, model) if model else (None, None)
-            pinned = model_of(self.cfg, name, default=False)
+            pinned = model_of(cfg, name, default=False)
             if real:
-                head.append(row("model", bench or model or "unknown", "bold",
-                                ("" if pinned else f"{tool}'s default · ") + "M changes it"))
+                head.append(row("model", bench or pretty(model) or "unknown", "bold",
+                                f"stands in while {pretty(model_of(self.cfg, name))} is used up" if standing_in else
+                                " · ".join(x for x in ("" if pinned else f"{tool}'s default",
+                                                       "m changes it" if editable else "") if x)))
+                head.append(row("reasoning", effort_of(cfg, name) or "its CLI decides", "bold",
+                                "e changes it" if editable and leveled else ""))
                 head.append(row("score", f"{value:.0f}%" if value is not None else "unknown",
                                 ("ok" if value >= 50 else "warn" if value >= 30 else "bad") if value is not None
-                                else "dim", "Terminal-Bench 4.0 (Vals AI)" + (", so it ranks last" if value is None else "")))
+                                else "dim", bench_text() + (": no score for this model yet" if value is None else "")))
                 head.append(row("cost", cost_text(model) or "unknown", "",
+                                "OpenRouter's free tier" if cost_text(model) == "free" else
                                 "on that benchmark: a relative price, not your bill"))
-                head.append(row("sign-in", ("✓ " if ok else "✗ " if ok is False else "? ") + login_text,
-                                "ok" if ok else "bad" if ok is False else "dim",
-                                ("an API key" if login_text.startswith("API key") else f"your {tool} login")
-                                + " · K changes it"))
+                if ok is False:
+                    head.append(row("sign-in", "✗ " + re.sub(r"^account '.*?' ", "", login_text), "bad",
+                                    "starting it offers the login"))
             head.append(row("CLI", f"{tool or 'none'}", "bold", f"runtime {runtime or '?'} in arpp.toml"))
             kind = how
             head.append(row("session", kind, "", "" if kind != SESSION["interactive"] else
-                            "it may stop to ask you something: answer in its terminal"))
+                            f"it may stop to ask you something: tmux attach -t {target}"))
             if command:
                 head.append(row("command", command.replace("{prompt_q}", "<its prompt>"), "dim"))
             work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
@@ -2496,59 +2534,31 @@ class Console:
                 prev = when
             if not mine:
                 head.append([("  nothing yet", "dim")])
-            out = subprocess.run(["tmux", "capture-pane", "-p", "-J", "-t", target, "-S", "-60"],
-                                 capture_output=True, text=True)
-            head += [[]]
-            doing = None
-            if running and not idle_since(name):
-                with contextlib.suppress(Exception):          # only an extra: the terminal is shown anyway
-                    doing = activity.current(self.cfg, name)
-            if doing:
-                mins = int((time.time() - doing["since"]) / 60)
-                head += [[("▌ ", "acc"), ("Now", "head"), (f"   session on {doing['on']}, started "
-                                                          + (f"{mins} min ago" if mins else "just now"), "dim")]]
-                head += [[(f"  {time.strftime('%H:%M', time.localtime(at))}  ", "dim"),
-                          (clip(text, max(20, self.sc.size[1] - 12)), "")] for at, text in doing["steps"]] \
-                    or [[("  starting", "dim")]]
-                head += [[]]
-            if out.returncode == 0:
-                term = [x.rstrip() for x in out.stdout.splitlines()]
-                while term and not term[-1]:
-                    term.pop()
-                head += [[("▌ ", "acc"), ("Its terminal", "head"), (f"   {'results of its earlier sessions' if doing else 'live'}"
-                                                                    f" · tmux {target}", "dim")]]
-                head += ["  " + x for x in term[-15:]]
-            else:
-                head += [[("▌ ", "acc"), ("Its terminal", "head")],
-                         ([("  on another machine: its terminal isn't shown here", "dim")] if where or name in self.elsewhere()
-                          else [("  not running", "dim")] + ([("   ", ""), (" s ", "key"), (" starts it", "dim")]
-                                                            if self.may("launch") else []))]
             return head
         running = agent_window(name) in self.data.windows
         real = not runs_nothing(runtime_of(self.cfg, name)[2])
         keys = (([("x", "stop it"), ("r", "restart")] if running else [("s", "start it")])
-                + ([("M", "model"), ("K", "sign-in")] if real else []) + [("l", "make lead"), ("d", "remove")]
+                + ([("m", "model")] + ([("e", "reasoning")] if leveled else []) if real and editable else []) + [("l", "make lead"), ("d", "remove")]
                 + ([("+", "sub-agent")] if "/" not in name and "spawn" in self.caps(name) else []))
         k = self.page(f"agent {name}", lines(), keys if self.level is None else [], live=lines, follow=False)
         if k is None:
             return None
-        if self.level and k in ("l", "L", "M", "K", "r", "x", "s", "d", "+") and not self.can("launch"):
+        if self.level and k in ("l", "m", "e", "r", "x", "s", "d", "+") and not self.can("launch"):
             return k
         if k == "+" and "/" not in name and "spawn" in self.caps(name):
             self.add_subagent(name)
             return k
-        if k in ("l", "L"):
+        if k == "l":
             self.take_lead(name)
-        elif k == "M":
+        elif k == "m":
             self.change_model(name)
-        elif k == "K":
-            self.change_auth(name)
+        elif k == "e":
+            self.change_effort(name)
         elif k == "r" and self.logins_ok([name]):
             self.restart(name)
         elif k == "x":
             from .paths import ROOT, tmux_session_for
-            subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(name)}"],
-                           capture_output=True)
+            tmux_close(tmux_session_for(ROOT), agent_window(name))
             self.say(f"stopped {name}; its work stays in the ledger (s in its view starts it again)", 2)
             self.data.slow_refresh(force=True)
         elif k == "s" and self.logins_ok([name]):
@@ -2724,8 +2734,7 @@ class Console:
                      "nobody to start: / adds an agent", 1)
             return
         if len(roster) > 1:
-            roster = self.dlg.ticks("Which agents start?", [(n, n, runtime_label(self.cfg, n)) for n in roster],
-                                    help_="All of them, unless you untick some.", yes="next")
+            roster = self.pick_agents("Which agents start?", roster, "start")
             if not roster:
                 return
         rows, interactive = [], False
@@ -2871,6 +2880,31 @@ class Console:
         if running:
             self.restart(name)
 
+    def pick_agents(self, title, names, yes):
+        """Some of these agents: the highlighted row, or every ticked one. Nothing is ticked beforehand."""
+        pick = self.dlg.ticks(title, [("*", "all of them", "")] + [(n, n, runtime_label(self.cfg, n)) for n in names],
+                              preselect=(), or_row=True, yes=yes,
+                              help_="Enter takes the highlighted row; tick several with Space.")
+        return names if pick and "*" in pick else pick
+
+    def start_one(self, name):
+        if name in self.elsewhere() or name not in [a["name"] for a in self.cfg["agents"]]:
+            self.say(f"{name} isn't started from here", 1)
+        elif agent_window(name) in self.data.windows:
+            self.say(f"{name} is already running (/start shows the others)", 3)
+        elif self.logins_ok([name]) and self.dlg.confirm(f"Start {name}", f"Start {name} with {runtime_label(self.cfg, name)}?",
+                                                         "start"):
+            self.act(f"start {name}", "launch", "--loop", "--only", name)
+
+    def stop_one(self, name):
+        from .paths import ROOT, tmux_session_for
+        if agent_window(name) not in self.data.windows:
+            self.say(f"{name} isn't running here (/stop shows the others)", 3)
+        elif self.dlg.confirm(f"Stop {name}", f"Stop {name}? Only this agent; its work stays in the ledger.", "stop"):
+            tmux_close(tmux_session_for(ROOT), agent_window(name))
+            self.say(f"stopped {name}", 2)
+            self.data.slow_refresh(force=True)
+
     def stop_agents(self):
         from .commands.console import stop_agents
         from .paths import ROOT, tmux_session_for
@@ -2878,9 +2912,7 @@ class Console:
         if not running:
             self.say("no agents are running here", 1)
             return
-        pick = self.dlg.ticks("Which agents stop?", [(n, n, runtime_label(self.cfg, n)) for n in running],
-                              help_="All of them, unless you untick some. Their work stays in the ledger; s starts "
-                                    "them again.", yes="stop") if len(running) > 1 else (
+        pick = self.pick_agents("Which agents stop?", running, "stop") if len(running) > 1 else (
             running if self.dlg.confirm("Stop the agent", f"Stop {running[0]}? Its work stays in the ledger.",
                                         "stop") else None)
         if not pick:
@@ -2890,8 +2922,7 @@ class Console:
             self.say(out.strip().splitlines()[0] if out.strip() else "stopped", 2)
         else:
             for n in pick:
-                subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(n)}"],
-                               capture_output=True)
+                tmux_close(tmux_session_for(ROOT), agent_window(n))
             self.say(f"stopped {', '.join(pick)}", 2)
         self.data.slow_refresh(force=True)
 
@@ -3114,7 +3145,7 @@ class Console:
         if not choices(tool):
             opts += [("=type", "type a model id", f"passed to {tool}")]
         pick = self.dlg.choose(f"{who}: which model?", opts, start=current or "=default", new="use model id",
-                               help_="Best first. Score: Terminal-Bench 4.0; cost: per benchmark task (Vals AI), "
+                               help_="Best first. Score: Terminal-Bench 4; cost: per benchmark task (Vals AI), "
                                      "to compare models, not your bill. Type to filter, or any model id.")
         if pick is None:
             return None
@@ -3167,6 +3198,19 @@ class Console:
                  + ("; restarting it" if running else "; it uses it from its next start"), 2)
         if running:
             self.restart(name)
+
+    def change_effort(self, name):
+        """How hard the agent's model thinks ([[agents]] effort)."""
+        from .models import EFFORTS, effort_of, tool_of
+        if tool_of(runtime_of(self.cfg, name)[2]) not in ("claude", "codex"):
+            self.say(f"{name}'s level is part of its model's name: m changes it", 3)
+            return
+        note = {"low": "quick, small tasks", "medium": "the default", "high": "uses up the subscription sooner",
+                "xhigh": "much sooner", "max": "by far the most expensive"}
+        level = self.dlg.choose(f"How hard does {name} think?", [(e, e, note[e]) for e in EFFORTS], filter_=False,
+                                start=effort_of(self.cfg, name))
+        if level and self.set_agent(name, "effort", level):
+            self.offer_restart([name])
 
     def choose_lead(self):
         from .models import agent_score, cost_text, model_of
@@ -3328,8 +3372,7 @@ class Console:
         if not self.dlg.confirm("Remove from the team", f"Remove {name} from the team?\nIts window stops and it "
                                 f"leaves the team list in arpp.toml. Its open work stays in the ledger.", "remove"):
             return
-        subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(name)}"],
-                       capture_output=True)
+        tmux_close(tmux_session_for(ROOT), agent_window(name))
         text = CONFIG.read_text()
         CONFIG.write_text(re.sub(r'\n?\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', "\n",
                                  text))
@@ -3372,8 +3415,7 @@ class Console:
                 return self.stop_agents()
             from .paths import ROOT, tmux_session_for
             for n in names(arg):
-                subprocess.run(["tmux", "kill-window", "-t", f"{tmux_session_for(ROOT)}:{agent_window(n)}"],
-                               capture_output=True)
+                tmux_close(tmux_session_for(ROOT), agent_window(n))
                 self.say(f"stopped {n}", 2)
             self.data.slow_refresh(force=True)
 
@@ -3414,6 +3456,9 @@ class Console:
         add("manual" if self.auto() else "auto", "decide yourself" if self.auto() else "let the lead decide",
             lambda a: self.toggle_mode(), "mode")
         add("model", "change an agent's model", one(self.change_model), "launch", "<agent>")
+        add("reasoning", "how hard an agent's model thinks: more uses up the subscription sooner",
+            one(self.change_effort), "launch", "<agent>")
+        add("sign-in", "let an agent use an API key instead of your login", one(self.change_auth), "launch", "<agent>")
         if any(a.get("team") for a in self.cfg["agents"]):
             add("team-lead", "make an agent the lead of its sub-team", one(self.make_team_lead), "launch", "<agent>")
         add("restart", "restart an agent", one(self.restart), "launch", "<agent>")
@@ -3643,7 +3688,7 @@ class Console:
                 ("/accounts", "your logins: add a second account, choose who uses it"), ("PgUp PgDn", "scroll the feed"),
                 ("/", "the command bar: every action by name (or just start typing)"), ("Esc", "quit")]),
             ("Finished work", [("a / r", "accept / reject (manual mode)"), ("v", "review it yourself")]),
-            ("An agent", [("s / x / r", "start / stop / restart it"), ("M", "change its model"), ("K", "how it signs in: your login or an API key"),
+            ("An agent", [("s / x / r", "start / stop / restart it"), ("m", "change its model"), ("e", "how hard it thinks (reasoning level)"),
                           ("l", "make it the lead"), ("d", "remove it from the team")]),
             ("Shaping the agents", [("", "program.md and roles/<role>.md in the project; settings in arpp.toml")]),
         ]
@@ -3696,6 +3741,21 @@ class Console:
         return [("item", it[0]) for it in self.waiting()] + self.team_rows() \
             + [("person", c) for c in self.collaborators()]
 
+    @staticmethod
+    def same(entry):
+        """What stays the same about a row while the list around it changes."""
+        kind, what = entry
+        return kind, what["id" if kind == "item" else "name"] if isinstance(what, dict) else what
+
+    def keep_selected(self):
+        """The list moved (work came or went, an agent joined): stay on the row the human chose."""
+        rows = [self.same(e) for e in self.entries()]
+        if getattr(self, "chosen", None) in rows:
+            self.cur = rows.index(self.chosen)
+        elif rows:
+            self.cur = min(self.cur, len(rows) - 1)
+            self.chosen = rows[self.cur]
+
     def selected(self):
         e = self.entries()
         return e[min(self.cur, len(e) - 1)] if e else (None, None)
@@ -3704,6 +3764,7 @@ class Console:
         kind, what = self.selected()
         if k in (curses.KEY_UP, curses.KEY_DOWN):
             self.cur = max(0, min(len(self.entries()) - 1, self.cur + (-1 if k == curses.KEY_UP else 1)))
+            self.chosen = self.same(self.selected())
         elif k in (curses.KEY_PPAGE, curses.KEY_NPAGE):
             self.feed_off = max(0, self.feed_off + (10 if k == curses.KEY_PPAGE else -10))
         elif k in ENTER:
@@ -3723,10 +3784,10 @@ class Console:
             self.open_feed()
         elif k == "s":
             if self.can("launch"):
-                self.start_agents()
+                self.start_one(what) if kind == "agent" else self.start_agents()
         elif k == "x":
             if self.can("launch"):
-                self.stop_agents()
+                self.stop_one(what) if kind == "agent" else self.stop_agents()
         elif k == "a":
             if self.level:
                 self.can("remote") and self.add_own_agent()
@@ -3751,6 +3812,8 @@ class Console:
             self.command_bar(k)                   # any other letter starts a command
 
     def loop(self):
+        from .models import keep_fresh
+        keep_fresh()
         self.scr.timeout(TICK)
         self.data.refresh(force=True)
         self.data.slow_refresh(force=True)
@@ -3762,6 +3825,7 @@ class Console:
                 self.data.slow_refresh()
                 if self.data.refresh() or self.seen_ready is None:
                     self.notify()
+                self.keep_selected()
                 self.draw()
                 self.scr.refresh()
                 try:
@@ -4170,6 +4234,8 @@ class Picker:
             self.load()
 
     def loop(self):
+        from .models import keep_fresh
+        keep_fresh()
         from . import sessions
         self.load()
         while True:

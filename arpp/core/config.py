@@ -43,7 +43,7 @@ DEFAULTS = {
     "review": {"required": False, "min_approvals": 1, "lead_after_minutes": 20},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},
-    "usage": {"switch_at": 95},
+    "usage": {"switch_at": 95, "effort": "medium"},
     "server": {"autostart": True, "port": 8765, "listen": ""},
     "models": {},
     "git": {"remote": "", "exclude": [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*",
@@ -74,6 +74,10 @@ def load_config():
     for a in cfg["agents"]:
         if a.get("role") not in cfg["roles"]:
             raise Fail(f"roster agent {a.get('name')}: unknown role {a.get('role')!r}")
+    from .models import EFFORTS
+    for who, level in [("[usage]", cfg["usage"]["effort"])] + [(f"agent {a.get('name')}", a.get("effort")) for a in cfg["agents"]]:
+        if level and level not in EFFORTS:
+            raise Fail(f"{who}: effort must be one of {', '.join(EFFORTS)}, not {level!r}")
     return cfg
 
 

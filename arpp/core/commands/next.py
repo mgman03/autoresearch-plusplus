@@ -8,11 +8,13 @@ needs. What comes first depends on what the agent may do:
   2. the lead: approved handoffs to accept
   3. a reviewer: handoffs waiting for a review
   4. its own work in progress: what to do next with it
+     (work it left earlier, 1 and 4, starts with what changed since and "is it still needed?")
   5. new work, from the profile (tasks: the oldest unclaimed backlog task, started for you)
 
 With nothing to do it waits (on the server, which wakes it as soon as something changes) and
 says so when the wait is over.
 """
+import re
 import time
 
 from .. import profile
@@ -68,7 +70,16 @@ def latest_objection(e):
 
 
 def pick(cfg, s, agent):
-    """The next packet for `agent`, or None. May start work (tasks), which appends to the ledger."""
+    """The next packet for `agent`, or None; for work it left earlier, with a look at whether it is still needed."""
+    packet = find(cfg, s, agent)
+    m = re.match(r"NEXT for \S+ (?:fix |keep working on )?([\w/.-]+)", packet or "")
+    e = s["experiments"].get(m[1].rstrip(";.")) if m else None
+    return (still_needed(cfg, s, agent, e) if e and e["agent"] == agent and e["status"] != "handed-off" else "") + packet \
+        if packet else None
+
+
+def find(cfg, s, agent):
+    """The next packet itself. May start work (tasks), which appends to the ledger."""
     caps = caps_of(s, cfg, agent)
     prof = profile.get(cfg)
     mine = sorted((e for e in s["experiments"].values() if e["agent"] == agent and e["status"] not in CLOSED),
@@ -168,6 +179,49 @@ def waiting_on(s, agent):
     mine = [e["id"] for e in s["experiments"].values() if e["agent"] == agent and e["status"] == "handed-off"]
     return (f"your handed-off work ({', '.join(mine)}) is waiting for review or the lead" if mine
             else "no unclaimed work fits your role right now")
+
+
+AWAY = 30 * 60       # seconds without working on something: look again before going on
+
+
+def still_needed(cfg, s, agent, e):
+    """Before an agent goes on with work it left (it was stopped, or a session ended): what happened since it last
+    touched it, and the order to decide first whether the work still makes sense. "" when nothing did."""
+    from ..ledger import events_since
+    from ..progress import ago
+    from ..util import parse_iso
+    evs = list(events_since(0))
+    own = [i for i, ev in enumerate(evs) if ev.get("agent") == agent and ev.get("exp") == e["id"]]
+    at = evs[own[-1]]["ts"] if own else e["ts"]
+    since = evs[own[-1] + 1:] if own else [ev for ev in evs if ev["ts"] > e["ts"]]
+    L = []
+    for ev in since:
+        if ev["kind"] == "accept":
+            L.append(f"  - {ev['version']} was accepted: {ev['exp']} by {ev.get('author') or ev['agent']}")
+        elif ev["kind"] == "reject" and s["experiments"].get(ev.get("exp"), {}).get("area") == e["area"]:
+            L.append(f"  - {ev['exp']} (same area) was closed: {clip(ev.get('lesson') or ev.get('reason', ''), 160)}")
+        elif ev["kind"] == "msg" and ev["agent"] != agent and (ev.get("to") == agent or e["id"] in ev.get("text", "")
+                                                               or ev["agent"] in (lease_holder(s, cfg), "human")
+                                                               and ev.get("to") in (None, "", "all")):
+            L.append(f"  - {ev['agent']} wrote: {clip(ev.get('text', ''), 200)}")
+    idea = s["ideas"].get(str(e.get("idea")), {})
+    if idea.get("status") == "dropped":
+        L.append(f"  - #{e['idea']}, which it came from, was dropped")
+    try:
+        import os
+        from ..paths import ROOT
+        if os.path.getmtime(ROOT / "program.md") > parse_iso(at).timestamp():
+            L.append("  - program.md changed: read it again")
+    except OSError:
+        pass
+    if not L and time.time() - parse_iso(at).timestamp() < AWAY:
+        return ""
+    more = [f"  - ... and {len(L) - 8} earlier things (`arpp log`)"] if len(L) > 8 else []
+    return "\n".join([f"FIRST decide whether {e['id']} is still needed. You last worked on it {ago(at)}"
+                      + ("; since then:" if L else "; nothing important happened since."), *more, *L[-8:],
+                      f"Not needed any more, already done by others, or aimed at an old goal: `arpp reject {e['id']} "
+                      f"\"<why>\" --lesson \"<one line>\"`, then `arpp next`. Still useful, but the situation "
+                      f"changed: adapt the plan. Otherwise go on:", "", ""])
 
 
 FINISHED = {"handoff": "handed off", "review": "reviewed", "accept": "accepted", "reject": "closed"}

@@ -185,15 +185,22 @@ def follow(p):
 
 
 def restart_window(name):
-    out = subprocess.run(["tmux", "list-windows", "-a", "-F", "#{session_name}:#{window_name}"],
-                         capture_output=True, text=True).stdout.split()
-    target = next((w for w in out if w.split(":", 1)[1] == name), None)
-    if not target:
-        print(f"no tmux window '{name}' on this machine; start it with `arpp launch --only {name} --loop` "
+    """End this project's window of the agent and start it anew, with its settings as they are now."""
+    from ..config import load_config
+    from ..onboarding import tmux_close, tmux_window, tmux_windows
+    from ..paths import ROOT, tmux_session_for
+    from ..remote import arpp_command, connected
+    session, window = tmux_session_for(ROOT), name.replace("/", "--")
+    if window not in tmux_windows(session):
+        print(f"no tmux window '{name}' of this project on this machine; start it with `arpp launch --only {name} --loop` "
               f"(or `arpp connect` on its machine)")
-        return
-    subprocess.run(["tmux", "respawn-window", "-k", "-t", target], check=False)
-    print(f"restarted {target}")
+    elif connected() or name not in [a["name"] for a in load_config()["agents"]]:   # its command isn't made here
+        subprocess.run(["tmux", "respawn-window", "-k", "-t", tmux_window(session, window)], check=False)
+        print(f"restarted {name}")
+    else:
+        tmux_close(session, window)
+        p = subprocess.run([*arpp_command(), "launch", "--loop", "--only", name], capture_output=True, text=True)
+        print(f"restarted {name}" if not p.returncode else p.stderr.strip() or f"couldn't start {name}")
 
 
 def stop_agents():
@@ -203,10 +210,10 @@ def stop_agents():
         if os.environ.get("TMUX") else ""
     if here == session:
         print(f"this console runs inside {session}; stop it from another terminal (`arpp sessions`, x N)")
-    elif subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode:
+    elif subprocess.run(["tmux", "has-session", "-t", f"={session}"], capture_output=True).returncode:
         print("no agents running here")
     else:
-        subprocess.run(["tmux", "kill-session", "-t", session])
+        subprocess.run(["tmux", "kill-session", "-t", f"={session}"])
         print(f"stopped the agents (tmux session {session}); `start` resumes them, their work is in the ledger")
 
 

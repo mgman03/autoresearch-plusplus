@@ -70,7 +70,7 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     tpl = cfg["runtimes"].get(runtime)
     if not tpl:
         raise Fail(f"unknown runtime {runtime!r}; define it under [runtimes] in arpp.toml")
-    from .models import model_flag
+    from .models import effort_flag, model_flag, unsaved
     from . import runners
     entry = next((a for a in cfg["agents"] if a.get("name") == name.split("/")[0]), {})
     tpl = model_flag(tpl, entry.get("model", ""))         # [[agents]] model = "..." reaches the CLI
@@ -80,8 +80,12 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     oneshot = session_kind(runtime, tpl) == "fresh"
     prompt = onboarding(cfg, s, name, loop and oneshot)
 
+    keyed = entry.get("auth") == "api-key"                # its cost is read from its saved sessions
+    level = entry.get("effort") or cfg["usage"]["effort"]
+
     def session(tpl, account):
         """The command of one session, with its login and (Claude) the status line that notes usage and cost."""
+        tpl = effort_flag(tpl if keyed else unsaved(tpl), level)
         if tool_of(tpl) != "claude" or "--settings" in tpl:
             return runners.with_account(tpl.format(**fill), tool_of(tpl), account)
         from .remote import arpp_command
@@ -120,14 +124,36 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
         secret += f" ARPP_LOOP=1 ARPP_RUNS={shlex.quote(json.dumps(runners.choices(cfg, name)))}"
     from .clis import key_loader, tool_of
     keys = key_loader(tool_of(tpl)) if entry.get("auth") == "api-key" else ""   # only this agent's window
-    return (f"{keys}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
+    # Superset's hooks would announce every session of every agent: they look for these variables
+    return (f"unset ARPP_NONE $(env | sed -n 's/^\\(SUPERSET_[A-Z_]*\\)=.*/\\1/p'); "
+            f"{keys}cd {shlex.quote(str(ROOT))} && export ARPP_ROOT={shlex.quote(str(ROOT))} "
             f"ARPP_AGENT={shlex.quote(name)}{secret} && {inner}")
+
+
+def tmux_window(session, window):
+    """The exact window: a bare name would also match another one that starts with it."""
+    return f"={session}:={window}"
+
+
+def tmux_windows(session):
+    """The windows open in this session."""
+    try:
+        p = subprocess.run(["tmux", "list-windows", "-t", f"={session}", "-F", "#W"], capture_output=True, text=True)
+    except OSError:
+        return set()
+    return set(p.stdout.split()) if p.returncode == 0 else set()
+
+
+def tmux_close(session, window):
+    """End one window. True if it was open."""
+    return subprocess.run(["tmux", "kill-window", "-t", tmux_window(session, window)],
+                          capture_output=True).returncode == 0
 
 
 def tmux_open(session, window, command):
     if not shutil.which("tmux"):
         raise Fail("tmux not found; use --print and run the commands yourself")
-    if subprocess.run(["tmux", "has-session", "-t", session], capture_output=True).returncode != 0:
+    if subprocess.run(["tmux", "has-session", "-t", f"={session}"], capture_output=True).returncode != 0:
         subprocess.run(["tmux", "new-session", "-d", "-s", session, "-n", window, command], check=True)
     else:
-        subprocess.run(["tmux", "new-window", "-t", session, "-n", window, command], check=True)
+        subprocess.run(["tmux", "new-window", "-t", f"={session}:", "-n", window, command], check=True)

@@ -20,6 +20,25 @@ os.environ.setdefault("ARPP_HOME", tempfile.mkdtemp(prefix="arpp-home-"))   # ne
 
 
 class Tidy(unittest.TestCase):
+    def test_another_provider_has_its_own_quota(self):
+        from arpp.core import runners
+        self.assertEqual(runners.quota_of("codex exec -c model_provider=arpp_openrouter {prompt_q}"), "openrouter")
+        self.assertEqual(runners.quota_of("codex exec -c model_reasoning_effort=low {prompt_q}"), "codex")
+
+    def test_reasoning_level_and_unsaved_sessions(self):
+        from arpp.core import models
+        cfg = {"usage": {"effort": "medium"}, "runtimes": {"c": "claude -p {prompt_q}", "x": "codex exec {prompt_q}",
+               "g": "agy -p {prompt_q}", "own": "claude --effort low -p {prompt_q}"},
+               "agents": [{"name": "a", "runtime": "c"}, {"name": "b", "runtime": "x", "effort": "max"},
+                          {"name": "g", "runtime": "g", "model": "gemini-helium-high"}, {"name": "o", "runtime": "own"}]}
+        self.assertEqual([models.effort_of(cfg, n) for n in "abgo"], ["medium", "xhigh", "high", "low"])
+        self.assertEqual(models.effort_flag(models.unsaved(cfg["runtimes"]["c"]), "medium"),
+                         "claude -p --no-session-persistence --effort medium {prompt_q}")
+        self.assertEqual(models.effort_flag(models.unsaved(cfg["runtimes"]["x"]), "max"),
+                         "codex exec --ephemeral -c model_reasoning_effort=xhigh {prompt_q}")
+        self.assertEqual(models.effort_flag(cfg["runtimes"]["own"], "high"), cfg["runtimes"]["own"])
+        self.assertEqual(models.unsaved("claude {prompt_q}"), "claude {prompt_q}")      # an open one is resumed
+
     def test_splits_run_together_words(self):
         self.assertEqual(text.tidy("fullriskDijkstra led84ownfueland1error")[0],
                          "full risk Dijkstra led 84 own fuel and 1 error")
@@ -63,6 +82,14 @@ class CliLogin(unittest.TestCase):
 
 
 class Models(unittest.TestCase):
+    def test_reads_the_benchmark_page(self):
+        from arpp.core import models
+        row = ('<tr> <td>1</td> <th scope="row"> <a href="/models/x">{}</a> </th>  <td>Mini</td> <td>{}%</td>'
+               ' <td>{}</td> <td>1m</td> </tr>')
+        page = "Updated 12/9/2026 " + "".join(row.format(*x) for x in (
+            ("A 1", "60.5", "$1.20"), ("A 1 (12/11/26)", "70", "$2"), ("B 2 (02/26)", "5", "-"), ("$(x)", "9", "$1")))
+        self.assertEqual(models.parse(page), ({"A 1": 60.5, "B 2": 5.0}, {"A 1": 1.2}, "2026-12-09"))
+
     def test_ids_and_choices_follow_the_actual_model(self):
         from arpp.core import models
         self.assertEqual(models.model_id("claude", "Claude Opus 5.5"), "claude-opus-5-5")
@@ -72,8 +99,15 @@ class Models(unittest.TestCase):
         self.assertEqual([v for *_, v in picks], sorted((v for *_, v in picks), reverse=True))
         cfg = {"agents": [{"name": "a", "runtime": "c", "model": "sonnet"}], "runtimes": {"c": "claude {prompt_q}"},
                "models": {}}
-        self.assertEqual(models.model_of(cfg, "a"), "claude-sonnet-5-5")
-        self.assertEqual(models.score(cfg, models.model_of(cfg, "a"))[1], "Claude Sonnet 5.5")
+        self.assertEqual(models.model_of(cfg, "a"), "claude-sonnet-5-6")
+        self.assertEqual(models.pretty("claude-sonnet-5-6"), "Claude Sonnet 5.6")
+        # an earlier version's score isn't shown as its own, but still ranks it
+        self.assertEqual(models.score({}, "claude-opus-5-9"), (None, None))
+        cfg["agents"][0]["model"] = "claude-sonnet-5-9"
+        self.assertEqual(models.agent_score(cfg, "a"), models.score({}, "claude-sonnet-5-6")[0])
+        self.assertEqual(models.score({}, "nvidia/nemotron-3.5-super-vl:free")[1], "Nemotron 3.5 Super VL")
+        self.assertEqual(models.cost_text("nvidia/nemotron-3.5-super-vl:free"), "free")
+        self.assertEqual(models.score({}, "claude-sonnet-5-5-20260901")[1], "Claude Sonnet 5.5")
 
 
 class DialogFlows(unittest.TestCase):
@@ -239,15 +273,6 @@ class Runners(unittest.TestCase):
         moved = {**self.CFG, "agents": [{**self.CFG["agents"][0], **new}]}
         self.assertIsNone(self.r.off_shared(moved, "alice", "claude"))
         self.assertIsNone(self.r.off_shared(moved, "alice", "codex"))        # no second login of it: left alone
-
-    def test_steps_of_a_claude_session(self):
-        import json
-        from arpp.core.activity import steps
-        f = self.dir / "s.jsonl"
-        f.write_text("\n".join(["not json", json.dumps({"type": "user"}), json.dumps(
-            {"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": [
-                {"type": "text", "text": "Looking\nnow"}, {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]}})]))
-        self.assertEqual([t for _, t in steps(f)], ["Looking now", "Bash: ls"])
 
     def test_an_account_without_a_login_is_skipped(self):
         from unittest import mock

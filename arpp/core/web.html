@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arpp</title>
+<style nonce="NONCE">
+:root { color-scheme: light dark; --bg:#f6f6f5; --card:#fff; --ink:#191919; --soft:#666; --line:#e7e7e7; --blue:#257de0;
+  --up:#006c10; --good:#0aac23; --warn:#fbb315; --bad:#dc3c3d; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --card:#191919; --ink:#efefef; --soft:#9c9c9c; --line:#303030;
+  --blue:#338ced; --up:#53c556; } }
+* { box-sizing:border-box } [hidden] { display:none !important }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif }
+main { max-width:64rem; margin:0 auto; padding:1rem }
+header { display:flex; flex-wrap:wrap; gap:.25rem 1rem; align-items:baseline; margin-bottom:.75rem }
+h1 { font-size:1.2rem; margin:0 } h2 { font-size:1rem; margin:0 0 .6rem }
+.soft { color:var(--soft) } .small { font-size:.85rem } .right { margin-left:auto }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:1rem; margin-bottom:1rem }
+nav { display:flex; gap:.25rem; margin-bottom:1rem; overflow-x:auto }
+button { font:inherit; color:inherit; background:none; border:1px solid var(--line); border-radius:8px; padding:.45rem .8rem; cursor:pointer }
+button.main { background:var(--ink); color:var(--card); border-color:var(--ink) }
+nav button { border-color:transparent; color:var(--soft) }
+nav button[aria-selected=true] { background:var(--card); border-color:var(--line); color:var(--ink); font-weight:600 }
+:focus-visible { outline:2px solid var(--blue); outline-offset:2px }
+input,select { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.5rem .7rem; min-width:0 }
+.row { display:flex; gap:.5rem; flex-wrap:wrap } .row input { flex:1 1 12rem }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(9rem,1fr)); gap:1rem }
+.big { font-size:1.9rem; font-weight:650; line-height:1.15 } .up { color:var(--up) }
+.item { padding:.6rem 0; border-top:1px solid var(--line); overflow-wrap:anywhere } .item:first-of-type { border-top:0; padding-top:0 }
+.top { display:flex; flex-wrap:wrap; gap:0 .75rem; align-items:baseline }
+.dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:.45rem; background:var(--soft) }
+.dot.working { background:var(--good) } .dot.stalled { background:var(--bad) }
+summary { cursor:pointer; list-style:none } summary::-webkit-details-marker { display:none }
+.tag { font-size:.8rem; border:1px solid var(--line); border-radius:6px; padding:0 .4rem }
+.chart { position:relative } svg { display:block; width:100%; height:auto; overflow:visible }
+svg text { fill:var(--soft); font-size:12px } svg text.v { fill:var(--ink); font-weight:600 }
+.tip { position:absolute; pointer-events:none; background:var(--ink); color:var(--card); border-radius:6px; padding:.25rem .5rem; font-size:.8rem; white-space:nowrap; transform:translate(-50%,-130%) }
+#login { max-width:22rem; margin:12vh auto } #code { font-size:1.3rem; letter-spacing:.12em; text-transform:uppercase; width:100%; margin:.5rem 0 }
+.err { color:var(--bad); min-height:1.5em }
+</style></head><body><main>
+<form id="login" class="card" hidden><h1>Sign in</h1>
+<label for="code" class="soft">The code you were given</label>
+<input id="code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="4K7-QM2" maxlength="12">
+<button class="main">Open the project</button><p class="err small" id="loginerr" role="alert"></p></form>
+<div id="app" hidden>
+<header><h1 id="name"></h1><span class="soft small" id="live"></span><span class="right soft small" id="me"></span><button id="out" class="small">Sign out</button></header>
+<nav role="tablist" id="tabs"></nav>
+<section id="overview"></section><section id="versions" hidden></section>
+<section id="ledger" hidden><div class="card"><div class="row"><input id="find" type="search" placeholder="Search ideas, agents, areas" aria-label="Search the ledger">
+<select id="status" aria-label="Status"><option value="">All</option></select></div><p class="soft small" id="found"></p><div id="rows"></div></div></section>
+<section id="feed" hidden></section>
+<form id="send" class="card" hidden><h2>Write to the team</h2><div class="row"><select id="what" aria-label="What to send"></select>
+<input id="text" maxlength="2000" aria-label="Text" placeholder="Every agent sees it"><button class="main">Send</button></div><p class="small" id="sent" role="status"></p></form>
+</div></main>
+<script nonce="NONCE">
+"use strict";
+const $ = id => document.getElementById(id);
+// Everything from the project is set as text, never as HTML.
+const el = (tag, cls, ...kids) => { const n = document.createElement(tag); if (cls) n.className = cls;
+  n.append(...kids.filter(k => k !== null && k !== undefined && k !== "")); return n };
+const pct = x => (x > 0 ? "+" : "") + (100 * x).toFixed(1) + "%", num = x => +(+x).toPrecision(4) + "";
+const ago = ts => { const m = Math.max(0, Math.floor((Date.now() - Date.parse(ts)) / 6e4));
+  return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.floor(m / 60) + " h ago" : Math.floor(m / 1440) + " d ago" };
+const STATUS = { registered: "in progress", "handed-off": "with lead" }, label = s => STATUS[s] || s;
+let S = null, tab = ["versions", "ledger", "feed"].find(t => "#" + t === location.hash) || "overview", seen = {}, open = new Set();
+
+async function call(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "X-Arpp": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  let d = {}; try { d = await r.json() } catch {}
+  return { ok: r.ok, status: r.status, d };
+}
+function chart(series, lower, name) {
+  const W = Math.max(280, Math.min(960, $("app").clientWidth - 34)), H = 220, L = 44, R = 24, T = 26, B = 30, ys = series.map(p => p[1]);
+  let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi - lo || Math.abs(hi) || 1) * .15; lo -= pad; hi += pad;
+  const X = i => L + 28 + (series.length < 2 ? .5 : i / (series.length - 1)) * (W - L - R - 28), Y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const svg = (t, a, txt) => { const n = document.createElementNS("http://www.w3.org/2000/svg", t);
+    for (const k in a) n.setAttribute(k, a[k]); if (txt !== undefined) n.textContent = txt; return n };
+  const g = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": `${name} per version, from ${num(ys[0])} to ${num(ys.at(-1))}` });
+  for (let i = 0; i < 4; i++) { const v = lo + (hi - lo) * i / 3;
+    g.append(svg("line", { x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--line)" }), svg("text", { x: L - 8, y: Y(v) + 4, "text-anchor": "end" }, num(v))) }
+  g.append(svg("polyline", { points: series.map((p, i) => X(i) + "," + Y(p[1])).join(" "), fill: "none", stroke: "var(--blue)", "stroke-width": 2, "stroke-linejoin": "round" }));
+  const box = el("div", "chart"), tip = el("div", "tip"); tip.hidden = true;
+  const every = Math.ceil(series.length / 10);
+  series.forEach((p, i) => {
+    g.append(svg("circle", { cx: X(i), cy: Y(p[1]), r: 5, fill: "var(--blue)", stroke: "var(--card)", "stroke-width": 2 }));
+    const end = i === series.length - 1;
+    if (end || i % every === 0 && series.length - 1 - i >= every) g.append(svg("text", { x: X(i), y: H - 8, "text-anchor": "middle" }, p[0]));
+    if (i === 0 || end) g.append(svg("text", { x: X(i), y: Y(p[1]) - 12, "text-anchor": "middle", class: "v" }, num(p[1])));
+  });
+  g.addEventListener("pointermove", e => { const b = g.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * W;
+    let k = 0; series.forEach((_, i) => { if (Math.abs(X(i) - x) < Math.abs(X(k) - x)) k = i });
+    const before = k && series[k - 1][1], ch = before ? (series[k][1] - before) / Math.abs(before) : null;
+    tip.textContent = `${series[k][0]}: ${num(series[k][1])}` + (ch === null ? "" : ` (${pct(ch)})`);
+    tip.style.left = X(k) / W * 100 + "%"; tip.style.top = Y(series[k][1]) / H * 100 + "%"; tip.hidden = false });
+  g.addEventListener("pointerleave", () => tip.hidden = true);
+  box.append(g, tip); return box;
+}
+const stat = (big, small, cls) => el("div", "", el("div", "big " + (cls || ""), big), el("div", "soft small", small));
+function overview() {
+  const out = [], v = S.versions.find(x => !x.rollback), st = el("div", "stats");
+  if (S.series.length) st.append(stat(num(S.series.at(-1)[1]), S.metric + (S.lower ? " (lower is better)" : "")), stat(pct(S.gain), "better than the start", S.gain > 0 ? "up" : ""));
+  st.append(stat(S.accepted, "version in use"), stat(v ? ago(v.ts) : "–", "last improvement"));
+  out.push(el("div", "card", st));
+  if (S.series.length > 1) out.push(el("div", "card", el("h2", "", S.metric + " per version"), chart(S.series, S.lower, S.metric)));
+  const team = el("div", "card", el("h2", "", "Team"));
+  for (const a of S.agents) team.append(el("div", "item", el("div", "top", el("strong", "", el("span", "dot " + a.state), a.name),
+    el("span", "soft small", a.role + (a.name === S.lead && a.role !== "lead" ? " · leads" : "") + (a.on ? " · " + a.on : "")), el("span", "small", a.state),
+    el("span", "soft small right", a.last ? "active " + ago(a.last) : "")), a.work.length ? el("div", "small", a.work.join(", ")) : null));
+  out.push(team);
+  const c = el("div", "stats"); for (const k in S.counts) if (S.counts[k]) c.append(stat(S.counts[k], k));
+  out.push(el("div", "card", el("h2", "", "Work"), c)); return out;
+}
+function versions() {
+  const c = el("div", "card", el("h2", "", "Versions"));
+  for (const v of S.versions) c.append(v.rollback ? el("div", "item", el("strong", "", "Back to " + v.version), el("div", "small", v.rollback))
+    : el("div", "item", el("div", "top", el("strong", "", v.version), v.score != null ? el("span", "", num(v.score)) : null,
+      v.gain != null ? el("span", "up", pct(v.gain) + " better") : null, el("span", "small", v.agent + " · " + v.exp), el("span", "soft small right", ago(v.ts))),
+      v.why ? el("div", "small", el("strong", "", "Why: "), v.why) : null, v.change ? el("div", "small", el("strong", "", "Change: "), v.change) : null,
+      el("div", "soft small", [v.holdout != null ? pct(v.holdout) + " on held-out cases" : "", v.approved.length ? "approved by " + v.approved.join(", ") : "", "accepted by " + v.by].filter(Boolean).join(" · "))));
+  if (S.series.length && S.series[0][0] === "v0") c.append(el("div", "item", el("strong", "", "v0 "), num(S.series[0][1]) + " ", el("span", "soft small", "the start")));
+  if (!S.versions.length) c.append(el("p", "soft", "Nothing accepted yet."));
+  return [c];
+}
+function ledger() {
+  const q = $("find").value.toLowerCase().trim(), want = $("status").value;
+  const sts = [...new Set(S.ledger.map(e => e.status))]; if ($("status").options.length !== sts.length + 1) {
+    $("status").replaceChildren(new Option("All", ""), ...sts.map(s => new Option(label(s), s))); $("status").value = want }
+  const hit = S.ledger.filter(e => (!want || e.status === want) && (!q || [e.id, e.agent, e.area, e.idea, e.change, e.outcome].join(" ").toLowerCase().includes(q)));
+  $("found").textContent = hit.length + " of " + S.ledger.length + " entries";
+  $("rows").replaceChildren(...hit.map(e => { const d = el("details", "item", el("summary", "", el("div", "top", el("strong", "", e.id), el("span", "tag", label(e.status)),
+      e.result ? el("span", "small", e.result) : null, el("span", "soft small right", e.agent + " · " + ago(e.ts))), el("div", "small", e.idea)),
+      e.change ? el("p", "small", el("strong", "", "Change: "), e.change) : null, e.outcome ? el("p", "small", el("strong", "", "Outcome: "), e.outcome) : null);
+    d.open = open.has(e.id); d.addEventListener("toggle", () => d.open ? open.add(e.id) : open.delete(e.id)); return d }));
+}
+function feed() {
+  const c = el("div", "card", el("h2", "", "What happened"));
+  for (const f of S.feed) c.append(el("div", "item small", el("span", "soft", ago(f.ts) + " "), el("strong", "", f.agent + " "), f.mark + " " + f.text)); return [c];
+}
+const TABS = { overview: "Overview", versions: "Versions", ledger: "Ledger", feed: "Feed" };
+function draw(force) {
+  for (const t in TABS) $(t).hidden = t !== tab;
+  $("tabs").querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", b.dataset.t === tab));
+  if (!S) return;
+  const key = JSON.stringify([tab, S, Math.floor(Date.now() / 6e4)], (k, v) => k === "now" ? undefined : v);
+  if (!force && seen === key) return; seen = key;               // unchanged: leave the reader's place alone
+  if (tab === "ledger") ledger(); else $(tab).replaceChildren(...{ overview, versions, feed }[tab]());
+}
+for (const t in TABS) { const b = el("button", "", TABS[t]); b.dataset.t = t; b.setAttribute("role", "tab"); b.onclick = () => { tab = t; history.replaceState(null, "", "#" + t); draw(true) }; $("tabs").append(b) }
+async function load() {
+  let r; try { r = await call("/api/state") } catch { $("live").textContent = "no connection, trying again"; return }
+  $("login").hidden = r.status !== 401; $("app").hidden = r.status === 401 || !S && !r.ok;
+  if (r.status === 401) { S = null; return }
+  if (!r.ok) { $("live").textContent = r.d.error || "not available right now"; return }
+  S = r.d; $("name").textContent = document.title = S.project; $("live").textContent = "live"; $("me").textContent = S.me + " · " + S.level;
+  $("send").hidden = !S.can.length;
+  const W = { post: "Message", idea: "Idea", task: "Task" }, opts = S.can.filter(c => c !== (S.unit === "idea" ? "task" : "idea"));
+  if ($("what").options.length !== opts.length) $("what").replaceChildren(...opts.map(c => new Option(W[c], c)));
+  draw();
+}
+$("find").oninput = $("status").onchange = () => ledger();
+$("login").onsubmit = async e => { e.preventDefault(); const r = await call("/api/login", { code: $("code").value });
+  $("loginerr").textContent = r.ok ? "" : r.d.error || "That didn't work."; if (r.ok) { $("code").value = ""; load() } };
+$("out").onclick = async () => { await call("/api/logout", {}); load() };
+$("send").onsubmit = async e => { e.preventDefault(); $("sent").textContent = "Sending …"; const r = await call("/api/send", { what: $("what").value, text: $("text").value });
+  $("sent").textContent = r.ok ? "Sent." : r.d.error || "That didn't work."; if (r.ok) { $("text").value = ""; load() } };
+load(); setInterval(() => { if (!document.hidden) load() }, 5000); addEventListener("resize", () => draw(true)); document.addEventListener("visibilitychange", () => { if (!document.hidden) load() });
+</script></body></html>

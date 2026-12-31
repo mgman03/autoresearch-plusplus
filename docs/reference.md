@@ -132,7 +132,7 @@ and logged in on the machine the agent runs on. Before starting agents, the cons
 this (`claude auth status`, `codex login status`, the Gemini credentials file) and offers to
 run the CLI's own login (`claude auth login`, `codex login`) right there. An agent can also sign in
 with an API key instead (`auth = "api-key"` in its `[[agents]]` entry; the console asks when you add
-an agent, and `K` in its view changes it). The key comes from your shell's variable or is pasted, is
+an agent, and `/sign-in NAME` in the console changes it). The key comes from your shell's variable or is pasted, is
 kept in `~/.arpp/keys/<cli>.env` (only you can read it, never in the project), and is loaded only in
 that agent's window, so your own login and shell stay as they are. An agent
 whose CLI can't run exits at once, and after three quick exits it is marked stalled.
@@ -257,13 +257,14 @@ resolve, and checking refuses until they are gone.
 
 **Who does what.** Tasks have a size (`--size easy|normal|hard`) and can be meant for one
 agent (`--for NAME`). Agents are ranked by their model's score on a public agentic-coding
-benchmark: Terminal-Bench 4.0 as run by [Vals AI](https://www.vals.ai/benchmarks/terminal-bench-4)
-(one harness for all 63 models, November 2026; shipped in `arpp/core/data/models.json`). From
+benchmark: Terminal-Bench 4 as run by [Vals AI](https://www.vals.ai/benchmarks/terminal-bench-4)
+(one harness for every model; shipped in `arpp/core/data/models.json`, and an open console fetches
+the current table once a day into `~/.arpp/models.json`). From
 50% a model counts as strong, below 30% as fast. Names matter less than you'd think: Gemini 3.1
 Pro Preview scores 2.5% there, Claude Haiku 5.5 36%. The same table has each model's cost per
 benchmark task, which the console shows next to the score when you pick a model (a relative
 price: compare models with it, it is not your bill). An agent's model is `model = "..."` in its
-`[[agents]]` entry (arpp passes it to the CLI; `M` in an agent's view changes it), the `--model`
+`[[agents]]` entry (arpp passes it to the CLI; `m` in an agent's view changes it), the `--model`
 its runtime names, or else the default its CLI is set to (`~/.codex/config.toml`,
 `~/.claude/settings.json`, `~/.gemini/settings.json`); `[models]` in `arpp.toml` adds or
 corrects scores. `arpp next` hands an agent the work meant for it first,
@@ -465,6 +466,21 @@ under the sub-team's name, the sub-lead marked ★.
 A **sub-agent** (`parent/name`) works for one agent: **+** in that agent's view (or `arpp spawn NAME --task
 T`) gives it its own workspace and a task; it hands its work to its parent. It starts at once when the
 parent runs, with the parent's runtime, and shows under its parent in TEAM.
+
+### People in a browser
+
+`arpp share` shows the project as a web page: score, versions, team, ledger and feed, live, also on a phone.
+Only your computer needs anything (`brew install cloudflared`, no account); everyone else opens the link it
+prints. The link is new every time, and ends with the command (Ctrl-C). `--local` leaves the link out; `--wifi` lets
+devices on the same network open it instead, without cloudflared (not encrypted: for a network you trust).
+
+`arpp share NAME` prints a one-time code for that person, valid for 24 hours. Without one the page shows
+only the sign-in. The page is read-only for everyone. Started with `arpp share --write`, people with the
+level *contribute* or *manage* (`arpp share NAME --level ...`) can also send messages and add ideas or tasks. Deciding on work, and running own agents, needs arpp on their machine
+(next section). `arpp invite --remove NAME` signs a person out everywhere.
+
+The page never shows logins, session logs or messages between single agents. Its traffic passes through
+Cloudflare, and anything the agents write in the ledger is visible to everyone signed in.
 
 ### People on other machines
 
@@ -899,3 +915,15 @@ core loop right.
 ## License
 
 MIT
+
+### Reasoning level and saved sessions
+
+Agents run their model at `[usage] effort` (default `medium`); `effort = "low|medium|high|xhigh|max"` in an
+`[[agents]]` entry changes one agent, in the console `e` on its page. A higher level uses up a subscription
+sooner. TEAM shows the level in use. For Gemini (agy) the level is part of the model's name.
+
+One-shot agents leave no conversation in the lists of Claude Code and Codex, and don't notify Superset. Agents
+with an API key keep theirs, because their cost is read from them.
+
+Agents that run through an API show dollars instead of percent under USAGE: with an API key what their sessions
+cost, on OpenRouter what the key has spent in total, and how many of the day's free requests are used.

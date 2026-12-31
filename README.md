@@ -74,7 +74,7 @@ renderer from its spec); pick the `manual` runtime to try everything for free.
 <td><img src="docs/img/screens/newtask.png" alt="Writing a new task"></td>
 </tr>
 <tr>
-<td><b>Pick models by evidence.</b> Ranked by Terminal-Bench 4.0 with their cost per task. Strong models get the hard tasks; the best one takes over if the lead stops.</td>
+<td><b>Pick models by evidence.</b> Ranked by Terminal-Bench 4 with their cost per task. Strong models get the hard tasks; the best one takes over if the lead stops.</td>
 <td><b>Write tasks.</b> A title and optional details, or point at spec files in the project. <b>Edit in vim</b> for longer ones.</td>
 </tr>
 <tr>

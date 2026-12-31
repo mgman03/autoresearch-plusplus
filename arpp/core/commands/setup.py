@@ -9,7 +9,7 @@ from .. import history, profile, remote, server
 from ..config import roster_role
 from ..idle import idle
 from ..ledger import BOOKKEEPING, append, client, events_since, exists, locked, require_init, size, wait_change
-from ..onboarding import launch_command, onboarding, tmux_open
+from ..onboarding import launch_command, onboarding, tmux_open, tmux_windows
 from ..paths import ARPP, ROOT, STATE, VERSIONS, WORK
 from ..permissions import caps_of, check_name, issue_token, require, require_agent, revoke_token, token_holder
 from ..reports import inbox_lines
@@ -183,6 +183,14 @@ def cmd_launch(args, cfg):
     roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
     if not roster:
         raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to arpp.toml")
+    if not args.print:                   # a second window would be the same agent twice
+        up = tmux_windows(args.session)
+        busy = [a["name"] for a in roster if a["name"].replace("/", "--") in up]
+        roster = [a for a in roster if a["name"] not in busy]
+        if busy:
+            print(f"already running: {', '.join(busy)}")
+        if not roster:
+            return
     with locked():                       # join whoever isn't yet, and give everyone a fresh token
         s = replay()
         for a in roster:
@@ -250,6 +258,21 @@ def cmd_remote(args, cfg):
           f"server connection is not encrypted: use a trusted network or an SSH tunnel. (With this directory "
           f"shared over NFS/SMB instead, export ARPP_ROOT, ARPP_AGENT={args.name}, ARPP_SERVER and ARPP_TOKEN "
           f"there.)")
+
+
+def cmd_share(args, cfg):
+    """The project as a web page for people who install nothing: a link, and a code per person."""
+    from .. import people, web
+    if os.environ.get("ARPP_TOKEN"):
+        raise Fail("only the project's owner shares it")
+    require_init()
+    if args.name:
+        code = people.web_code(args.name, args.level)
+        print(f"{args.name} may {args.level}: {people.LEVEL_TEXT[args.level]}.\n\n  Their code:  {code}\n\n"
+              f"They open the link `arpp share` shows and type the code. It works once, for {people.CODE_HOURS} hours; "
+              f"that browser stays signed in.\n`arpp invite --remove {args.name}` ends it.")
+        return
+    web.share(cfg, args.port, local=args.local, wifi=args.wifi, write=args.write)
 
 
 def cmd_invite(args, cfg):
@@ -356,6 +379,16 @@ def register(add):
     p.add_argument("name")
     p.add_argument("--role", help="its role, if it hasn't joined yet (default: from [[agents]] or the profile)")
     p.set_defaults(reset=False)
+    p = add("share", cmd_share, "show the project as a web page others can open without installing anything; with a "
+            "name: a sign-in code for that person")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--level", choices=("watch", "contribute", "manage"), default="watch")
+    p.add_argument("--local", action="store_true", help="no public link: only this computer can open it")
+    p.add_argument("--wifi", action="store_true", help="no public link: devices on the same network can open it "
+                   "(not encrypted: for a network you trust)")
+    p.add_argument("--write", action="store_true", help="let people with the level contribute or manage send "
+                   "messages, ideas and tasks from the page (without it the page is read-only for everyone)")
+    p.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     p = add("invite", cmd_invite, "invite a person to follow the project from their machine (watch, contribute "
             "or manage); no name lists them")
     p.add_argument("name", nargs="?")
