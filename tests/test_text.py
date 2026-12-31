@@ -23,6 +23,8 @@ class Tidy(unittest.TestCase):
     def test_another_provider_has_its_own_quota(self):
         from arpp.core import runners
         self.assertEqual(runners.quota_of("codex exec -c model_provider=arpp_openrouter {prompt_q}"), "openrouter")
+        self.assertEqual(runners.quota_of("codex exec -c model_provider=arpp_uni {prompt_q}"), "uni")
+        self.assertEqual(runners.quota_of("/x/opencode run --pure -m uni/lab/kimi {prompt_q}"), "uni")
         self.assertEqual(runners.quota_of("codex exec -c model_reasoning_effort=low {prompt_q}"), "codex")
 
     def test_reasoning_level_and_unsaved_sessions(self):
@@ -119,6 +121,88 @@ class Models(unittest.TestCase):
         self.assertEqual(models.score({}, "nvidia/nemotron-3.5-super-vl:free")[1], "Nemotron 3.5 Super VL")
         self.assertEqual(models.cost_text("nvidia/nemotron-3.5-super-vl:free"), "free")
         self.assertEqual(models.score({}, "claude-sonnet-5-5-20260901")[1], "Claude Sonnet 5.5")
+
+
+class LastModel(unittest.TestCase):
+    def test_a_stopped_agent_shows_what_it_ran_on_last(self):
+        import json, tempfile
+        from unittest import mock
+        from arpp.core import runners
+        cfg = {"runtimes": {"c": "claude -p {prompt_q}", "x": "codex exec {prompt_q}"}, "usage": {"switch_at": 90},
+               "agents": [{"name": "a", "runtime": "c", "model": "sonnet", "fallback": ["x"]}]}
+        run = lambda c, stopped=True: runners.as_running(c, "a", stopped)["agents"][0]["runtime"]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(runners, "STATE", Path(d)):
+            self.assertEqual(run(cfg), "c")                                # never ran
+            own, other = runners.choices(cfg, "a")
+            runners.session_file("a").write_text(json.dumps({"i": 1, "choice": other, "own": own}))
+            self.assertEqual(run(cfg), "x")
+            changed = {**cfg, "agents": [{**cfg["agents"][0], "model": "opus"}]}
+            self.assertEqual(run(changed), "c")                            # changed since: the new setting
+            self.assertEqual(run(changed, stopped=False), "x")             # still running: what really runs
+            with mock.patch.object(runners, "used_up", lambda tool, *a, **k: tool == "claude"):
+                self.assertEqual(runners.as_next(cfg, "a")["agents"][0]["runtime"], "x")
+
+    def test_the_console_follows_changes_in_arpp_toml(self):
+        import os, tempfile
+        from unittest import mock
+        from arpp.core import config, paths, tui
+        from arpp.core.models import model_of
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "arpp.toml"
+
+            def write(model, at):
+                f.write_text(f'[fixtures]\ndev = ["x"]\n[[agents]]\nname = "a"\nrole = "researcher"\nruntime = "claude-once"\nmodel = "{model}"\n')
+                os.utime(f, (at, at))
+            with mock.patch.object(paths, "CONFIG", f), mock.patch.object(config, "CONFIG", f):
+                write("one", 1000)
+                cfg = config.load_config()
+                data = tui.Data(cfg)
+                write("two", 2000)
+                data.reload_cfg()
+                self.assertEqual(model_of(cfg, "a"), "two")
+                f.write_text("[[agents")                       # broken: the last good settings stay
+                data.reload_cfg()
+                self.assertEqual(model_of(cfg, "a"), "two")
+
+    def test_opencode_agents_use_is_counted(self):
+        import json, sqlite3, tempfile, time
+        from unittest import mock
+        from arpp.core import runners
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(runners, "HOME", Path(d)):
+            (Path(d) / "opencode/data/opencode").mkdir(parents=True)
+            db = sqlite3.connect(Path(d) / "opencode/data/opencode/opencode.db")
+            db.execute("create table message (time_created integer, data text)")
+            for provider, at, n in (("uni", time.time(), 70), ("uni", time.time() - 9 * 86400, 30), ("else", time.time(), 5)):
+                db.execute("insert into message values (?, ?)", (int(at * 1000), json.dumps({"providerID": provider, "tokens": {
+                    "input": n, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}})))
+            db.execute("insert into message values (1, ?)", (json.dumps({"role": "user"}),))
+            db.commit()
+            db.close()
+            self.assertEqual(runners.ask_opencode("uni")["tokens"], {"total": 102, "today": 71, "requests": 1})
+
+    def test_a_login_that_is_off_is_never_picked(self):
+        import argparse, contextlib, io, tempfile
+        from unittest import mock
+        from arpp.core import runners
+        cfg = {"runtimes": {"c": "claude -p {prompt_q}", "x": "codex exec {prompt_q}"}, "usage": {"switch_at": 90},
+               "agents": [{"name": "a", "runtime": "c", "account": "second", "fallback": [{"runtime": "c", "account": "first"}, "x"]}]}
+
+        def pick():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                runners.cmd_pick(argparse.Namespace(agent="a"), cfg)
+            return out.getvalue().strip(), runners.as_next(cfg, "a")["agents"][0].get("account")
+        full = {"claude-second"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(runners, "STATE", Path(d)), \
+                mock.patch.object(runners, "HOME", Path(d)), mock.patch.object(runners, "logged_in", lambda *a: True), \
+                mock.patch.object(runners, "used_up", lambda t, a, *x, **k: 9e9 if runners.key(t, a) in full else None):
+            self.assertEqual(pick(), ("1", "first"))           # the second is used up: the first stands in
+            runners.turn_off({"claude-first"})
+            self.assertEqual(pick(), ("2", ""))                # off: straight to codex
+            full.clear()
+            self.assertEqual(pick(), ("0", "second"))
+            runners.turn_off({"claude-second"})
+            self.assertEqual(pick(), ("1", "first"))
 
 
 class DialogFlows(unittest.TestCase):

@@ -56,6 +56,8 @@ def quota_of(command):
     """Whose quota a command uses: its CLI's login ("codex"), or another provider the CLI is pointed at
     ("openrouter"), whose limit says nothing about the login and the other way round."""
     other = OTHER.search(command)
+    if not other and tool_of(command) == "opencode":          # its models are named provider/model
+        other = re.search(r"(?:--model[ =]|(?<!\S)-m )[\"']?([\w-]+)/", command)
     return other.group(1) if other else tool_of(command)
 
 
@@ -211,6 +213,8 @@ def ask(tool, account=""):
     if tool == "codex":                          # an older Codex: its session logs say it
         return ask_codex(account) or usage.codex(
             Path(env_of(tool, account).get("CODEX_HOME") or Path.home() / ".codex") / "sessions")
+    if tool not in CONFIG_VAR and tool not in ("agy", "gemini"):
+        return ask_proxy(tool)
     cmd = {"claude": ["claude", "-p", "--no-session-persistence", "--strict-mcp-config", "/usage"],
            "agy": ["agy", "-p", "/usage", "--output-format", "json"]}.get(tool)
     if not cmd:
@@ -270,22 +274,74 @@ def ask_openrouter():
         return None
 
 
-_asking = set()
+def ask_opencode(tool):
+    """What this machine's OpenCode agents sent to a provider that reports no use itself, counted from OpenCode's
+    own records: {"tokens": {"total", "today", "requests"}, "at"} (requests: today's)."""
+    import contextlib
+    import sqlite3
+    own = HOME / "opencode" / "data" / "opencode" / "opencode.db"
+    file = own if own.exists() else Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    midnight = 1000 * time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+    n = "(json_extract(data, '$.tokens.input') + json_extract(data, '$.tokens.output') + json_extract(data, " \
+        "'$.tokens.reasoning') + json_extract(data, '$.tokens.cache.read') + json_extract(data, '$.tokens.cache.write'))"
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=2)) as db:
+            total, today, requests = db.execute(
+                f"select sum({n}), sum(case when time_created >= ? then {n} end), sum(time_created >= ?) from message "
+                f"where json_extract(data, '$.providerID') = ? and {n} > 0", (midnight, midnight, tool)).fetchone()
+    except sqlite3.Error:
+        return None
+    return {"at": time.time(), "tokens": {"total": total or 0, "today": today or 0, "requests": requests or 0}}
+
+
+def ask_proxy(tool):
+    """What a key has spent on another provider's server, if that is LiteLLM: {"usd": {"total", "limit"},
+    "day": (percent of the budget, None), "at"}. It says so only in the headers of an answer, so this asks
+    the agent's model for one token (far below a cent). None: no answer, or a server that doesn't say."""
+    import urllib.request
+    from .config import load_config
+    from .models import model_of
+    try:
+        cfg = load_config()
+        name, command = next((a["name"], c) for a in cfg["agents"]
+                             for c in [cfg["runtimes"].get(a.get("runtime"), "")] if quota_of(c) == tool)
+        if tool_of(command) == "opencode":
+            return ask_opencode(tool)
+        base = re.search(r"\.base_url=[\"']*(https://[^\s\"']+)", command).group(1).rstrip("/")
+        secret = Path(re.search(r'auth\.args=\["([^"]+)"\]', command).group(1)).read_text().strip()
+        q = urllib.request.Request(base + "/chat/completions", headers={
+            "Authorization": f"Bearer {secret}", "Content-Type": "application/json", "User-Agent": "arpp"},
+            data=json.dumps({"model": model_of(cfg, name), "max_tokens": 16,
+                             "messages": [{"role": "user", "content": "ok"}]}).encode())
+        with urllib.request.urlopen(q, timeout=30) as r:
+            spent, limit = r.headers.get("x-litellm-key-spend"), r.headers.get("x-litellm-key-max-budget")
+        if spent is None:
+            return None
+        out = {"at": time.time(), "usd": {"total": float(spent)}}
+        if limit and float(limit) > 0:
+            out["usd"]["limit"] = float(limit)
+            out["day"] = (100 * float(spent) / float(limit), None)      # used_up() stops the agent before it is gone
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return None
+
+
+_asking = {}                                     # login: when this process may ask it again
 
 
 def reading(tool, account="", refresh=False):
     """The latest reading: {"short": (percent, resets_at), "week": ..., "at": time}, or None."""
     k = key(tool, account)
     old = saved(k)
-    current = old and time.time() - old.get("at", 0) < FRESH
-    if tool in ("codex", "openrouter") and not refresh and not current and k not in _asking:
-        _asking.add(k)                           # it answers in a second and for free: renew it meanwhile
+    api = tool not in ("claude", "agy", "gemini", "codex")
+    current = old and time.time() - old.get("at", 0) < (60 if api else FRESH)
+    if (api or tool == "codex") and not refresh and not current and time.time() >= _asking.get(k, 0):
+        _asking[k] = time.time() + 60            # it answers in a second and for (almost) free: renew it meanwhile
 
         def renew():
             new = ask(tool, account)
             if new:
                 save(k, new)
-                _asking.discard(k)               # no answer: not asked again by this process
         threading.Thread(target=renew, daemon=True).start()
     if not refresh or current:
         return old
@@ -293,6 +349,21 @@ def reading(tool, account="", refresh=False):
     if new:
         save(k, new)
     return new or old
+
+
+def turned_off():
+    """The logins you turned off (/usage in the console): no agent starts a session on them."""
+    try:
+        return set(json.loads((HOME / "logins-off.json").read_text()))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def turn_off(keys):
+    HOME.mkdir(parents=True, exist_ok=True)
+    tmp = HOME / f"logins-off.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(sorted(keys)))
+    os.replace(tmp, HOME / "logins-off.json")
 
 
 def used_up(tool, account, at, refresh=False):
@@ -393,13 +464,40 @@ def running(cfg, name):
         return 0, every[0]
 
 
-def as_running(cfg, name):
+def as_running(cfg, name, stopped=False):
     """cfg with the runtime and model that run the agent's session right now as its own, so that everything
-    said about it is true while another subscription stands in."""
+    said about it is true while another subscription stands in. stopped: what it ran on last, unless its
+    settings were changed since."""
     try:
         nth, c = running(cfg, name)
+        if stopped and (nth >= len(choices(cfg, name)) or own_then(name) not in (None, choices(cfg, name)[0])):
+            return cfg
     except Exception:                          # a runtime that isn't defined: starting it says so
         return cfg
+    return standing_in(cfg, name, nth, c)
+
+
+def own_then(name):
+    """The agent's own runtime and model when its last session started (None: not recorded)."""
+    m = json.loads(session_file(name).read_text()) if session_file(name).exists() else None
+    return m.get("own") if isinstance(m, dict) else None
+
+
+def as_next(cfg, name):
+    """cfg with what a start would run now as the agent's own: the first choice with quota left, as far as
+    the last readings tell."""
+    try:
+        for i, c in enumerate(choices(cfg, name)):
+            if label(cfg, c) in turned_off() and not (i == 0 and has_key(cfg, name)):
+                continue
+            if not used_up(quota_of(cfg["runtimes"][c["runtime"]]), c["account"], cfg["usage"]["switch_at"]):
+                return standing_in(cfg, name, i, c)
+    except Exception:                          # as above
+        pass
+    return cfg
+
+
+def standing_in(cfg, name, nth, c):
     now = {"runtime": c["runtime"], "model": c["model"], "account": c["account"], "auth": ""} if nth else {}
     if c.get("effort"):
         now["effort"] = c["effort"]
@@ -426,6 +524,11 @@ def hit_limit(name):
     return any(LIMIT.search(x) and len(x) < 250 for x in tail)
 
 
+def has_key(cfg, name):
+    """The agent's own runtime uses an API key, so no login and no quota."""
+    return next((a.get("auth") for a in cfg["agents"] if a.get("name") == name.split("/")[0]), "") == "api-key"
+
+
 def cmd_pick(args, cfg):
     """Print the number of the choice to run (0: the agent's own runtime); waits while none has quota left."""
     import sys
@@ -434,7 +537,7 @@ def cmd_pick(args, cfg):
     every = launched(cfg, name)
     at = cfg["usage"]["switch_at"]
     tools = [quota_of(cfg["runtimes"][c["runtime"]]) for c in every]
-    keyed = next((a.get("auth") for a in cfg["agents"] if a.get("name") == name.split("/")[0]), "") == "api-key"
+    keyed = has_key(cfg, name)
     before = min(running(cfg, name)[0], len(every) - 1)      # keyed: an API key has no quota to use up
     if hit_limit(name):
         k = key(tools[before], every[before]["account"])
@@ -444,11 +547,13 @@ def cmd_pick(args, cfg):
         save(k + "-limit", {"until": max(known, default=now + BLOCK)})
     told = False
     while True:
-        until = []
+        until, off = [], turned_off()
         for i, c in enumerate(every):
+            if key(tools[i], c["account"]) in off and not (i == 0 and keyed):
+                continue
             u = None if i == 0 and keyed else used_up(tools[i], c["account"], at, refresh=True)
             if not u and logged_in(tools[i], c["account"]):
-                session_file(name).write_text(json.dumps({"i": i, "choice": c}))
+                session_file(name).write_text(json.dumps({"i": i, "choice": c, "own": every[0]}))
                 print(f"\narpp: {time.strftime('%H:%M')} {name} starts a session"
                       + ("; its result shows here when it ends" if tools[i] == "claude" else ""),
                       file=sys.stderr, flush=True)
@@ -458,11 +563,12 @@ def cmd_pick(args, cfg):
                 until.append(u)
         wait = min(until, default=time.time() + BLOCK) - time.time()
         if not told:
-            print(f"arpp: every subscription {name} may use is used up; the first is back in {usage.until(time.time() + wait)}",
+            print(f"arpp: every subscription {name} may use is used up; the first is back in {usage.until(time.time() + wait)}"
+                  if until else f"arpp: no login {name} may use is on: turn one on with /usage in the console",
                   file=sys.stderr, flush=True)
             told = True
         with idle(name):
-            time.sleep(max(30, min(wait + 30, 600)))
+            time.sleep(max(30, min(wait + 30, 60 if off else 600)))
 
 
 def label(cfg, c):

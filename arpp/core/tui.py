@@ -776,7 +776,7 @@ class Dialogs:
         sel = 0
 
         def draw():
-            width = min(self.sc.size[1] - 10, max(64, len(title) + 6, *(len(lbl) + len(note) + 12
+            width = min(self.sc.size[1] - 10, max(68, len(title) + 6, *(len(lbl) + len(note) + 12
                                                                          for _, lbl, note in items)))
             helps = wrap(help_, width) if help_ else []
             top, left, _, w = self.sc.box(len(helps) + len(items) + 3, width, title)
@@ -882,6 +882,7 @@ class Data:
         self.cfg = cfg
         self.offset = -1
         self.checked = 0
+        self.cfg_at = self.cfg_changed()
         self.s, self.evs = None, []
         self.server_up = self.agents_up = False
         self.windows = set()
@@ -903,11 +904,33 @@ class Data:
             self.error = f"{type(e).__name__}: {e}"
         return False
 
+    @staticmethod
+    def cfg_changed():
+        from .paths import CONFIG
+        try:
+            return CONFIG.stat().st_mtime_ns
+        except OSError:                       # connected to another machine's project
+            return None
+
+    def reload_cfg(self):
+        """arpp.toml changed outside this console: an old model or agent shown here would be wrong."""
+        at = self.cfg_changed()
+        if at is None or at == self.cfg_at:
+            return
+        from .config import load_config
+        try:
+            new = load_config()
+        except Exception:                     # half written, or a mistake in it: keep the last good one, try again
+            return
+        self.cfg_at = at
+        self.cfg.update(new)                  # in place: the console and its dialogs hold the same dict
+
     def slow_refresh(self, force=False):
-        """What isn't in the ledger (tmux, server), every few seconds."""
+        """What isn't in the ledger (arpp.toml, tmux, server), every few seconds."""
         if not force and time.time() - self.checked < 3:
             return
         self.checked = time.time()
+        self.reload_cfg()
         from . import server
         from .paths import ROOT, tmux_session_for
         try:
@@ -1519,7 +1542,7 @@ class Console:
             sc.put(y, x, a["role"], base | (0 if on else curses.color_pair(DIM_PAIR)), 11)
             x += 12
             if w > 80:
-                sc.put(y, x, runtime_label(runners.as_running(self.cfg, name) if running else self.cfg, name), base | (0 if on else curses.color_pair(DIM_PAIR)), 40)
+                sc.put(y, x, runtime_label(runners.as_running(self.cfg, name, not running), name), base | (0 if on else curses.color_pair(DIM_PAIR)), 40)
                 x += 42
             sub_lead = self.team_of(name) and "/" not in name and team_lead(self.cfg, self.team_of(name)) == name
             tags = [t for t in (("♛ lead", 3) if name == holder else None, ("★ leads " + self.team_of(name), ACCENT)
@@ -2016,13 +2039,9 @@ class Console:
             self.scr.redrawwin()
             self.scr.timeout(TICK)
 
-    def usage_rows(self):
-        """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
-        from . import usage
-        if time.time() - getattr(self, "_usage_at", 0) < 30:
-            return self._usage
-        self._usage_at = time.time()
-        tools, keyed = [], []                 # tools: (cli, account), also the stand-ins agents may switch to
+    def usage_logins(self):
+        """([(cli, account)] every login the agents may use, stand-ins too, [(agent, cli)] with an API key)."""
+        tools, keyed = [], []
         for a in self.cfg["agents"]:
             if a["name"] not in (self.data.s or {}).get("agents", {}):
                 continue
@@ -2031,14 +2050,46 @@ class Console:
             except Exception:                 # a runtime that isn't defined: starting it says so
                 continue
             for i, c in enumerate(every):
-                tool = clis.tool_of(self.cfg["runtimes"][c["runtime"]])
-                if tool in NOTHING:
+                command = self.cfg["runtimes"][c["runtime"]]
+                if clis.tool_of(command) in NOTHING:
                     continue
-                tool = runners.quota_of(self.cfg["runtimes"][c["runtime"]])
+                tool = runners.quota_of(command)
                 if i == 0 and a.get("auth") == "api-key":
                     keyed.append((a["name"], tool))
                 elif (tool, c["account"]) not in tools:
                     tools.append((tool, c["account"]))
+        return tools, keyed
+
+    def usage_switch(self):
+        """/usage: which logins the agents may use. Off: no agent starts a session on it or switches to it."""
+        logins, _ = self.usage_logins()
+        if not logins:
+            self.say("no agent here uses a login", 3)
+            return
+        off = runners.turned_off()
+
+        def note(tool, account):
+            r = runners.reading(tool, account) or {}
+            return " · ".join(f"{lbl} {r[k][0]:.0f}%" for k, lbl in (("short", "5h"), ("week", "week"))
+                              if k in r and not (r[k][1] and r[k][1] <= time.time()))
+        keys = [runners.key(*x) for x in logins]
+        on = self.dlg.ticks("Usage: which logins may the agents use?", [(k, k, note(*x)) for k, x in zip(keys, logins)],
+                            preselect=[k for k in keys if k not in off], yes="save",
+                            help_="Ticked: agents use it, and switch to it when another is used up. Not ticked: never.")
+        if on is None:
+            return
+        runners.turn_off((off - set(keys)) | {k for k in keys if k not in on})
+        self._usage_at = 0
+        self.say("no login is on: the agents wait" if not on else
+                 "saved: counts from each agent's next session; one that is running finishes first", 2 if on else 3)
+
+    def usage_rows(self):
+        """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
+        from . import usage
+        if time.time() - getattr(self, "_usage_at", 0) < 30:
+            return self._usage
+        self._usage_at = time.time()
+        (tools, keyed), off = self.usage_logins(), runners.turned_off()
         rows = []
 
         def meter(label, pct, reset):
@@ -2055,13 +2106,18 @@ class Console:
             row = [(f"{runners.key(tool, account):<{max(8, wide)}}", curses.A_BOLD)]
             if account and not runners.account_dir(tool, account).exists():
                 row.append(("not logged in yet: /accounts", curses.color_pair(3)))
-            elif tool == "openrouter" and reading and "usd" in reading:
+            elif reading and "usd" in reading:
                 usd = reading["usd"]                # in the same two columns as the meters
-                spent = f"${usd.get('total', 0):.2f} spent in total"
+                spent = f"${usd.get('total', 0):.2f} spent " + (f"of ${usd['limit']:.0f}" if usd.get("limit") else "in total")
                 row += [(f"{spent:<26}", curses.A_BOLD)]
                 if "free" in reading and reading["day"][1] > time.time():
                     used, most = reading["free"]
                     row.append((f"{f'free requests {min(used, most)}/{most}':<28}", curses.color_pair(1 if used >= most else 2)))
+            elif reading and "tokens" in reading:
+                t = reading["tokens"]
+                short = lambda n: f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
+                row += [(f"{short(t['total']) + ' tokens in total':<26}", curses.A_BOLD),
+                        (f"{short(t['today'])} today, {t['requests']} requests", 0)]
             elif tool == "openrouter":
                 row.append(("asking OpenRouter what was spent ...", curses.color_pair(DIM_PAIR)))
             elif tool not in ("codex", "claude", "agy"):
@@ -2085,7 +2141,9 @@ class Console:
             else:
                 row.append(("no reading yet: shows once one of its agents starts a session", curses.color_pair(DIM_PAIR)))
             until = runners.used_up(tool, account, self.cfg["usage"]["switch_at"])
-            if until:
+            if runners.key(tool, account) in off:
+                row, note = row[:1] + [("off: no agent uses it", curses.color_pair(DIM_PAIR))], ""
+            elif until:
                 row.append((f"{'' if reading else '   '}used up, back in "
                             f"{usage.until(until):<6}", curses.color_pair(1) | curses.A_BOLD))
             if note:
@@ -2109,6 +2167,8 @@ class Console:
             if spent:
                 row.insert(1, (f"${spent:.2f} spent in total · ", curses.color_pair(3) | curses.A_BOLD))
             rows.append(row)
+        if tools and self.level is None:
+            rows.append([("/usage turns a login on or off", curses.color_pair(DIM_PAIR))])
         self._usage = rows
         return rows
 
@@ -2448,7 +2508,7 @@ class Console:
             from .util import parse_iso
             self.data.refresh()
             s = self.data.s
-            cfg = runners.as_running(self.cfg, name) if agent_window(name) in self.data.windows else self.cfg
+            cfg = runners.as_running(self.cfg, name, agent_window(name) not in self.data.windows)
             standing_in = runtime_of(cfg, name)[0] != runtime_of(self.cfg, name)[0]
             runtime, model, command, how = runtime_of(cfg, name)
             tool = clis.tool_of(command)
@@ -2479,7 +2539,8 @@ class Console:
             pinned = model_of(cfg, name, default=False)
             if real:
                 head.append(row("model", bench or pretty(model) or "unknown", "bold",
-                                f"stands in while {pretty(model_of(self.cfg, name))} is used up" if standing_in else
+                                (f"stands in while {pretty(model_of(self.cfg, name))} can't be used" if running else
+                                 f"used last; its first choice is {pretty(model_of(self.cfg, name))}") if standing_in else
                                 " · ".join(x for x in ("" if pinned else f"{tool}'s default",
                                                        "m changes it" if editable else "") if x)))
                 head.append(row("reasoning", effort_of(cfg, name) or "its CLI decides", "bold",
@@ -2732,9 +2793,10 @@ class Console:
                 return
         rows, interactive = [], False
         for n in roster:
-            runtime, _, command, how = runtime_of(self.cfg, n)
+            cfg = runners.as_next(self.cfg, n)     # what it starts with: a stand-in if its own is used up
+            _, model, command, how = runtime_of(cfg, n)
             tool = clis.tool_of(command)
-            ok, text = clis.check_agent(self.cfg, n)
+            ok, text = clis.check_agent(cfg, n)
             if tool in NOTHING:
                 session, login = "runs nothing", ("—", BOX_DIM)
             elif how == SESSION["fresh"]:
@@ -2746,7 +2808,7 @@ class Console:
                          .replace("logged in (", "").rstrip(")"), BOX_OK if ok else BOX_BAD if ok is False else BOX_DIM)
             from .models import cost_text
             rows.append([(n, BOX_ACC), (self.data.s["agents"].get(n, {}).get("role", "?"), BOX_DIM),
-                         (runtime_label(self.cfg, n), 0), (cost_text(runtime_of(self.cfg, n)[1]) or "—", BOX_DIM),
+                         (runtime_label(cfg, n), 0), (cost_text(model) or "—", BOX_DIM),
                          (session, BOX_DIM), login])
         rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
         n_real = sum(1 for r in rows if r[4][0] != "runs nothing")
@@ -2875,7 +2937,7 @@ class Console:
 
     def pick_agents(self, title, names, yes):
         """Some of these agents: all are ticked at first, Space unticks. Enter only ever submits the ticks."""
-        pick = self.dlg.ticks(title, [(n, n, runtime_label(self.cfg, n)) for n in names], yes=yes)
+        pick = self.dlg.ticks(title, [(n, n, runtime_label((runners.as_next if yes == "start" else runners.as_running)(self.cfg, n), n)) for n in names], yes=yes)
         if pick == []:
             self.say(f"nobody was ticked: no agent to {yes}", 3)
         return pick
@@ -2885,7 +2947,7 @@ class Console:
             self.say(f"{name} isn't started from here", 1)
         elif agent_window(name) in self.data.windows:
             self.say(f"{name} is already running (/start shows the others)", 3)
-        elif self.logins_ok([name]) and self.dlg.confirm(f"Start {name}", f"Start {name} with {runtime_label(self.cfg, name)}?",
+        elif self.logins_ok([name]) and self.dlg.confirm(f"Start {name}", f"Start {name} with {runtime_label(runners.as_next(self.cfg, name), name)}?",
                                                          "start"):
             self.act(f"start {name}", "launch", "--loop", "--only", name)
 
@@ -3498,6 +3560,7 @@ class Console:
         add("feed", "everything that happened, in full", lambda a: self.open_feed())
         add("progress", "in detail: work by stage, version history and what each added, what waits", lambda a: self.progress_view())
         if owner:
+            add("usage", "turn a login on or off for the agents", lambda a: self.usage_switch())
             add("accounts", "your logins: add a second account, see its quota, choose who uses it",
                 lambda a: self.accounts_view())
         add("ledger", f"every {'task' if self.unit() == 'task' else 'experiment'} so far: who, what, result",

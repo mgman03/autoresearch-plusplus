@@ -153,7 +153,8 @@ switch_at = 95      # percent of the 5-hour or weekly limit at which the next on
 Before each session `launch --loop` picks the first one with quota left, so an agent returns to its own
 runtime once that has reset; when all are used up it waits for the first reset. The console's USAGE shows
 a meter per login (Claude, Codex and Antigravity report theirs) and TEAM marks who runs on a stand-in.
-`/accounts` in the console adds a second login and sets who may use it. From a shell,
+`/usage` in the console turns a login on or off: agents never use or switch to one that is off (kept in
+`~/.arpp/logins-off.json`, for all projects). `/accounts` adds a second login and sets who may use it. From a shell,
 `arpp login claude second` adds a second account under the name `second` (also for `codex`): it is kept in
 `~/.arpp/accounts/`, apart from your normal login, so both stay logged in.
 A runtime without `account` uses your normal login, so a `/login` in Claude Code changes it for the agents too.
@@ -938,4 +939,7 @@ One-shot agents leave no conversation in the lists of Claude Code and Codex, and
 with an API key keep theirs, because their cost is read from them.
 
 Agents that run through an API show dollars instead of percent under USAGE: with an API key what their sessions
-cost, on OpenRouter what the key has spent in total, and how many of the day's free requests are used.
+cost, on OpenRouter what the key has spent in total, and how many of the day's free requests are used. On a LiteLLM
+server (a runtime with `model_provider=arpp_<name>` and its `base_url`): what the key has spent of its budget. The
+agent stops before the budget is gone, at `[usage] switch_at` percent. For OpenCode agents (`opencode run -m
+<provider>/<model>`): the tokens and requests OpenCode recorded on this machine, because such servers don't report any.

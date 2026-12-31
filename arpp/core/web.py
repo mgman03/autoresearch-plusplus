@@ -75,7 +75,7 @@ def snapshot():
         work = [e["id"] for e in exps.values() if e["agent"] == name and e["status"] not in CLOSED]
         idle = idle_since(name)
         last = next((e["ts"] for e in reversed(evs) if e.get("agent") == name and e["kind"] != "read"), None)
-        agents.append({"name": name, "role": a["role"], "on": pretty(model_of(as_running(cfg, name), name)), "work": work,
+        agents.append({"name": name, "role": a["role"], "on": pretty(model_of(as_running(cfg, name, name not in up), name)), "work": work,
                        "last": last, "state": "stalled" if name in s["stalled"] else "stopped" if name not in up else "waiting" if idle else "working"})
     p, feed = Paint(False), []
     for ev in reversed(evs):
