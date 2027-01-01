@@ -345,7 +345,9 @@ def cmd_wait(args, cfg):
     since = int(marker.read_text()) if marker.exists() else 0
     progress = any(e.get("agent") == agent and e.get("kind") not in NOT_PROGRESS for e in events_since(since))
     deadline, seen, unread = time.time() + args.max, -1, None
-    if cfg["project"]["kind"] != "tasks" and "prereg" in caps_of(replay(), cfg, agent):
+    s = replay()
+    hands_out = not cfg["workflow"]["experiments"] and lease_holder(s, cfg) == agent     # the lead: a message wakes it
+    if cfg["project"]["kind"] != "tasks" and "prereg" in caps_of(s, cfg, agent) and not hands_out:
         deadline = min(deadline, time.time() + RETHINK)    # it can always look for the next idea: no long rest
     if not progress:
         print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {deadline - time.time():.0f} s)",
