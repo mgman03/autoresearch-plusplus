@@ -160,6 +160,14 @@ def mark_session_start(names, loop):
             (STATE / f"wait-{slug(name)}").write_text(str(here))
 
 
+def clear_stopped(names):
+    """A stopped agent that is started again is running: without this the console showed its old failure for good."""
+    with locked():
+        for name in names:
+            if name in replay()["stalled"]:
+                append("resumed", name)
+
+
 def cmd_launch(args, cfg):
     require_init()
     from ..paths import tmux_session_for
@@ -218,6 +226,7 @@ def cmd_launch(args, cfg):
     mark_session_start([name for name, _ in cmds], args.loop)
     for name, c in cmds:
         tmux_open(args.session, name, c)
+    clear_stopped([name for name, _ in cmds])
     open_watch(args.session)
     print(f"launched {len(cmds)} agents in tmux session '{args.session}' (window 'watch' follows the team): "
           f"tmux attach -t {args.session}")
@@ -347,7 +356,8 @@ def cmd_wait(args, cfg):
     deadline, seen, unread = time.time() + args.max, -1, None
     s = replay()
     hands_out = not cfg["workflow"]["experiments"] and lease_holder(s, cfg) == agent     # the lead: a message wakes it
-    if cfg["project"]["kind"] != "tasks" and "prereg" in caps_of(s, cfg, agent) and not hands_out:
+    no_work = args.idle and not cfg["workflow"]["experiments"]     # its session ended within seconds: nothing for it to do
+    if cfg["project"]["kind"] != "tasks" and "prereg" in caps_of(s, cfg, agent) and not (hands_out or no_work):
         deadline = min(deadline, time.time() + RETHINK)    # it can always look for the next idea: no long rest
     if not progress:
         print(f"arpp: {agent}'s last session changed nothing; waiting for something new (up to {deadline - time.time():.0f} s)",
@@ -434,4 +444,5 @@ def register(add):
     p.add_argument("service")
     p = add("wait", cmd_wait, "used by launch --loop: after an idle session, wait until something is new")
     p.add_argument("--max", type=int, default=900, help="give up waiting after this many seconds")
+    p.add_argument("--idle", action="store_true", help="the last session ended within seconds: no work for it, rest longer")
     p.add_argument("--poll", type=float, default=5.0, help=argparse.SUPPRESS)

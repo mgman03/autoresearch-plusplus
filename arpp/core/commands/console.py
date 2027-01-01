@@ -376,6 +376,21 @@ def cmd_lead(args, cfg):
     open_console(cfg, me)
 
 
+def cmd_worked(args, cfg):
+    """After a very short session: did the agent ask for work or use the ledger in it (exit 0), or did its runtime just fail (exit 1)?
+    A lead with nothing to hand out is done in seconds; that is no crash."""
+    from ..paths import STATE
+    from ..permissions import require_agent
+    from ..util import parse_iso, slug
+    me = require_agent(args)
+    require_init()
+    asked = STATE / f"asked-{slug(me)}"
+    if asked.exists() and asked.stat().st_mtime >= args.since:
+        sys.exit(0)
+    sys.exit(0 if any(e.get("agent") == me and e["kind"] not in ("lease", "stalled") and parse_iso(e["ts"]).timestamp() >= args.since
+                      for e in events_since(0)) else 1)
+
+
 def cmd_stalled(args, cfg):
     """Called by the launch --loop wrapper after repeated quick failures: manual mode."""
     from ..permissions import require_agent
@@ -422,6 +437,8 @@ def register(add):
     add("lead", cmd_lead, "play the lead yourself: the console, acting as the lead")
     p = add("handover", cmd_handover, "make an agent the lead now (swaps roles if its role can't accept)")
     p.add_argument("name")
+    p = add("worked", cmd_worked, "used by launch --loop: did a very short session use the ledger?")
+    p.add_argument("--since", type=int, required=True)
     p = add("stalled", cmd_stalled, "used by launch --loop when an agent keeps failing: manual mode")
     p.add_argument("--fails", type=int, default=3)
     p.add_argument("--idle", type=int, default=1800, help="seconds without an answer before trying again")

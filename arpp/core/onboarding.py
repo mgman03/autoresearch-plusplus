@@ -112,13 +112,14 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
             inner = runners.loop_case([inner] + [session(model_flag(cfg["runtimes"][c["runtime"]], c["model"]), c["account"])
                                                  for c in every])
             pick = f"run=$({ARPP} --as {shlex.quote(name)} pick-runtime); "
-        inner = (f"fails=0; while :; do {pick}start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
-                 f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ]; then fails=$((fails + 1)); "
+        inner = (f"fails=0; while :; do {pick}idle=; start=$(date +%s); {inner}; echo 'arpp: session ended (Ctrl-C stops the "
+                 f"loop)'; if [ $(( $(date +%s) - start )) -lt {QUICK_EXIT} ] && idle=--idle && "
+                 f"! {ARPP} --as {shlex.quote(name)} worked --since $start; then fails=$((fails + 1)); "
                  f"if [ $fails -ge {MANUAL_AFTER} ]; then {ARPP} --as {shlex.quote(name)} stalled --fails $fails; "
                  f"fails=0; continue; fi; "
                  f"pause=$((fails * fails * 10)); echo \"arpp: that session lasted under {QUICK_EXIT} s ($fails in a "
                  f"row): the runtime may be failing (crash, usage limit); waiting $pause s\"; sleep $pause; "
-                 f"else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait; sleep 2; done")
+                 f"else fails=0; fi; {ARPP} --as {shlex.quote(name)} wait $idle; sleep 2; done")
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop and oneshot:
         secret += f" ARPP_LOOP=1 ARPP_RUNS={shlex.quote(json.dumps(runners.choices(cfg, name)))}"

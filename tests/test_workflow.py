@@ -212,7 +212,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("You are agent rita", out)
         self.assertIn("bob (researcher)", self.arpp("lead", "status"))                # launch joined the roster
         out = self.arpp("lead", "launch", "--print", "--loop", "--only", "rita")
-        self.assertIn("while :; do start=$(date +%s); claude", out)   # a fresh session after each one ends
+        self.assertIn("while :; do idle=; start=$(date +%s); claude", out)   # a fresh session after each one ends
         self.assertIn("export ARPP_ROOT=", out)                        # the agent finds the project from anywhere
         self.assertIn("the runtime may be failing", out)               # quick failures back off
         cmd = out.split("\n# rita\n")[1].strip()
@@ -312,6 +312,35 @@ class Workflow(unittest.TestCase):
         (self.dir / "arpp.toml").write_text(FAST_CONFIG.replace("claim_ttl_minutes = 120", "claim_ttl_minutes = 0"))
         time.sleep(1.1)                                                                         # timestamps are to the second
         self.prereg("alice", "alice-y", "local-search")
+
+    def test_a_short_session_that_used_the_ledger_is_no_failure(self):
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        now = int(time.time())
+        self.arpp("alice", "worked", "--since", str(now + 60), ok=False)            # nothing since: its runtime failed
+        self.arpp("alice", "post", "nothing to do")
+        self.arpp("alice", "worked", "--since", str(now))
+        self.arpp("bob", "join")
+        later = int(time.time()) + 1
+        time.sleep(1.1)
+        self.arpp("bob", "worked", "--since", str(later), ok=False)
+        self.arpp("bob", "next")                                                    # only asked, wrote nothing
+        self.arpp("bob", "worked", "--since", str(later))
+
+    def test_an_agent_without_work_rests_longer(self):
+        cfg = (self.dir / "arpp.toml").read_text()
+        self.assertIn("[workflow]", cfg)
+        (self.dir / "arpp.toml").write_text(cfg.replace("[workflow]", "[workflow]\nexperiments = false", 1))
+        self.arpp("lead", "init")
+        self.arpp("alice", "join")
+        for flags, rest in (((), "(up to 120 s)"), (("--idle",), "(up to 900 s)")):
+            waiting = subprocess.Popen([sys.executable, "arpp.py", "--as", "alice", "wait", *flags], cwd=self.dir,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                self.assertIn(rest, waiting.stdout.readline())
+            finally:
+                waiting.kill()
+                waiting.communicate()
 
     def test_wait_between_loop_sessions(self):
         self.arpp("lead", "init")

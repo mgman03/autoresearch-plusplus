@@ -453,6 +453,12 @@ class Tasks(unittest.TestCase):
         self.assertIn("alice     ⚠ stopped: its runtime failed 3 sessions in a row; manual mode", feed)
         self.assertIn("alice     ↻ restarted after manual mode", feed)
         del cmd
+        code = ("from arpp.core.commands.setup import clear_stopped; from arpp.core.ledger import append, locked; from arpp.core.state import replay\n"
+                "with locked(): append('stalled', 'alice', fails=3)\n"
+                "assert 'alice' in replay()['stalled']; clear_stopped(['alice', 'lead']); assert 'alice' not in replay()['stalled']")
+        r = subprocess.run([sys.executable, "-c", code], cwd=self.dir, capture_output=True, text=True,
+                           env={**os.environ, "ARPP_ROOT": str(self.dir), "PYTHONPATH": str(Path(__file__).resolve().parent.parent)})
+        self.assertEqual(r.returncode, 0, r.stderr)                         # started again from outside: no longer "stopped"
 
     def test_next_waits_with_blocked_tasks_and_hands_out_reviews_first(self):
         (self.dir / "arpp.toml").write_text(CONFIG + "[review]\nrequired = true\n")

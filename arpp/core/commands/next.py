@@ -24,7 +24,8 @@ from ..ledger import client, require_init, size, wait_change
 from ..permissions import caps_of, lead_may_review, other_reviewers, require_agent, review_state, running_agents
 from ..reports import clip, stale_conflicts
 from ..state import CLOSED, family, last_eval, lease_holder, replay, result_text, summary
-from ..util import Fail
+from ..paths import STATE
+from ..util import Fail, slug
 from ..workspace import candidate_dir, tree_diff, version_dir, workspace
 
 DIFF_LINES = 400     # review and accept packets include the diff itself up to this size
@@ -234,8 +235,6 @@ def finished_this_session(agent):
     One piece per session keeps every session's context small; the loop starts the next one."""
     import os
     from ..ledger import events_since
-    from ..paths import STATE
-    from ..util import slug
     marker = STATE / f"wait-{slug(agent)}"
     if not os.environ.get("ARPP_LOOP") or not marker.exists():
         return None
@@ -263,6 +262,10 @@ def succeed_if_due(cfg, agent):
 def cmd_next(args, cfg):
     agent = require_agent(args)
     require_init()
+    try:
+        (STATE / f"asked-{slug(agent)}").touch()       # `worked`: the session ran, however short it was
+    except OSError:                                    # a sandboxed or remote agent can't write here
+        pass
     succeed_if_due(cfg, agent)
     done = finished_this_session(agent)
     if done:
