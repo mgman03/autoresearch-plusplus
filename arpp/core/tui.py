@@ -1421,6 +1421,9 @@ class Console:
                 todo = f"{len(decide)} to decide" if decide else f"{len(review)} to review" if review else \
                     f"{given[0]} is with the lead" if given else "waiting for work"
                 from . import runners
+                if runners.switched_off(self.cfg, name):
+                    return "requested model unavailable · its login is off (/usage)" \
+                        + (f" · {todo}" if decide or review else ""), 3, False
                 back = runners.back_at(self.cfg, name)
                 if back:
                     return "out of usage until " + time.strftime("%H:%M" if back - time.time() < 86400 else "%a %H:%M",
@@ -1977,8 +1980,76 @@ class Console:
                 if q in " ".join([e["id"], e["agent"], e["area"] or "", e["status"], summary(e),
                                   *(e.get("tags") or [])]).lower()]
 
+    def note_rows(self, word=""):
+        """Every note, message and idea of the team, newest first; word keeps what mentions it."""
+        q = word.strip().lower()
+        s = self.data.s
+        rows = [(m["ts"], m["agent"], m.get("to") or "note", m["text"]) for m in s["messages"] if m["kind"] == "msg"]
+        rows += [(i["ts"], i["agent"], "idea", i["text"] + (f" ({i['why']})" if i["why"] else "")) for i in s["ideas"].values()]
+        rows = [(ts, who, ", ".join(to) if isinstance(to, list) else str(to), text) for ts, who, to, text in rows]
+        return sorted((r for r in rows if q in f"{r[1]} {r[2]} {r[3]}".lower()), reverse=True)
+
+    def notes_view(self, word=""):
+        """The ledger of a project without experiments: what the agents wrote down, the selected one in full below. Live."""
+        from .util import parse_iso
+        sc, chosen, sel = self.sc, None, 0
+        self.scr.timeout(1000)
+        self.scr.redrawwin()
+        try:
+            while True:
+                self.data.refresh()
+                rows = self.note_rows(word)
+                sel = rows.index(chosen) if chosen in rows else max(0, min(sel, len(rows) - 1))
+                h, w = sc.size
+                self.scr.erase()
+                sc.fill(0, curses.color_pair(BAR))
+                sc.put(0, 1, f"ledger{f' · {word.strip()}' if word.strip() else ''} · {len(rows)} notes, messages and ideas",
+                       curses.color_pair(BAR) | curses.A_BOLD)
+                sc.put(1, 1, f"{'time':<14}{'from':<13}{'to':<13}text", curses.color_pair(DIM_PAIR))
+                if not rows:
+                    sc.put(3, 3, f"Nothing in the ledger mentions {word.strip()!r}." if word.strip()
+                           else "Nothing in the ledger yet.", curses.A_BOLD)
+                foot = wrap(rows[sel][3], w - 4)[:max(3, h // 3)] if rows else []
+                body = max(1, h - 4 - len(foot))
+                start = max(0, sel - body + 1)
+                for k, (ts, who, to, text) in enumerate(rows[start:start + body]):
+                    y, on = 2 + k, start + k == sel
+                    base = curses.color_pair(SEL) if on else 0
+                    if on:
+                        sc.fill(y, base, 0, w)
+                    dim = 0 if on else curses.color_pair(DIM_PAIR)
+                    sc.put(y, 1, parse_iso(ts).astimezone().strftime("%d %b %H:%M"), base | dim)
+                    sc.put(y, 15, clip(who, 12), base | (0 if on else self.style(f"agent:{who}")))
+                    sc.put(y, 28, clip(to, 12), base | dim)
+                    if w > 46:
+                        sc.put(y, 41, clip(" ".join(text.split()), w - 42), base)
+                for k, text in enumerate(foot):
+                    sc.put(h - 1 - len(foot) + k, 2, text, curses.color_pair(DIM_PAIR))
+                sc.fill(h - 1, curses.color_pair(DIM_PAIR))
+                sc.keys(h - 1, 0, [("Enter", "open"), ("↑↓ PgUp PgDn", "select"), ("Esc", "back")])
+                self.scr.refresh()
+                try:
+                    k = read_key(self.scr, 1000)
+                except curses.error:
+                    continue
+                if k in ("\x1b", curses.KEY_LEFT):
+                    return
+                step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -body, curses.KEY_NPAGE: body}.get(k)
+                if step and rows:
+                    sel = max(0, min(len(rows) - 1, sel + step))
+                    chosen = rows[sel]
+                elif k in ENTER and rows:
+                    chosen = rows[sel]
+                    self.page(f"{chosen[1]} · {chosen[2]}", wrap(chosen[3], max(20, w - 6)))
+                    self.scr.timeout(1000)
+        finally:
+            self.scr.redrawwin()
+            self.scr.timeout(TICK)
+
     def ledger_view(self, word=""):
         """The ledger as a table: every piece of work with its result; Enter opens one in full. Live."""
+        if not self.cfg["workflow"]["experiments"]:
+            return self.notes_view(word)
         from .state import last_eval, outcome, result_text, summary
         sc, sel_id, sel = self.sc, None, 0
         colors = {"accepted": 2, "promising": 2, "passing": 2, "handed-off": 6, "registered": 6, "rejected": 1}
@@ -2837,7 +2908,7 @@ class Console:
         rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
         if not self.dlg.table(f"Start {len(roster)} agent{'s' if len(roster) > 1 else ''}", f"Each agent runs its own CLI in its own window of tmux "
                               f"session {tmux_session_for(ROOT)}, as you: with your login of that CLI, or an API key. "
-                              ("They pick up" if real == len(rows) else f"{real} of them run a model; they pick up") + " where they left off.",
+                              + ("They pick up" if real == len(rows) else f"{real} of them run a model; they pick up") + " where they left off.",
                               [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SIGN-IN", 0)], rows,
                               "An interactive session may stop to ask you something: answer in its window "
                               "(Enter on the agent shows it)." if interactive else "", "start"):
@@ -3577,7 +3648,9 @@ class Console:
             add("takeover", "who takes over for whom when a login is used up: see and change the order", lambda a: self.takeover())
             add("accounts", "your logins: add a second account, see its quota, choose who uses it",
                 lambda a: self.accounts_view())
-        add("ledger", f"every {'task' if self.unit() == 'task' else 'experiment'} so far: who, what, result",
+        plain = not self.cfg.get("workflow", {}).get("experiments", True)
+        add("ledger", "what the agents wrote down: notes, messages, ideas; add a word to search" if plain
+            else f"every {'task' if self.unit() == 'task' else 'experiment'} so far: who, what, result",
             self.ledger_view, "show", "[word]")
         add("open", "an agent's view, or a change waiting for a decision", self.bar_open, "show", "<agent or change>")
         add("lead", "change who decides (or name the new lead)", lambda a: self.take_lead(a) if a in self.team()

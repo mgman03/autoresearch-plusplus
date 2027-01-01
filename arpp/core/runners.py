@@ -545,6 +545,15 @@ def back_at(cfg, name):
     return min(ends) if ends and all(ends) else None
 
 
+def switched_off(cfg, name):
+    """Every login the agent may use is turned off in /usage: it can't start a session until one is on."""
+    try:
+        off = turned_off()
+        return bool(off) and not has_key(cfg, name) and all(label(cfg, c) in off for c in launched(cfg, name))
+    except Exception:                          # a runtime that isn't defined: nothing to say
+        return False
+
+
 def cmd_pick(args, cfg):
     """Print the number of the choice to run (0: the agent's own runtime); waits while none has quota left."""
     import sys
@@ -580,7 +589,7 @@ def cmd_pick(args, cfg):
         wait = min(until, default=time.time() + BLOCK) - time.time()
         if not told:
             print(f"arpp: every subscription {name} may use is used up; the first is back in {usage.until(time.time() + wait)}"
-                  if until else f"arpp: no login {name} may use is on: turn one on with /usage in the console",
+                  if until else f"arpp: requested model unavailable: every login {name} may use is off (/usage in the console)",
                   file=sys.stderr, flush=True)
             told = True
         with idle(name):

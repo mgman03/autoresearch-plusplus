@@ -7,7 +7,7 @@ from ..changes import change_summary, model_summary
 from ..ledger import append, events_since, locked, require_init, size, verify_chain
 from ..paths import STATE
 from ..reports import brief_md, build_changes, build_status, experiment_md
-from ..search import Index, corpus, match_label, norm_area, ranked, similar_areas, snippet
+from ..search import Index, corpus, match_label, mentions, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay, result_text, summary
 from ..permissions import require_agent
 from ..util import Fail, iso, name_key, slug
@@ -170,6 +170,13 @@ def cmd_search(args, cfg):
     keep = search_filter(cfg, args)
     limit = args.limit or (30 if args.wide else 10)
     text = " ".join(args.query)
+    named = [d for d in mentions(idx.docs, text) if keep(d)]
+    if named:                                  # asked by name: exactly what names it, in full enough to use
+        for d in named[:limit]:
+            print(f"{d['id']} {d['agent']}\n      {snippet(d, text, 600)}")
+        if len(named) > limit:
+            print(f"… {len(named) - limit} more (--limit N)")
+        return
     if text.strip():
         floor = cfg["search"]["semantic_min"] - (0.08 if args.wide else 0.0)
         hits = ranked(cfg, idx, args.query, keep, semantic_min=floor)

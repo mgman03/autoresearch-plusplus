@@ -52,8 +52,9 @@ arpp
 ```
 
 `arpp` opens your projects. Press **n** for a new one: a few questions (where the code is, the
-goal, how a change is checked, the team), then its console. Add a few tasks with **t**, start
-the agents with **s**, and the box at the top tells you what needs you next.
+goal, how a change is checked, the team), then its console. Add a few tasks with **t**. The box at
+the top always tells you what comes next, and **n** does it: start the agents, or look at a
+finished change. **/** lists everything else.
 
 Want to look first? `examples/markdown` is a ready project (agents implement a Markdown
 renderer from its spec); pick the `manual` runtime to try everything for free.
@@ -100,8 +101,26 @@ renderer from its spec); pick the `manual` runtime to try everything for free.
 4. **A reviewer approves it** (if no reviewer can, the lead reviews it itself).
 5. **The lead accepts it** as the next version, merged onto whatever was accepted meanwhile.
 
-Each agent is its own CLI session in a tmux window, as you. With *fresh sessions* (recommended)
-every task starts a new one, so context stays small and nothing waits for input.
+Each agent has its own tmux window and runs its CLI as you. Every session starts fresh, so context
+stays small and nothing waits for input; what an agent needs to know is in the ledger.
+
+## Subscriptions and cost
+
+- **See what is left.** USAGE shows a meter per login (5-hour window and week), and the running cost in
+  dollars for agents that use an API key.
+- **Someone takes over.** When a login is used up, the agent goes on with the next one you allowed, and
+  returns after the reset. `/takeover` shows and changes who stands in for whom.
+- **You stay in charge.** `/usage` turns a login off: no agent uses it or switches to it, and an agent with
+  nothing else left shows *requested model unavailable*. `/accounts` adds a second login.
+
+## Watch and work together
+
+- **Watch in a browser:** `/share` gives you a link to a read-only page with the score, team, ledger and
+  feed, also on a phone. Nobody has to install anything; each person signs in with a one-time code.
+- **Work together:** `/invite` gives you a short code like `4K7-QM2`; they run `arpp connect 4K7-QM2` and see the
+  same console. Choose the same network or a link that works from anywhere (through Cloudflare), and a level:
+  *watch*, *contribute* (tasks, messages and agents of their own, on their sign-in) or *manage* (also decides
+  work). Starting and stopping your agents stays yours.
 
 ## Two kinds of projects
 
@@ -110,6 +129,9 @@ every task starts a new one, so context stays small and nothing waits for input.
 | **tasks** | a task from a backlog | its tests pass and a reviewer approves | [`examples/markdown`](examples/markdown) |
 | **research** | an experiment with a hypothesis | it beats the accepted version on test cases, and holds on held-out ones | [`examples/tsp`](examples/tsp) |
 
+A research project can also go without experiments (`[workflow] experiments = false`): the agents then follow
+your own instructions and share what they find as notes, and `/ledger` shows those.
+
 ## Keys
 
 | Key | | Key | |
@@ -117,16 +139,14 @@ every task starts a new one, so context stays small and nothing waits for input.
 | **n** | do what the top box says | **t** | tasks: add, look at, delete |
 | **Enter** | open finished work or an agent | **s** / **x** | start / stop the selected agent (**m**: multiple agents) |
 | **f** | the whole feed | **l** | choose the lead (it decides while it runs, otherwise you do) |
-| **/** | more: add an agent, message everyone, change the lead | **?** | help |
+| **/** | every command by name: `/ledger`, `/progress`, `/usage`, `/share`, … | **?** | help |
 
 **Esc** always goes back one step.
 
 ## More
 
-- **Other people and machines:** type `invite` in the console's command bar (or `arpp invite NAME --level
-  watch|contribute|manage`). You get a short code like `4K7-QM2`; they run `arpp connect 4K7-QM2` (it finds
-  your computer on the same network; `--link` lets them join from anywhere) and see the same console. *Contribute* adds tasks, messages and
-  agents of their own (on their machine, their sign-in); *manage* also decides work. Starting and stopping stays yours.
+- **The ledger:** `/ledger` lists what was done and written down, `/ledger beam` only what mentions it.
+  Agents use `arpp search`, by meaning or by exact name, before they start on something.
 - **Sub-teams and sub-agents:** `add sub-team` in the command bar (a few agents, one focus, one of them leads
   it); **+** in an agent's view adds a sub-agent under it.
 - **The command bar:** `/` or just start typing: every action by name, with completion (Tab) of agent names.

@@ -191,6 +191,23 @@ class LastModel(unittest.TestCase):
             self.assertNotIn(unit, names)                 # adding one happens in the list
             self.assertEqual(sorted(m[0].split(" [")[0].split(" <")[0] for m in c.bar_matches("")), sorted(names))
 
+    def test_search_by_name_finds_exactly_that_name(self):
+        from arpp.core.search import mentions
+        docs = [{"ts": str(k), "fields": {"text": t}} for k, t in enumerate(
+            ("scored_0283 then scored_0398", "scored_0520: 0 saved", "0520 again, mixes tried", "10520 steps"))]
+        self.assertEqual([d["ts"] for d in mentions(docs, "scored_0520")], ["2", "1"])
+        self.assertEqual(mentions(docs, "shared helpers"), [])
+
+    def test_the_ledger_shows_notes_when_there_are_no_experiments(self):
+        from unittest import mock
+        from arpp.core import tui
+        c = object.__new__(tui.Console)
+        c.data = mock.Mock(s={"ideas": {1: {"ts": "3", "agent": "b", "text": "fewer helpers", "why": "", "n": 1}}, "messages": [
+            {"kind": "msg", "ts": "1", "agent": "a", "text": "scored_0520 tried", "note": True},
+            {"kind": "msg", "ts": "2", "agent": "a", "to": "b", "text": "yours"}, {"kind": "review", "ts": "4", "agent": "a", "text": "x"}]})
+        self.assertEqual([r[2] for r in c.note_rows()], ["idea", "b", "note"])
+        self.assertEqual(len(c.note_rows("0520")), 1)
+
     def test_a_login_that_is_off_is_never_picked(self):
         import argparse, contextlib, io, tempfile
         from unittest import mock
@@ -214,6 +231,17 @@ class LastModel(unittest.TestCase):
             self.assertEqual(pick(), ("0", "second"))
             runners.turn_off({"claude-second"})
             self.assertEqual(pick(), ("1", "first"))
+            self.assertFalse(runners.switched_off(cfg, "a"))
+            runners.turn_off({"claude-first", "claude-second", "codex"})
+            self.assertTrue(runners.switched_off(cfg, "a"))    # the console says so instead of "waiting for work"
+            from arpp.core import tui
+            c = object.__new__(tui.Console)
+            c.cfg, c.data = cfg, mock.Mock(s={"stalled": {}, "experiments": {}})
+            c.caps = lambda name: set()
+            with mock.patch.object(tui, "idle_since", lambda name: 1.0):
+                self.assertIn("requested model unavailable", c.team_status("a", True, False)[0])
+                runners.turn_off(set())
+                self.assertIn("waiting for work", c.team_status("a", True, False)[0])
 
 
 class DialogFlows(unittest.TestCase):

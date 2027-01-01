@@ -98,6 +98,19 @@ def semantic_text(d):
                                             f["change"], f["lesson"], f["tags"]) if x))
 
 
+def mentions(docs, query):
+    """What names the same thing as the query: a word with three or more digits in it (scored_0230, also as 0230).
+    Newest first. Ranking by meaning can't tell scored_0230 from scored_0283."""
+    names = [n for n in re.findall(r"\w*\d{3,}\w*", query)]
+    if not names:
+        return []
+    short = [re.search(r"\d{3,}$", n) for n in names]
+    found = [re.compile(r"(?<![A-Za-z0-9])(?:" + re.escape(n) + (f"|{m[0]}" if m and len(m[0]) > 3 else "") + r")(?![A-Za-z0-9])")
+             for n, m in zip(names, short)]
+    hits = [d for d in docs if all(f.search(" ".join(str(v) for v in d["fields"].values() if v)) for f in found)]
+    return sorted(hits, key=lambda d: d["ts"], reverse=True)
+
+
 def snippet(doc, text, width=110):
     terms = set(tokens(text))
     best, best_hits = "", -1

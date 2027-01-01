@@ -154,7 +154,7 @@ Before each session `launch --loop` picks the first one with quota left, so an a
 runtime once that has reset; when all are used up it waits for the first reset. The console's USAGE shows
 a meter per login (Claude, Codex and Antigravity report theirs) and TEAM marks who runs on a stand-in.
 `/usage` in the console turns a login on or off: agents never use or switch to one that is off (kept in
-`~/.arpp/logins-off.json`, for all projects). `/accounts` adds a second login and sets who may use it.
+`~/.arpp/logins-off.json`, for all projects). An agent whose logins are all off shows "requested model unavailable". `/accounts` adds a second login and sets who may use it.
 `/takeover` shows every agent's order on one screen (what runs now, what is off or used up) and changes it: add,
 remove, reorder, or copy the stand-ins to other agents. From a shell,
 `arpp login claude second` adds a second account under the name `second` (also for `codex`): it is kept in
@@ -547,7 +547,8 @@ arpp show local-search       # an area on one page: what got in, failed attempts
 arpp show                    # all work, and every area and tag in use (the names to reuse)
 ```
 
-The two rankings (TF-IDF over words, and embedding similarity) are fused by reciprocal rank.
+A query with a name that has a number in it (`scored_0230`) gives exactly the entries that mention it, newest first.
+For the rest, the two rankings (TF-IDF over words, and embedding similarity) are fused by reciprocal rank.
 Embeddings are configured in `[search] embed`: the default runs `core/embed.py` through `uv`,
 which installs its dependencies in an isolated environment on first use, keeps the model
 loaded in a small background process and caches vectors in `.arpp/`. Any command that reads a
@@ -601,6 +602,7 @@ agent shows its model and score, what it did lately and its terminal, live (`x`/
 start it, `L` makes it the lead, `d` removes it from the team). `t` opens the tasks (research:
 ideas): add with `a`, delete with `d`, Enter for details; tasks that failed twice show as stuck.
 `/ledger` lists all work with its result, newest first (`/ledger beam` only what mentions it); Enter opens an entry.
+Without experiments (`[workflow] experiments = false`) it lists the notes, messages and ideas instead.
 `s`/`x` start and stop the agents, `f` shows the whole feed, `/` has the rest (add an agent
 here or on another machine, message everyone, change the lead, succession),
 `?` explains the screen, Esc leaves. `/progress` has the details: work by stage, what each version changed and gained, what waits.
