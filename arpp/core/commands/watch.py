@@ -95,8 +95,8 @@ def describe(ev, p, full=False):
     if k == "rollback":
         return "↺", 31, p(f"ROLLED BACK to {ev['version']}: {clip(ev.get('reason'), 60)}", 31, 1)
     if k == "msg":
-        to = ev.get("to") or "all"
-        return "✉", 2, f"to {to}: {clip(ev.get('text'), 80)}"
+        to = "note" if ev.get("note") else f"to {ev.get('to') or 'all'}"
+        return "✉", 2, f"{to}: {clip(ev.get('text'), 80)}"
     if k == "idea":
         if ev.get("backlog"):
             extra = "".join(f", {x}" for x in (ev.get("size") if ev.get("size") not in (None, "normal") else None,

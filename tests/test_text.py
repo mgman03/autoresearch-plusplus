@@ -253,6 +253,33 @@ class DialogFlows(unittest.TestCase):
                                   "back one, or add them to NOT_A_FLOW with the reason")
 
 
+class Takeover(unittest.TestCase):
+    """/takeover: the order of logins an agent uses, as it is changed and written back"""
+    CFG = {"runtimes": {"claude-once": "claude -p {prompt_q}", "codex-once": "codex exec {prompt_q}", "claude": "claude {prompt_q}",
+                        "or-once": "codex exec -c model_provider=arpp_openrouter {prompt_q}"}, "usage": {"switch_at": 95},
+           "agents": [{"name": "a", "runtime": "claude-once", "account": "second", "model": "sonnet", "fallback": [
+                           {"runtime": "claude-once", "account": "first", "model": "sonnet"}, "codex-once"]},
+                      {"name": "b", "runtime": "claude-once", "account": "first", "model": "opus"},
+                      {"name": "c", "runtime": "claude"}, {"name": "d", "runtime": "or-once"}]}
+
+    def setUp(self):
+        from arpp.core import takeover
+        self.t = takeover
+
+    def test_an_order_survives_being_written_back(self):
+        a = self.CFG["agents"][0]
+        self.assertEqual(self.t.fields(self.t.order(self.CFG, "a")), {k: a[k] for k in ("runtime", "account", "model", "fallback")})
+        self.assertEqual(self.t.fields(self.t.order(self.CFG, "b"))["fallback"], [])
+
+    def test_copying_keeps_the_first_login_and_the_models(self):
+        got = self.t.copied(self.CFG, self.t.order(self.CFG, "a"), "b")
+        self.assertEqual([(c["runtime"], c["account"], c["model"]) for c in got],
+                         [("claude-once", "first", "opus"), ("claude-once", "second", "opus"), ("codex-once", "", "")])
+
+    def test_who_can_be_replaced(self):
+        self.assertEqual([bool(self.t.why_fixed(self.CFG, n)) for n in "abcd"], [False, False, True, True])
+
+
 if __name__ == "__main__":
     unittest.main()
 

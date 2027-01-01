@@ -39,7 +39,7 @@ DEFAULTS = {
     "budget": {"evals_per_hour": 60, "reserve": 10, "evals_per_experiment": 3},
     "workflow": {"rotate_after_failures": 3, "rotate_after_minutes": 60, "lease_ttl_minutes": 120,
                  "claim_ttl_minutes": 120, "max_open_ideas": 5, "idea_ttl_hours": 72,
-                 "default_role": "researcher", "max_subagents": 3},
+                 "default_role": "researcher", "max_subagents": 3, "experiments": True},
     "review": {"required": False, "min_approvals": 1, "lead_after_minutes": 20},
     "text": {"tidy": True},
     "context": {"eval_rows": 8, "max_read_lines": 0},

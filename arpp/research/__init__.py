@@ -29,6 +29,8 @@ SESSION = ("Start with `arpp next`: it says what needs you (a review, an accept,
            "down ideas you did not get to with `arpp idea`, then end the session: a "
            "fresh one starts automatically with your status, so nothing is lost and your context stays "
            "small.")
+SESSION_PLAIN = ("Start with `arpp next`. Each session takes one piece of work to its end. Then end the session: a fresh one "
+                 "starts automatically, so your context stays small.")
 DEFAULTS = {
     "goal": {"evaluate": "python3 evaluate.py", "timeout_s": 900},
     "metric": {"name": "score", "direction": "maximize", "min_improvement": 0.005,
@@ -82,6 +84,8 @@ def next_start(cfg, s, agent):
     are open and which areas are free."""
     from ..core.reports import area_overview, idea_lines
     from ..core.state import live_claims, open_ideas
+    if not cfg["workflow"]["experiments"]:
+        return f"NEXT for {agent}: " + (" ".join(cfg["goal"].get("next", "").split()) or "follow program.md.")
     base = evaluate(cfg, version_dir(s["accepted"]), cfg["fixtures"]["dev"], cfg["fixtures"]["seeds"])
     sign = 1 if cfg["metric"]["direction"] == "maximize" else -1
     weakest = sorted(base["scores"].items(), key=lambda kv: sign * kv[1])[:3]

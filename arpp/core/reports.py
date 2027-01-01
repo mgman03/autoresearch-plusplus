@@ -213,6 +213,8 @@ def index_md(s, areas, pages):
 # ---------------------------------------------------------------- status and inbox
 
 def rotation_warnings(s, cfg):
+    if not cfg["workflow"]["experiments"]:
+        return []
     w, out, by_area = cfg["workflow"], [], {}
     for e in sorted(s["experiments"].values(), key=lambda e: e["ts"]):
         by_area.setdefault((e["agent"], e["area"]), []).append(e)
@@ -248,8 +250,23 @@ def total_line(cfg):
             + (f"; last {ago(last['ts'])}: {last['gain']:,} on {last['what']} by {last['by']})" if last else ")")]
 
 
+def plain_status(cfg, s, me):
+    """An agent's status in a project that runs no experiments now ([workflow] experiments = false): the goal, who
+    is there, the newest ideas and its messages. Every line is paid for again on each later turn."""
+    fresh = sorted(open_ideas(s, cfg).values(), key=lambda i: i["ts"], reverse=True)[:5]
+    unread = inbox_lines(s, me, cfg=cfg)
+    L = ["# Status", "", cfg["goal"]["statement"].strip(), "", *total_line(cfg),
+         f"- Lead: {lease_holder(s, cfg) or 'nobody'}",
+         "- Team: " + ", ".join(a for a, info in sorted(s["agents"].items()) if not info["retired"]),
+         "", "Newest ideas (`arpp search \"<phrase>\"` finds the rest):", *(idea_lines(fresh) or ["- none yet"]),
+         "", f"## Unread for {me} ({len(unread)}; now marked read)", "", *([f"- {x}" for x in unread[-UNREAD_SHOWN:]] or ["- nothing new"])]
+    return "\n".join(L) + "\n"
+
+
 def build_status(cfg, s, me=None):
     lead = is_lead(cfg, s, me)
+    if me in s["agents"] and not cfg["workflow"]["experiments"]:
+        return plain_status(cfg, s, me)
     acc = s["versions"][s["accepted"]]
     prof = profile.get(cfg)
     used = sum(1 for e in s["evals"] if parse_iso(e["ts"]) > now() - dt.timedelta(hours=1))
@@ -304,7 +321,7 @@ def build_status(cfg, s, me=None):
     L += ["", "## Recent decisions", ""]
     L += [f"- {d['ts']} {d['agent']}: {decision_text(d)}" for d in s["decisions"][-(10 if lead else 5):]] \
         or ["- none yet"]
-    warn = rotation_warnings(s, cfg)
+    warn = [x for x in rotation_warnings(s, cfg) if lead or x.startswith(f"{me}:")]      # an agent: only its own
     if warn:
         L += ["", "## Rotate", ""] + [f"- {x}" for x in warn]
     if me in s["agents"]:
@@ -386,8 +403,8 @@ def notices(cfg, s, agent):
         return []
     out = []
     cursor = s["cursors"].get(agent, -1)
-    unread = [m for m in s["messages"] if m["agent"] != agent and m["seq"] > cursor and (not m.get("to") or m["to"] == agent)]
-    unread += [d for d in s["decisions"] if d["agent"] != agent and d["seq"] > cursor]
+    unread = [m for m in s["messages"] if m["seq"] > cursor and for_agent(m, agent)]
+    unread += [d for d in s["decisions"] if d["seq"] > cursor and concerns(s, d, agent)]
     if unread:
         kinds = Counter({"handoff": "handoff", "review": "review"}.get(m["kind"], "decision" if m["kind"] in
                         ("accept", "reject", "rollback") else "message") for m in unread)
@@ -409,11 +426,21 @@ def notices(cfg, s, agent):
     return out
 
 
+def for_agent(m, agent):
+    """Is this message sent to the agent? Notes are in the ledger for everyone, but sent to nobody."""
+    return m["agent"] != agent and not m.get("note") and (not m.get("to") or m["to"] == agent)
+
+
+def concerns(s, d, agent):
+    """Is this decision news for the agent? A new accepted version is for everyone, a rejection only for its author."""
+    return d["agent"] != agent and (d["kind"] != "reject" or (s["experiments"].get(d.get("exp")) or {}).get("agent") == agent)
+
+
 def inbox_lines(s, agent, show_all=False, cfg=None):
     cursor = s["cursors"].get(agent, -1)
     out = []
     for m in s["messages"]:
-        if m["agent"] == agent or (m.get("to") and m["to"] != agent):
+        if not for_agent(m, agent):
             continue
         if not show_all and m["seq"] <= cursor:
             continue
@@ -427,7 +454,7 @@ def inbox_lines(s, agent, show_all=False, cfg=None):
                 wait = " (needs a review first; `arpp next` offers it once approved)"
         out.append(f"{m['ts']}  {m['agent']} -> {tag}{ref}: {m['text']}{wait}")
     for d in s["decisions"]:
-        if d["agent"] != agent and (show_all or d["seq"] > cursor):
+        if concerns(s, d, agent) and (show_all or d["seq"] > cursor):
             hint = " (new work starts from it)" if d["kind"] in ("accept", "rollback") else ""
             out.append(f"{d['ts']}  {d['agent']} {decision_text(d)}{hint}")
     return sorted(out)

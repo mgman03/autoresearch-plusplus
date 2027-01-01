@@ -183,7 +183,7 @@ def transfer_lead(s, cfg, by, to, why=""):
     if "accept" in caps_of(s, cfg, to):
         append("lease", by, holder=to)
         append("msg", by, to=to, text=f"you are the lead now: you hold the lease (accept/rollback/holdout){note}")
-        append("msg", by, text=f"{to} is the lead now{note}; hand off to {to}")
+        append("msg", by, note=True, text=f"{to} is the lead now{note}; hand off to {to}")
         return
     role = lead_role(s, cfg)
     append("assign", by, target=to, role=role)
@@ -191,7 +191,7 @@ def transfer_lead(s, cfg, by, to, why=""):
         append("assign", by, target=old, role=t["role"])
     append("lease", by, holder=to)
     append("msg", by, to=to, text=f"you are now '{role}' and the lead (read roles/{role}.md){note}")
-    append("msg", by, text=f"{to} is the lead now{note}; hand off to {to}")
+    append("msg", by, note=True, text=f"{to} is the lead now{note}; hand off to {to}")
     print(f"{to} is now '{role}' and the lead" + (f"; {old} is now '{t['role']}'" if old and old != to else ""))
 
 

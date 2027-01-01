@@ -11,7 +11,7 @@ goes wrong in a command (or the server going away) ends it; it says what happene
 Who leads next: when the lead stops (its runtime keeps failing, `arpp stalled`; or it has done
 nothing for [workflow] lease_ttl_minutes), the agent with the best-scoring model that runs takes
 over (state.default_order). Agents that run nothing never do. `arpp handover NAME` makes an agent
-the lead by hand. Every change of lead and every stall is broadcast to all agents.
+the lead by hand. Every change of lead and every stall is noted in the ledger.
 
 Manual mode: when `launch --loop` sees an agent fail several sessions in a row (each under
 20 s: not logged in, a usage limit, a crash), it runs `arpp stalled`: recorded in the ledger
@@ -74,8 +74,8 @@ def run(*argv):
 
 
 def broadcast(by, text):
-    """A message to every agent, so nobody hands off to a lead that is gone."""
-    append("msg", by, text=text)
+    """A note about the team for the ledger and the feed. Not sent to the agents: each would start a session for it."""
+    append("msg", by, note=True, text=text)
 
 
 def as_human(kind, **data):

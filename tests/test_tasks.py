@@ -263,7 +263,10 @@ class Tasks(unittest.TestCase):
         out = self.console("lead", "stalled", "--fails", "3", "--idle", "1")
         self.assertIn("alice (the best model still running) is the lead now", out)
         self.assertIn("lease holder: alice", self.arpp("bob", "lease", "show"))
-        self.assertIn("alice is the lead now (lead's runtime keeps failing); hand off to alice", self.arpp("bob", "status"))
+        status = self.arpp("bob", "status")                     # it says who leads; nobody is sent a message about it
+        self.assertIn("Lease holder: alice", status)
+        self.assertNotIn("alice is the lead now", status)
+        self.assertIn("alice is the lead now (lead's runtime keeps failing); hand off to alice", self.arpp("bob", "search", "runtime keeps failing"))
         board = self.console("lead", "console", keys="q\n")
         self.assertIn("alice     lead       idle", board)                    # roles swapped with the old lead
         feed = self.arpp("lead", "watch", "--no-follow")
@@ -277,7 +280,7 @@ class Tasks(unittest.TestCase):
         self.assertNotIn("lead now", self.arpp("bob", "next", "--wait", "0"))   # bob's model is weaker: not him
         out = self.arpp("alice", "next", "--wait", "0")
         self.assertIn("you are the best model to take over, so you are the lead now", out)
-        self.assertIn("alice is the lead now", self.arpp("bob", "status"))
+        self.assertIn("Lease holder: alice", self.arpp("bob", "status"))
 
     def test_new_sets_a_project_up_from_a_few_answers(self):
         d = self.dir / "fresh"

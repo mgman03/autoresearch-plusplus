@@ -372,8 +372,11 @@ def used_up(tool, account, at, refresh=False):
     now = time.time()
     block = (saved(key(tool, account) + "-limit") or {}).get("until", 0)
     until = [block] if block > now else []
+    now_used = reading(tool, account, refresh) or {}
+    if (now_used.get("usd") or {}).get("limit"):       # a budget in dollars is there to be spent: until it is gone
+        at = 100
     for name in ("short", "day", "week"):
-        pct, reset = ((reading(tool, account, refresh) or {}).get(name) or (0, None))
+        pct, reset = (now_used.get(name) or (0, None))
         if pct >= at and (reset is None or reset > now):
             until.append(reset or now + BLOCK)
     return max(until, default=None)

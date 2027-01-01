@@ -154,7 +154,9 @@ Before each session `launch --loop` picks the first one with quota left, so an a
 runtime once that has reset; when all are used up it waits for the first reset. The console's USAGE shows
 a meter per login (Claude, Codex and Antigravity report theirs) and TEAM marks who runs on a stand-in.
 `/usage` in the console turns a login on or off: agents never use or switch to one that is off (kept in
-`~/.arpp/logins-off.json`, for all projects). `/accounts` adds a second login and sets who may use it. From a shell,
+`~/.arpp/logins-off.json`, for all projects). `/accounts` adds a second login and sets who may use it.
+`/takeover` shows every agent's order on one screen (what runs now, what is off or used up) and changes it: add,
+remove, reorder, or copy the stand-ins to other agents. From a shell,
 `arpp login claude second` adds a second account under the name `second` (also for `codex`): it is kept in
 `~/.arpp/accounts/`, apart from your normal login, so both stay logged in.
 A runtime without `account` uses your normal login, so a `/login` in Claude Code changes it for the agents too.
@@ -433,6 +435,7 @@ lead_after_minutes = 20    # nobody reviewed it this long (or nobody can): the l
 [workflow]
 max_subagents = 3
 auto_combine = true        # research: re-check open results on top of every new version
+experiments = true         # research; false: no experiments now, agents get only [goal] next, messages and ideas
 [roles.researcher]
 evals_per_hour = 15
 
@@ -903,7 +906,7 @@ git --git-dir .arpp/history.git diff v1 exp/alice-2opt
 | `status [--full]` | — | the overview the first time, then only what changed; your unread messages |
 | `show [<id\|area\|page>] [--stat\|--diff]` | — | one thing in full, or a piece of work's change: summary, or summary and diff |
 | `search "<phrase>" ...` | — | ranked search over work, lessons, reviews, messages and ideas |
-| `post "<text>" [--to agent]` | — | message everyone, or one agent |
+| `post "<text>" [--to agent]` | — | with --to: a message (one agent, several `a,b`, or a role); without: a note in the ledger, sent to nobody (from a person: to everyone) |
 | `idea "<one line>" --area <a> [--why]` · `idea --drop <n>` | — | write an idea down for anyone to take up |
 | `handoff <id> --to <agent> "<note>"` | handoff | pass checked work to the lead (sub-agents: to their parent) |
 | `reject <id> "<reason>" --lesson "<line>"` | author / lead | close failed work |

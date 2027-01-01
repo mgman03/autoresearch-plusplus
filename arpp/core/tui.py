@@ -2089,6 +2089,11 @@ class Console:
         self.say("no login is on: the agents wait" if not on else
                  "saved: counts from each agent's next session; one that is running finishes first", 2 if on else 3)
 
+    def takeover(self):
+        """/takeover: every agent's order of logins on one screen."""
+        from .takeover import view
+        view(self)
+
     def usage_rows(self):
         """[[(text, attr)]]: one row per CLI the team uses (its subscription meters), one for API keys."""
         from . import usage
@@ -2174,7 +2179,7 @@ class Console:
                 row.insert(1, (f"${spent:.2f} spent in total · ", curses.color_pair(3) | curses.A_BOLD))
             rows.append(row)
         if tools and self.level is None:
-            rows.append([("/usage turns a login on or off", curses.color_pair(DIM_PAIR))])
+            rows.append([("/usage turns a login on or off · /takeover: who takes over for whom", curses.color_pair(DIM_PAIR))])
         self._usage = rows
         return rows
 
@@ -2572,9 +2577,8 @@ class Console:
                     head.append(row("sign-in", "✗ " + re.sub(r"^account '.*?' ", "", login_text), "bad",
                                     "starting it offers the login"))
             head.append(row("CLI", f"{tool or 'none'}", "bold", f"runtime {runtime or '?'} in arpp.toml"))
-            kind = how
-            head.append(row("session", kind, "", "" if kind != SESSION["interactive"] else
-                            f"it may stop to ask you something: tmux attach -t {target}"))
+            if how == SESSION["interactive"]:           # a fresh session per task is the rule: nothing to say
+                head.append(row("session", how, "", f"it may stop to ask you something: tmux attach -t {target}"))
             if command:
                 head.append(row("command", command.replace("{prompt_q}", "<its prompt>"), "dim"))
             work = [e["id"] for e in s["experiments"].values() if e["agent"] == name and e["status"] not in CLOSED]
@@ -2784,10 +2788,18 @@ class Console:
         if msg:
             self.act("post", "--as", self.me or self.holder(), "post", msg)
 
+    def roster(self):
+        """The agents of arpp.toml that are in the team now (an entry can stay after its agent left)."""
+        known = (self.data.s or {}).get("agents", {})
+        return [a["name"] for a in self.cfg["agents"] if a["name"] in known and not known[a["name"]]["retired"]]
+
+    def stopped_agents(self):
+        return [n for n in self.roster() if agent_window(n) not in self.data.windows]
+
     def many_agents(self):
         """m: start or stop several at once; asks which of the two only when both are possible."""
         up = [n for n in self.team() if agent_window(n) in self.data.windows]
-        down = [a["name"] for a in self.cfg["agents"] if agent_window(a["name"]) not in self.data.windows]
+        down = self.stopped_agents()
         what = "start" if not up else "stop" if not down else self.dlg.choose("Several agents at once", [
             ("start", "Start agents", f"{len(down)} stopped"), ("stop", "Stop agents", f"{len(up)} running")], filter_=False)
         if what == "start":
@@ -2797,9 +2809,7 @@ class Console:
 
     def start_agents(self):
         from .paths import ROOT, tmux_session_for
-        roster = [a["name"] for a in self.cfg["agents"] if agent_window(a["name"]) not in self.data.windows
-                  and a["name"] in (self.data.s or {}).get("agents", {})
-                  and not self.data.s["agents"][a["name"]]["retired"]]
+        roster = self.stopped_agents()
         if not roster:
             self.say("every agent here is already running (m stops them)" if self.cfg["agents"] else
                      "nobody to start: / adds an agent", 1)
@@ -2808,31 +2818,27 @@ class Console:
             roster = self.pick_agents("Which agents start?", roster, "start")
             if not roster:
                 return
-        rows, interactive = [], False
+        rows, real, interactive = [], 0, False
         for n in roster:
             cfg = runners.as_next(self.cfg, n)     # what it starts with: a stand-in if its own is used up
             _, model, command, how = runtime_of(cfg, n)
             tool = clis.tool_of(command)
             ok, text = clis.check_agent(cfg, n)
-            if tool in NOTHING:
-                session, login = "runs nothing", ("—", BOX_DIM)
-            elif how == SESSION["fresh"]:
-                session, login = "fresh session per task", None
-            else:
-                session, login, interactive = "one interactive session", None, True
-            if login is None:
+            login = ("runs nothing", BOX_DIM)
+            if tool not in NOTHING:
+                real += 1
+                interactive |= how == SESSION["interactive"]
                 login = (("✓ " if ok else "✗ " if ok is False else "? ") + text.replace("Logged in using ", "")
                          .replace("logged in (", "").rstrip(")"), BOX_OK if ok else BOX_BAD if ok is False else BOX_DIM)
             from .models import cost_text
             rows.append([(n, BOX_ACC), (self.data.s["agents"].get(n, {}).get("role", "?"), BOX_DIM),
                          (runtime_label(cfg, n), 0), (cost_text(model) or "—", BOX_DIM),
-                         (session, BOX_DIM), login])
+                         login])
         rows.sort(key=lambda r: r[4][0] == "runs nothing")       # the ones that run a model first
-        n_real = sum(1 for r in rows if r[4][0] != "runs nothing")
         if not self.dlg.table(f"Start {len(roster)} agent{'s' if len(roster) > 1 else ''}", f"Each agent runs its own CLI in its own window of tmux "
                               f"session {tmux_session_for(ROOT)}, as you: with your login of that CLI, or an API key. "
-                              f"{n_real} of them run a model; they pick up where they left off.",
-                              [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SESSION", 0), ("SIGN-IN", 0)], rows,
+                              ("They pick up" if real == len(rows) else f"{real} of them run a model; they pick up") + " where they left off.",
+                              [("AGENT", 0), ("ROLE", 0), ("MODEL", 0), ("COST", 0), ("SIGN-IN", 0)], rows,
                               "An interactive session may stop to ask you something: answer in its window "
                               "(Enter on the agent shows it)." if interactive else "", "start"):
             return
@@ -2999,8 +3005,7 @@ class Console:
         self.data.slow_refresh(force=True)
 
     def add_agent(self, team=False):
-        """Name → role → CLI → model → sign-in → session style. Esc goes back one step (from the first, it
-        cancels). The session style comes last, and only when the CLI has both kinds of runtime.
+        """Name → role → CLI → model → sign-in. Esc goes back one step (from the first, it cancels).
         team=True: a sub-team instead: its name, how many, its focus, then the same steps for all of them."""
         roles = self.cfg["roles"]
 
@@ -3053,8 +3058,7 @@ class Console:
             st["tool"] = self.dlg.choose(f"Which CLI runs {st['name']}", [
                 (n, n if n != "nothing" else "manual", labels.get(n, n)) for n in tools], filter_=False,
                 start=st.get("tool") or "claude",
-                help_=f"{st['name']} runs it in its own tmux window. Next: the model, how it signs in, and how its "
-                      f"sessions run.")
+                help_=f"{st['name']} runs it in its own tmux window. Next: the model, and how it signs in.")
             return bool(st["tool"]) or None
 
         def ask_model(st):
@@ -3074,20 +3078,10 @@ class Console:
             st["auth"] = self.choose_auth(st["name"], tool(st), st.get("auth", "login"))
             return bool(st["auth"]) or None
 
-        def ask_session(st):
-            options = runtimes_of(tool(st))
-            if len(options) == 1:
-                st["runtime"] = options[0][0]
-                return "skip"
-            text = {"fresh": ("A fresh session per task", "recommended"), "interactive": ("One long session", "")}
-            st["runtime"] = self.dlg.choose(f"How {st['name']}'s sessions run", [
-                (r, *text.get(kind, (r, kind))) for r, kind in sorted(options, key=lambda o: o[1] != "fresh")],
-                filter_=False, start=st.get("runtime"),
-                help_="Fresh: each task gets a new session, which ends when the task is done; the next one starts "
-                      "by itself. Its context stays small and it never waits for you.\n"
-                      "One long session: keeps everything in one conversation, and may stop to ask you something "
-                      "in its window.")
-            return bool(st["runtime"]) or None
+        def pick_runtime(st):
+            """A fresh session per task, without asking; one long session only for a CLI that has nothing else."""
+            st["runtime"] = min(runtimes_of(tool(st)), key=lambda o: o[1] != "fresh")[0]
+            return "skip"
         taken = set((self.data.s or {}).get("agents", {})) | {x["name"] for x in self.cfg["agents"]}
 
         def ask_team(st):
@@ -3113,7 +3107,7 @@ class Console:
                                         "work about it. Empty: no particular focus.")
             return st["focus"] is not None or None
         flow = ([ask_team, ask_count, ask_focus] if team else [ask_how_many, ask_name]) + [
-            ask_role, ask_cli, ask_model, ask_auth, ask_session]
+            ask_role, ask_cli, ask_model, ask_auth, pick_runtime]
         a = steps(*flow)
         if not a:
             return
@@ -3232,7 +3226,7 @@ class Console:
         import tomllib
         from .paths import CONFIG
         text = CONFIG.read_text()
-        m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', text)
+        m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"[^\n]*\n(?:[a-z_]+ = .*\n?)*', text)
         if not m:
             self.say(f"{name} isn't in arpp.toml's team list on this machine", 1)
             return False
@@ -3445,6 +3439,7 @@ class Console:
     def add_own_agent(self):
         """A person adds an agent of their own: it runs on their machine, with their own sign-in."""
         from . import remote
+        from .models import session_kind
         from .paths import ROOT
 
         def ask_name(st):
@@ -3464,7 +3459,8 @@ class Console:
 
         def ask_runtime(st):
             st["runtime"] = self.dlg.choose("What runs it here?", [
-                (r, r, cmd.split()[0]) for r, cmd in self.cfg["runtimes"].items()], start=st.get("runtime"))
+                (r, r, cmd.split()[0]) for r, cmd in self.cfg["runtimes"].items()
+                if session_kind(r, cmd) != "interactive" or f"{r}-once" not in self.cfg["runtimes"]], start=st.get("runtime"))
             return bool(st["runtime"]) or None
         st = steps(ask_name, ask_role, ask_runtime)
         if not st:
@@ -3504,7 +3500,7 @@ class Console:
             return
         tmux_close(tmux_session_for(ROOT), agent_window(name))
         text = CONFIG.read_text()
-        CONFIG.write_text(re.sub(r'\n?\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', "\n",
+        CONFIG.write_text(re.sub(r'\n?\[\[agents\]\]\nname = "' + re.escape(name) + r'"[^\n]*\n(?:[a-z_]+ = .*\n?)*', "\n",
                                  text))
         self.cfg["agents"] = [a for a in self.cfg["agents"] if a["name"] != name]
         self.act(f"remove {name}", "--as", self.holder(), "retire", name)
@@ -3578,6 +3574,7 @@ class Console:
         add("progress", "in detail: work by stage, version history and what each added, what waits", lambda a: self.progress_view())
         if owner:
             add("usage", "turn a login on or off for the agents", lambda a: self.usage_switch())
+            add("takeover", "who takes over for whom when a login is used up: see and change the order", lambda a: self.takeover())
             add("accounts", "your logins: add a second account, see its quota, choose who uses it",
                 lambda a: self.accounts_view())
         add("ledger", f"every {'task' if self.unit() == 'task' else 'experiment'} so far: who, what, result",
@@ -3607,7 +3604,7 @@ class Console:
         import re
         from .paths import CONFIG
         text = CONFIG.read_text()
-        m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"\n(?:[a-z_]+ = .*\n?)*', text)
+        m = re.search(r'\[\[agents\]\]\nname = "' + re.escape(name) + r'"[^\n]*\n(?:[a-z_]+ = .*\n?)*', text)
         CONFIG.write_text(text[:m.end()].rstrip("\n") + "\nteam_lead = true\n" + text[m.end():])
         next(a for a in self.cfg["agents"] if a["name"] == name)["team_lead"] = True
         self.say(f"{name} leads {team} now; its agents learn it at their next session", 2)

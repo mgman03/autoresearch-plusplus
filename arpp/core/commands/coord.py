@@ -1,4 +1,6 @@
 """Working together, whatever the profile: post, idea, handoff, review and reject."""
+import os
+
 from .. import profile
 from ..ledger import append, locked, require_init
 from ..permissions import caps_of, owns, require, require_agent
@@ -147,14 +149,21 @@ def recipients(cfg, s, to, sender):
 
 
 def cmd_post(args, cfg):
+    """A message (--to: one or more agents or roles). An agent's post without --to is a note: it is in the ledger for
+    whoever searches or watches, but is sent to nobody, because each message costs every receiver a new session.
+    Without --to, a person's post still reaches everyone."""
     agent = require_agent(args)
     require_init()
     text, raw = tidy_fields(cfg, {"text": args.text})
+    note = not args.to and bool(os.environ.get("ARPP_TOKEN")) and not agent.startswith("@")
     with locked():
-        to = recipients(cfg, replay(), args.to, agent) if args.to else [None]
+        s = replay()
+        to = list(dict.fromkeys(n for part in args.to.split(",") if part.strip()
+                                for n in recipients(cfg, s, part.strip(), agent))) if args.to else [None]
         for name in to:
-            append("msg", agent, to=name, **text, **({"raw": raw} if raw else {}))
-    print("posted" + (f" to {', '.join(to)}" if args.to else " to everyone"))
+            append("msg", agent, to=name, **text, **({"note": True} if note else {}), **({"raw": raw} if raw else {}))
+    print("posted" + (f" to {', '.join(to)}" if args.to else " as a note: `arpp search` finds it; nobody is sent it (--to "
+                      "<agent>[,<agent>] does that)" if note else " to everyone"))
     if args.to:
         from ..permissions import running_agents
         s = replay()
@@ -183,6 +192,6 @@ def register(add):
     p.add_argument("--area", help="default: the area of your open work, else general")
     p.add_argument("--why", help="the evidence or reasoning behind it")
     p.add_argument("--drop", type=int, metavar="N", help="drop your open idea #N")
-    p = add("post", cmd_post, "message everyone, or --to an agent, a role (e.g. reviewer) or lead")
+    p = add("post", cmd_post, "write a note into the ledger, or message --to an agent, several (a,b), a role or lead")
     p.add_argument("text")
     p.add_argument("--to")

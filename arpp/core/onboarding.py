@@ -41,7 +41,7 @@ def onboarding(cfg, s, name, loop=False):
             f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
             f"when you need it. Your permissions: "
             f"{', '.join(r['can']) or 'read and post only'}.{team} "
-            + (prof.SESSION if loop else "Run `arpp next` and do what it says; when that piece is done, run "
+            + ((prof.SESSION if cfg["workflow"]["experiments"] else getattr(prof, "SESSION_PLAIN", prof.SESSION)) if loop else "Run `arpp next` and do what it says; when that piece is done, run "
                "`arpp next` again (it waits when there is nothing). Keep going like that until the human stops you."))
 
 

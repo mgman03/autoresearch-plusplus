@@ -15,9 +15,8 @@ from pathlib import Path
 from .util import Fail
 
 NAMES = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"]
-RUNTIMES = {"claude-once": "Claude Code, one fresh session per piece of work (recommended)",
-            "codex-once": "Codex, one fresh session per piece of work",
-            "claude": "Claude Code, one long interactive session",
+RUNTIMES = {"claude-once": "Claude Code (recommended)",
+            "codex-once": "Codex",
             "manual": "nothing runs: prints each agent's prompt (try it out for free)"}
 
 BOLD, DIM, ACC, OFF = ("\033[1m", "\033[2m", "\033[38;5;208m", "\033[0m") if sys.stdout.isatty() else ("",) * 4

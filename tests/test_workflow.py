@@ -238,6 +238,9 @@ class Workflow(unittest.TestCase):
             return p.stdout + p.stderr
 
         as_agent(token["bob"], "bob", "post", "hi")
+        self.assertIn("as a note", as_agent(token["bob"], "bob", "post", "zebra finding"))      # in the ledger, sent to nobody
+        self.assertNotIn("zebra", self.arpp("alice", "status"))
+        self.assertIn("zebra", self.arpp("alice", "search", "zebra"))
         self.assertIn("you are bob; you can't act as lead", as_agent(token["bob"], "lead", "post", "x", ok=False))
         self.assertIn("only that session can act as bob", as_agent(None, "bob", "post", "x", ok=False))
         self.assertIn("not valid", as_agent("forged", "bob", "post", "x", ok=False))
