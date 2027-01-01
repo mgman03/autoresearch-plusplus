@@ -6,7 +6,7 @@ from .. import profile
 from ..changes import change_summary, model_summary
 from ..ledger import append, events_since, locked, require_init, size, verify_chain
 from ..paths import STATE
-from ..reports import brief_md, build_changes, build_status, experiment_md
+from ..reports import brief_md, build_changes, build_status, experiment_md, for_agent
 from ..search import Index, corpus, match_label, mentions, norm_area, ranked, similar_areas, snippet
 from ..state import known_areas, known_tags, last_eval, outcome, replay, result_text, summary
 from ..permissions import require_agent
@@ -36,6 +36,31 @@ def seen_marker(agent):
 
 def mark_seen(agent):
     seen_marker(agent).write_text(f"{size()} {iso()}")
+
+
+def told_marker(agent):
+    """The last message of the human this agent was shown in the middle of its work."""
+    return STATE / f"told-{slug(agent)}"
+
+
+def news_from_human(agent):
+    """Messages of the human to this agent that it hasn't been shown yet; they count as shown from now on.
+    Agents read their messages when a session starts, and a session can last an hour. They stay unread, so
+    a session that ends before acting on them doesn't lose them. Cheap while the ledger hasn't grown."""
+    marker, now = told_marker(agent), size()
+    try:
+        checked, told = map(int, marker.read_text().split())
+    except (OSError, ValueError):
+        checked, told = -1, -1
+    if checked == now:
+        return []
+    s = replay()
+    if agent not in s["agents"]:
+        return []
+    after = max(told, s["cursors"].get(agent, -1))
+    new = [m for m in s["messages"] if m["agent"] == "human" and m["seq"] > after and for_agent(m, agent)]
+    marker.write_text(f"{now} {max([after, *(m['seq'] for m in new)])}")
+    return [m["text"] for m in new]
 
 
 def cmd_status(args, cfg):
@@ -144,7 +169,7 @@ def search_filter(cfg, args):
 
     def keep(d):
         e = d["exp"]
-        if args.agent and d["agent"] != args.agent:
+        if args.by and d["agent"] != args.by:
             return False
         if since and d["ts"] < since:
             return False
@@ -184,7 +209,7 @@ def cmd_search(args, cfg):
         hits = [{"doc": d, "words": 0.0, "meaning": None}
                 for d in sorted(idx.docs, key=lambda d: d["ts"], reverse=True) if keep(d)]
     if not hits:
-        filtered = any([args.area, args.status, args.tag, args.fixture, args.agent, args.since])
+        filtered = any([args.area, args.status, args.tag, args.fixture, args.by, args.since])
         print("no matches" + (" (try fewer filters)" if filtered else " (try other phrasings, or --wide)"))
         return
     for h in hits[:limit]:
@@ -226,7 +251,7 @@ def register(add):
     p.add_argument("query", nargs="*", default=[], help="one or more phrasings; results are merged")
     p.add_argument("--wide", action="store_true", help="more, looser results (default limit 30)")
     p.add_argument("--area")
-    p.add_argument("--agent")
+    p.add_argument("--agent", dest="by", help="only this agent's work and messages")
     p.add_argument("--status", help="e.g. rejected, accepted, promising")
     p.add_argument("--tag")
     p.add_argument("--fixture", help="only experiments that moved this fixture noticeably")

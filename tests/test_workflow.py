@@ -607,6 +607,37 @@ class Workflow(unittest.TestCase):
                            input=json.dumps(payload), capture_output=True, text=True)
         return p.returncode, p.stdout + p.stderr
 
+    def test_a_message_of_the_human_reaches_an_agent_that_is_working(self):
+        self.arpp("lead", "init")
+        for a in ("alice", "bob"):
+            self.arpp(a, "join")
+        self.arpp("alice", "status")
+        run = {"tool_name": "Bash", "tool_input": {"command": "python3 tools/long.py"}, "cwd": str(self.dir)}
+        self.assertEqual(self.hook("pre-tool", run), (0, ""))
+        self.arpp("human", "post", "stop after this run", "--to", "alice")
+        self.arpp("bob", "post", "a colleague's message", "--to", "alice")
+        self.assertEqual(self.hook("pre-tool", run, agent="bob"), (0, ""))           # not for bob
+        code, out = self.hook("pre-tool", run)
+        self.assertEqual(code, 2)                                                    # held back once
+        self.assertIn("stop after this run", out)
+        self.assertNotIn("a colleague's message", out)                               # that can wait for the next session
+        self.assertEqual(self.hook("pre-tool", run), (0, ""))                        # ... and only once
+        self.assertIn("stop after this run", self.arpp("alice", "status"))           # still unread until the agent looks
+        # an agent without hooks gets it with its next arpp command
+        self.arpp("human", "post", "new plan for bob", "--to", "bob")
+        self.assertIn("the human just wrote to you: new plan for bob", self.arpp("bob", "search", "plan"))
+        self.assertNotIn("just wrote to you", self.arpp("bob", "search", "plan"))
+        self.arpp("human", "post", "another one", "--to", "alice")
+        self.assertNotIn("just wrote to you", self.arpp("bob", "search", "plan", "--agent", "alice"))   # a filter, not who asks
+        self.assertEqual(self.hook("pre-tool", run)[0], 2)
+        # shown when a session starts, so not again in the middle of it; `status` is never held back
+        self.arpp("human", "post", "third message", "--to", "alice")
+        self.assertIn("third message", self.hook("session-start", {})[1])
+        self.assertEqual(self.hook("pre-tool", run), (0, ""))
+        self.arpp("human", "post", "fourth message", "--to", "alice")
+        look = {**run, "tool_input": {"command": "arpp --as alice status"}}
+        self.assertEqual(self.hook("pre-tool", look), (0, ""))
+
     def test_runtime_hooks_enforce_the_rules(self):
         self.arpp("lead", "init")
         self.arpp("alice", "join")

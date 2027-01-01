@@ -740,7 +740,10 @@ arpp is a command-line tool, so agents could ignore it. Three layers keep that f
    (the holdout, for research). An agent that ignores arpp breaks nothing; its work simply
    never gets in.
 2. **The important things happen without being asked.** Every command ends with a short
-   notice when something needs attention ("2 unread (1 handoff) → arpp status"). Claims come
+   notice when something needs attention ("2 unread (1 handoff) → arpp status"). A message from
+   the human reaches an agent in the middle of its work: with the Claude Code hooks its next
+   command or edit is held back once to show it, other runtimes see it with their next arpp
+   command. Claims come
    with plans and end on their own. Starting work always shows the closest earlier work.
    Text is tidied as it is stored (run-together words split, the original kept, numbers never
    touched), and area and tag names are normalised.

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .. import profile
 from ..ledger import exists
-from .reading import mark_seen
+from .reading import mark_seen, news_from_human
 from ..paths import ARPP, ROOT
 from ..reports import IDEAS_SHOWN, area_overview, backlog_lines, idea_lines, inbox_lines, notices
 from ..state import CLOSED, last_eval, open_ideas, replay, result_text
@@ -266,11 +266,19 @@ def cmd_hook(args, cfg):
     if args.event == "session-start":
         print(session_context(cfg, agent))
         mark_seen(agent)                              # its next `status` shows only what changed
+        news_from_human(agent)                        # shown above, among the unread messages
     elif args.event == "pre-tool":
         reason = pre_tool_decision(agent, event, cfg["context"]["max_read_lines"])
         if reason:
             print(reason, file=sys.stderr)
             raise SystemExit(2)                       # exit code 2 = block (Claude Code hooks)
+        asks = re.search(r"\barpp(\.py)?\b.*\bstatus\b", (event.get("tool_input") or {}).get("command", ""))
+        news = [] if asks else news_from_human(agent)     # `status` shows them anyway
+        if news:                                      # held back once, so that an unwanted run doesn't even start
+            print("arpp: NOT run yet, because the human just wrote to you:\n" + "\n".join(f"  {n}" for n in news) +
+                  f"\nFollow that first (`{ARPP} --as {agent} status` marks it read). If this step is still right, "
+                  "do it again: it won't be held back a second time.", file=sys.stderr)
+            raise SystemExit(2)
 
 
 # ---------------------------------------------------------------- installing them

@@ -120,6 +120,9 @@ def show_notices(args, cfg):
     if not agent or args.cmd in QUIET or getattr(args, "json", False) or os.environ.get("ARPP_CONSOLE") \
             or not ledger.exists():
         return
+    from .core.commands.reading import news_from_human
+    for text in news_from_human(agent):               # runtimes without hooks (Codex) get them here
+        print(f"── arpp: the human just wrote to you: {text}")
     lines = notices(cfg, replay(), agent)
     if lines:
         print("── arpp: " + " · ".join(lines))
