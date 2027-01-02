@@ -36,6 +36,9 @@ def onboarding(cfg, s, name, loop=False):
         else:
             team += (f" {lead} leads it: it gives you tasks and reviews your changes first; ask it when unsure "
                      f"(`{arpp} post --to {lead} \"...\"`).")
+    from .resources import line_for
+    places = line_for(cfg, name)
+    team += " " + places if places else ""
     return (f"You are agent {name} with role '{role}' in {prof.ORG} coordinated by arpp. The project is "
             f"{ROOT}; your workspace is {workspace(name)}. Run every coordination command as `{arpp} ...`. "
             f"Read {' and '.join(str(f) for f in files)} (short) and follow them; `{arpp} help <topic>` has more "
@@ -46,6 +49,7 @@ def onboarding(cfg, s, name, loop=False):
 
 
 def subagent_prompt(cfg, s, name, a):
+    from .resources import line_for
     arpp = f"{ARPP} --as {name}"
     caps = ", ".join(sorted(caps_of(s, cfg, name))) or "none"
     prof = profile.get(cfg)
@@ -57,7 +61,7 @@ def subagent_prompt(cfg, s, name, a):
             f"{caps}. Read {ROOT / 'program.md'} and `{arpp} help subagents`, then work: {prof.START}, {prof.CHECK}, "
             f"and hand promising results to {a['parent']} with `{arpp} handoff <exp> --to {a['parent']} "
             f"\"...\"`. Report findings to {a['parent']} with `{arpp} post --to {a['parent']} \"...\"`. "
-            f"Stop when your task is done.")
+            f"Stop when your task is done. {line_for(cfg, name)}".rstrip())
 
 
 QUICK_EXIT = 20     # seconds: a session shorter than this did no work, the runtime probably failed

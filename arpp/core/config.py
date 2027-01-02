@@ -71,6 +71,8 @@ def load_config():
     cfg["roles"] = load_roles(raw, prof.ROLES or DEFAULT_ROLES)
     cfg["runtimes"] = {**DEFAULT_RUNTIMES, **raw.get("runtimes", {})}
     cfg["agents"] = raw.get("agents", [])
+    from .resources import load as load_resources
+    cfg["resources"] = load_resources(raw)
     for a in cfg["agents"]:
         if a.get("role") not in cfg["roles"]:
             raise Fail(f"roster agent {a.get('name')}: unknown role {a.get('role')!r}")

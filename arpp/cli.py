@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from . import __doc__ as package_doc
-from .core import ledger, profile, remote, runners
+from .core import ledger, profile, remote, resources, runners
 from .core import sessions as sessions_mod
 from .core.commands import console, coord, hooks, lead, next as next_cmd, reading, setup, watch
 from .core.config import load_config
@@ -17,7 +17,7 @@ from .core.state import replay
 from .core.util import Fail
 
 CORE_GUIDE = Path(__file__).parent / "core" / "guide"
-GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console, sessions_mod, runners]
+GROUPS = [setup, next_cmd, coord, lead, reading, hooks, watch, console, sessions_mod, runners, resources]
 
 
 def current_profile():
@@ -90,12 +90,12 @@ def build_parser(visible=None):
 
 INTERNAL = {"hook", "wait", "stalled", "pick-runtime"}   # called by the runtime hooks and by launch --loop, not by people or agents
 HUMAN = {"login", "init", "join", "launch", "hooks", "serve", "remote", "watch", "lead", "console", "invite", "share",
-         "handover", "sessions", "new"}   # set the project up; refused to launched agents
+         "handover", "sessions", "new", "runner"}   # set the project up; refused to launched agents
 EVERYONE = {"next", "status", "show", "search", "post", "idea", "help"}
 NEEDS = {"handoff": {"handoff"}, "reject": {"prereg", "accept"}, "spawn": {"spawn"}, "retire": {"spawn", "accept"}, "review": {"review"},
          "accept": {"accept"}, "rollback": {"accept"}, "lease": {"accept"}, "assign": {"accept"}}
 QUIET = {"login", "pick-runtime", "invite", "share", "git-bridge", "usage-tap", "status", "launch", "hook", "wait", "help", "serve", "remote", "connect", "watch", "lead", "stalled", "console",
-         "handover"}   # commands whose output is the notice, or machine-read
+         "handover", "runner"}   # commands whose output is the notice, or machine-read
 
 
 def commands_for(argv):
@@ -111,7 +111,8 @@ def commands_for(argv):
         return None
     prof = current_profile()
     needs = {**NEEDS, **(prof.NEEDS if prof else {})}
-    return EVERYONE | (prof.OPEN if prof else set()) | {c for c, need in needs.items() if need & caps}
+    places = {"run", "runs"} if resources.allowed(load_config(), name) else set()
+    return EVERYONE | places | (prof.OPEN if prof else set()) | {c for c, need in needs.items() if need & caps}
 
 
 def show_notices(args, cfg):

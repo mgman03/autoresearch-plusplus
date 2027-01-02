@@ -520,6 +520,54 @@ computer when it is checked or accepted.
 sent to the owner's server, which checks it against their level and runs it there, as the lead (messages
 say who sent them). They can fetch the code but not push it.
 
+### Tests on other computers
+
+`/resources` in the console manages the places where agents may run tests. Each is a section in `arpp.toml`, which agents can't change:
+
+```toml
+[resources.laptop]
+kind = "local"            # this computer
+agents = ["alice"]        # who may use it; without this line: nobody
+cores = 4
+battery = 30              # start nothing below this percentage
+
+[resources.google]
+kind = "gcloud"           # uses your gcloud sign-in
+agents = ["alice", "bob"]
+project = "my-project"
+machine = "t2d-standard-8"
+cores = 8
+price = 0.37              # dollars per hour, from Google's price list
+limit = 25                # dollars in all
+# setup = "..."           # what to install on a new machine (default: g++, make, numpy, scikit-learn)
+
+[resources.uni]
+kind = "slurm"            # over ssh; signing in must work without a password
+agents = ["bob"]
+host = "uni-cluster"
+cores = 4
+jobs = 1                  # at once
+total_hours = 100         # job hours in all
+options = "--account=x --gpus=1 --cpus-per-task=4"
+
+[resources.box]
+kind = "ssh"              # a Linux computer
+host = "box"
+```
+
+An agent hands in a folder with a `run.sh`: `arpp run FOLDER --cores 4 --hours 2 [--on NAME]`. `arpp runs` lists its tests,
+`arpp runs r12 --wait` waits for one (and ends early when a message comes in), `--stop` stops it. A copy is taken at hand-in (without links, at most
+200 MB); what the test writes into `out/` comes back to `.arpp/runs/r12/out/` while it runs.
+
+`arpp runner`, in its own tmux window `runs`, does the sending. It reads `arpp.toml` again before every start, so taking a place away from an agent counts
+at once; tests go on when the runner restarts. What limits a test:
+
+- **local:** `sandbox-exec` on macOS, `bwrap` on Linux: writes only in its own folder, no network, no home folder, low priority. Programs installed in your home
+  folder aren't there either. Without a sandbox nothing runs.
+- **gcloud:** one machine per place, without a service account. Google is told its latest end when it is made, so the limit also holds when your computer is off. Idle
+  for 10 minutes: deleted. The money used is an estimate (time it existed × `price`, without disk and network).
+- **slurm and ssh:** the test has the rights of your account there. Use them for agents you trust with that.
+
 ## Finding prior work
 
 The ledger only helps if agents can find things in it. Search matches by meaning as well as

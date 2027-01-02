@@ -62,5 +62,8 @@ def tmux_session_for(root):
 
 
 SERVER_SOCK = server_sock_for(ROOT)
+NOT_AGENTS = {"server", "watch", "share", "runs"}         # arpp's own windows in the tmux session
+
+
 # Per-user list of arpp projects on this machine (`arpp sessions`); ARPP_HOME moves it (tests do).
 HOME = Path(os.environ.get("ARPP_HOME") or Path.home() / ".arpp")

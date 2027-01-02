@@ -949,7 +949,8 @@ class Data:
             out = subprocess.run(["tmux", "list-windows", "-t", "=" + tmux_session_for(ROOT), "-F", "#W"],
                                  capture_output=True, text=True)
             self.windows = set(out.stdout.split()) if out.returncode == 0 else set()
-        self.agents_up = bool(self.windows - {"server", "watch"})     # the session alone isn't agents running
+        from .paths import NOT_AGENTS
+        self.agents_up = bool(self.windows - NOT_AGENTS)     # the session alone isn't agents running
         try:                                  # the invited people: from the server, else (no server) the file
             from .ledger import client
             c = client()
@@ -2163,6 +2164,11 @@ class Console:
     def takeover(self):
         """/takeover: every agent's order of logins on one screen."""
         from .takeover import view
+        view(self)
+
+    def resources(self):
+        """/resources: the places where agents may run tests, and who may use each."""
+        from .places import view
         view(self)
 
     def usage_rows(self):
@@ -3646,6 +3652,8 @@ class Console:
         if owner:
             add("usage", "turn a login on or off for the agents", lambda a: self.usage_switch())
             add("takeover", "who takes over for whom when a login is used up: see and change the order", lambda a: self.takeover())
+            add("resources", "where agents may run tests: this computer, Google Cloud, a cluster, any computer with ssh",
+                lambda a: self.resources())
             add("accounts", "your logins: add a second account, see its quota, choose who uses it",
                 lambda a: self.accounts_view())
         plain = not self.cfg.get("workflow", {}).get("experiments", True)

@@ -188,7 +188,8 @@ def cmd_launch(args, cfg):
         print(f"launched {me} in tmux session '{args.session}' (window 'watch' follows the team): "
               f"tmux attach -t {args.session}")
         return
-    roster = [a for a in cfg["agents"] if not args.only or a["name"] in args.only]
+    only = [n for x in args.only or [] for n in x.split(",") if n]                   # --only a,b works like --only a --only b
+    roster = [a for a in cfg["agents"] if not only or a["name"] in only]
     if not roster:
         raise Fail("no agents to launch: add [[agents]] entries (name, role, runtime) to arpp.toml")
     if not args.print:                   # a second window would be the same agent twice
@@ -223,6 +224,9 @@ def cmd_launch(args, cfg):
             time.sleep(0.1)
         port = cfg["server"]["port"]
         print("started arpp serve" + (f"; dashboard on http://127.0.0.1:{port}/" if port else ""))
+    from ..resources import ensure_runner
+    if ensure_runner(cfg, args.session):
+        print("started the runner (window 'runs'): it runs the agents' tests on the places in /resources")
     mark_session_start([name for name, _ in cmds], args.loop)
     for name, c in cmds:
         tmux_open(args.session, name, c)

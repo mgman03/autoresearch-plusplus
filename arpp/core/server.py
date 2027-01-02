@@ -97,7 +97,8 @@ def overview():
     them stalled, how many changes wait for a decision."""
     from .sessions import summary
     from .paths import ROOT
-    running = [w for w in windows() if w not in ("server", "watch")]
+    from .paths import NOT_AGENTS
+    running = [w for w in windows() if w not in NOT_AGENTS]
     summary(ROOT)
     return {"running": running, "stalled": summary.stalled if running else 0, "waiting": summary.handed}
 SEEN_PEOPLE = {}                         # person -> when their console last asked something (online or not)
