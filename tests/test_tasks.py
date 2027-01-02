@@ -367,6 +367,7 @@ class Tasks(unittest.TestCase):
         self.assertIn("run `arpp next` again (it waits when there is nothing)", interactive)
         self.assertNotIn("ARPP_LOOP=1", interactive)                     # never told to end its session
         self.assertIn("ARPP_LOOP=1", oneshot)
+        self.assertIn("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=", oneshot)  # its sub-agents may finish their work
 
     def test_tasks_go_to_the_models_that_suit_them(self):
         (self.dir / "arpp.toml").write_text(

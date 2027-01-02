@@ -123,6 +123,8 @@ def launch_command(cfg, s, name, runtime, loop=False, token=None):
     secret = f" ARPP_TOKEN={shlex.quote(token)}" if token else ""
     if loop and oneshot:
         secret += f" ARPP_LOOP=1 ARPP_RUNS={shlex.quote(json.dumps(runners.choices(cfg, name)))}"
+        # claude -p ends 10 minutes after its last reply, also in the middle of its sub-agents' work: 6 hours instead
+        secret += " CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=${CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS:-21600000}"
     from .clis import key_loader, tool_of
     keys = key_loader(tool_of(tpl)) if entry.get("auth") == "api-key" else ""   # only this agent's window
     # Superset's hooks would announce every session of every agent: they look for these variables
