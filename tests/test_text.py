@@ -281,6 +281,45 @@ class DialogFlows(unittest.TestCase):
                                   "back one, or add them to NOT_A_FLOW with the reason")
 
 
+class OnePlace(unittest.TestCase):
+    """What the console shows and what it does come from one definition, so that they can't drift apart."""
+
+    def setUp(self):
+        import ast
+        self.ast, self.src = ast, (REPO / "arpp" / "core" / "tui.py").read_text()
+        self.classes = {c.name: {f.name: f for f in c.body if isinstance(f, ast.FunctionDef)}
+                        for c in ast.parse(self.src).body if isinstance(c, ast.ClassDef)}
+
+    def letters(self, fn):
+        return {n.value for n in self.ast.walk(fn) if isinstance(n, self.ast.Constant) and isinstance(n.value, str)
+                and len(n.value) == 1 and n.value.isalpha()}
+
+    def test_keys_are_defined_only_in_the_table(self):
+        console, picker = self.classes["Console"], self.classes["Picker"]
+        self.assertEqual(self.letters(console["_next_step"]) - set("nsxmlt"), set())
+        for call in (n for n in self.ast.walk(console["_next_step"]) if isinstance(n, self.ast.Tuple)):
+            first = [e.value for e in call.elts if isinstance(e, self.ast.Constant) and isinstance(e.value, str) and len(e.value) == 1 and e.value.isalpha()]
+            self.assertIn(first, ([], ["n"]), "the top box takes its key from keys(): use self.shown()")
+        self.assertEqual(self.letters(console["key"]), {"L", "l"}, "add the key to Console.keys()")
+        self.assertEqual(self.letters(picker["loop"]), set(), "add the key to Picker.keys()")
+
+    def test_the_top_box_offers_what_the_bottom_line_offers(self):
+        from types import SimpleNamespace as NS
+        from arpp.core import tui
+        for up, want in (((), ("m", "start multiple agents")), (("a", "b", "c"), ("m", "stop multiple agents")), (("a",), ("m", "start multiple agents"))):
+            c = object.__new__(tui.Console)
+            c.level, c.data = None, NS(windows={tui.agent_window(n) for n in up}, agents_up=bool(up))
+            c.team, c.selected = lambda: ["a", "b", "c"], lambda: (None, None)
+            key, words, action = c.shown("m", "s", words="start")
+            self.assertEqual((key, words), want)
+            self.assertEqual(action, c.keys()[key][2])               # the box does what the key does
+        c.team = lambda: ["a"]                                       # one agent: not "multiple"
+        self.assertEqual(c.shown("m", "x", words="stop")[:2], ("x", "stop"))
+
+    def test_only_one_way_to_leave_the_screen(self):
+        self.assertEqual(self.src.count("def_prog_mode"), 1, "use outside()")
+
+
 class Takeover(unittest.TestCase):
     """/takeover: the order of logins an agent uses, as it is changed and written back"""
     CFG = {"runtimes": {"claude-once": "claude -p {prompt_q}", "codex-once": "codex exec {prompt_q}", "claude": "claude {prompt_q}",

@@ -321,6 +321,8 @@ def join_project(line, folder=None):
 
 
 def register(add):
+    p = add("setup", None, "let an agent set up a new project with you (the skill arpp-setup)")
+    p.add_argument("args", nargs="*", help="DIR, --with claude|codex, --skills (see `arpp setup -h`)")
     p = add("new", None, "set up a new project as its lead: a few questions, then init and what to do next")
     p.add_argument("args", nargs="*", help="DIR and --kind/--goal/--target/--check/... (see `arpp new -h`)")
     p = add("sessions", lambda a, c: cmd_sessions(a, c),

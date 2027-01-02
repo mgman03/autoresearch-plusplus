@@ -333,6 +333,22 @@ def steps(*fns, state=None):
     return state if i >= len(fns) else None
 
 
+def outside(scr, fn):
+    """Leave the full screen for `fn` (a login, an agent's program, a question), then bring it back."""
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        fn()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        curses.reset_prog_mode()
+        scr.refresh()
+
+
+LIST_KEYS = [("Enter", "open"), ("↑↓ PgUp PgDn", "select"), ("Esc", "back")]
+
+
 class Dialogs:
     """Small centred dialogs; each waits for its answer (Esc → None). Esc always closes just the one box:
     a flow of several dialogs runs them through steps(), so Esc goes back one step, and a view that opens
@@ -431,17 +447,15 @@ class Dialogs:
                           *how, "# Lines starting with # are left out.", ""]
             with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False) as tmp:
                 tmp.write("\n".join(head_lines + lines) + "\n")
-            curses.def_prog_mode()
-            curses.endwin()
+            done = []
             try:
-                ok = subprocess.run([*external(), tmp.name]).returncode == 0
+                outside(self.scr, lambda: done.append(subprocess.run([*external(), tmp.name]).returncode == 0))
                 text = Path(tmp.name).read_text()
-                return [x for x in text.rstrip("\n").split("\n") if not x.startswith("#")] if ok else None
+                return [x for x in text.rstrip("\n").split("\n") if not x.startswith("#")] if done == [True] else None
             except (OSError, ValueError):
                 return None
             finally:
                 Path(tmp.name).unlink(missing_ok=True)
-                curses.reset_prog_mode()
                 with contextlib.suppress(curses.error):
                     curses.curs_set(0)
                 self.scr.clear()
@@ -1295,15 +1309,42 @@ class Console:
     def a_unit(self):
         return "a task" if self.unit() == "task" else "an idea"
 
-    KEY_COMMAND = {"s": "launch", "x": "launch", "l": "lead", "m": "launch", "a": "accept", "r": "reject"}
+    def keys(self):
+        """{key: (words, the command it needs, what it does)}: the only place where this screen's letters are defined.
+        The bottom line shows those with words, key() runs them, and the top box takes its key from here (shown())."""
+        kind, what = self.selected()
+        who = what if kind == "agent" else ""
+        up = bool(who) and agent_window(who) in self.data.windows
+        stopped = any(agent_window(n) not in self.data.windows for n in self.team())
+        start = f"start {who}" * (not up) if who else "start" * stopped
+        stop = f"stop {who}" * up if who else "stop" * bool(self.data.agents_up)
+        return {
+            "s": (start, "launch", (lambda: self.start_one(who)) if who else self.start_agents),
+            "x": (stop, "launch", (lambda: self.stop_one(who)) if who else self.stop_agents),
+            "m": (self.several(), "launch", self.many_agents),
+            "a": ("your agent", "remote", self.add_own_agent) if self.level else ("", "", self.add_agent),
+            "n": ("", "", self.run_next),
+            "t": ("", "", self.tasks_view),
+            "f": ("", "", self.open_feed),
+            "p": ("", "post", self.post),
+            "l": ("", "lead", self.choose_lead),
+            "/": ("command", "", self.command_bar),
+            "?": ("help", "", self.help),
+        }
+
+    def shown(self, *keys, words=""):
+        """(key, words, action) for the top box: the first of these keys that the bottom line shows too, else the first
+        one with these `words`."""
+        table = self.keys()
+        key = next((k for k in keys if table[k][0]), keys[0])
+        return key, table[key][0] or words, table[key][2]
 
     def next_step(self):
         lines, key, label, action = self._next_step()
-        if key and not self.may(self.KEY_COMMAND.get(key, "show")):
+        if key and not self.may(self.keys()[key][1] or "show"):
             import re
             lines = [re.sub(rf"\.? {key} [^.]*\.", ".", x) for x in lines]       # no key they can't use
-            who = "the lead or the owner" if key in ("a", "r") else "the project's owner"
-            return lines + [f"That is up to {who}; you may {self.level}."], None, None, None
+            return lines + [f"That is up to the project's owner; you may {self.level}."], None, None, None
         return lines, key, label, action
 
     def _next_step(self):
@@ -1317,16 +1358,17 @@ class Console:
         holder = self.holder()
         items = self.waiting()
         team = self.team()
-        stop = ("n", "stop them", self.stop_agents) if self.may("launch") else (None, None, None)
+        several = self.shown("m", "s", words="start") if not d.agents_up else self.shown("m", "x", words="stop")
+        stop = several if self.may("launch") else (None, None, None)
         if holder is None:
             self.mood = "stuck"
-            return ["Nobody is the lead, so no work can be accepted."], "l", "choose a lead", self.choose_lead
+            return ["Nobody is the lead, so no work can be accepted."], *self.shown("l", words="choose a lead")
         if not d.agents_up and team and (s["experiments"] or open_backlog(s)):
             self.mood = "idle"                    # stopped comes first: nothing moves until they run
             n = len(items)
             waits = f": {n} change{'s' if n > 1 else ''} wait{'' if n > 1 else 's'} for a decision (Enter opens one)" \
                 if n else ""
-            return [f"The agents are stopped{waits}. n starts them."], "n", "start them", self.start_agents
+            return [f"The agents are stopped{waits}."], *several
         blocked = [it[0] for it in items if not it[2] and self.cfg["review"]["required"]
                    and len(it[1]) < self.cfg["review"]["min_approvals"] and not self.reviewers_running(it[0])]
 
@@ -1346,10 +1388,10 @@ class Console:
         if running and len(stalled) == len(running):
             self.mood = "stuck"
             return ["Every running agent has stalled: their CLI keeps exiting. Enter on one shows why."], \
-                "n", "stop them", self.stop_agents
+                *several
         if self.auto():
             if not d.agents_up:
-                return ["The agents are stopped."], "n", "start them", self.start_agents
+                return ["The agents are stopped."], *several
             self.mood = "ok"
             return [f"The agents work and {holder} decides. Nothing needs you."], *stop
         self.me = holder                          # manual mode: you decide, as the lead
@@ -1367,17 +1409,17 @@ class Console:
         if not s["experiments"] and not backlog:
             return [f"No work yet. Add a few {self.unit()}s" + (", then start the agents (/start)." if self.may("launch")
                                                                 else ".")], \
-                "t", f"add {self.a_unit()}", self.add_task
+                *self.shown("t", words=f"open the {self.unit()}s")
         if not d.agents_up:
             return [f"The agents are stopped: {len(backlog)} {self.unit()}(s) to do, {len(open_work)} in progress."], \
-                "n", "start them", self.start_agents
+                *several
         if items:
             self.mood = "ok"
             e = items[0][0]
             return [f"{e['id']} waits for its review; the reviewers were asked."], \
                 "n", "look at it", lambda: self.open_item(e)
         if not backlog and not open_work:
-            return ["The agents are out of work: the backlog is empty."], "t", f"add {self.a_unit()}", self.add_task
+            return ["The agents are out of work: the backlog is empty."], *self.shown("t", words=f"open the {self.unit()}s")
         self.mood = "ok"
         return ["The agents are working. Nothing needs you right now."], *stop
 
@@ -1682,22 +1724,8 @@ class Console:
         # the command bar, then the keys
         self.draw_bar(h, w)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-        running = self.data.agents_up
-        some_stopped = any(agent_window(n) not in self.data.windows for n in self.team())
-        owner = self.level is None
-        n_up = sum(agent_window(n) in self.data.windows for n in self.team())
-        many = ["start"] * (len(self.team()) - n_up > 1) + ["stop"] * (n_up > 1)
-        kind, who = self.selected()
-        who = who if kind == "agent" else ""
-        up = bool(who) and agent_window(who) in self.data.windows
-        sc.keys(h - 1, 0, [("Enter", "open")]
-                + ([("s", f"start {who}")] if who and not up and owner else [("s", "start")] if some_stopped and owner
-                   and not who else [])
-                + ([("x", f"stop {who}")] if up and owner else [("x", "stop")] if running and owner and not who else [])
-                + ([("m", "/".join(many) + " multiple agents")] if owner and many else [])
-                + ([("a", "your agent")] if owner is False
-                                                                              and self.may("remote") else [])
-                + [("/", "command"), ("?", "help"), ("Esc", "quit")])
+        sc.keys(h - 1, 0, [("Enter", "open")] + [(k, words) for k, (words, needs, _) in self.keys().items()
+                                                 if words and (not needs or self.may(needs))] + [("Esc", "quit")])
         if not getattr(self, "bar", None):        # the command bar keeps its cursor
             with contextlib.suppress(curses.error):
                 curses.curs_set(0)
@@ -2027,7 +2055,7 @@ class Console:
                 for k, text in enumerate(foot):
                     sc.put(h - 1 - len(foot) + k, 2, text, curses.color_pair(DIM_PAIR))
                 sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-                sc.keys(h - 1, 0, [("Enter", "open"), ("↑↓ PgUp PgDn", "select"), ("Esc", "back")])
+                sc.keys(h - 1, 0, LIST_KEYS)
                 self.scr.refresh()
                 try:
                     k = read_key(self.scr, 1000)
@@ -2097,7 +2125,7 @@ class Console:
                 for k, text in enumerate(foot):
                     sc.put(h - 1 - len(foot) + k, 2, text, curses.color_pair(DIM_PAIR))
                 sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-                sc.keys(h - 1, 0, [("Enter", "open"), ("↑↓ PgUp PgDn", "select"), ("Esc", "back")])
+                sc.keys(h - 1, 0, LIST_KEYS)
                 self.scr.refresh()
                 try:
                     k = read_key(self.scr, 1000)
@@ -2484,7 +2512,7 @@ class Console:
         import argparse
         from .util import Fail
         if not account:
-            self.suspend(lambda: clis.login(tool))
+            self.outside(lambda: clis.login(tool))
             self._usage_at = 0
             return clis.check(tool)[0] is not False
         done = []
@@ -2499,7 +2527,7 @@ class Console:
                 print(f"\n{e}")
             input("\nEnter goes back to arpp. ")
         try:
-            self.suspend(run)
+            self.outside(run)
         except Fail as e:
             self.say(str(e), 1)
         self._usage_at = 0
@@ -2872,6 +2900,12 @@ class Console:
 
     def stopped_agents(self):
         return [n for n in self.roster() if agent_window(n) not in self.data.windows]
+
+    def several(self):
+        """What m does now, in words, for the top box and the bottom line; "" with one agent or none to start or stop."""
+        up = sum(agent_window(n) in self.data.windows for n in self.team())
+        words = ["start"] * (len(self.team()) - up > 1) + ["stop"] * (up > 1)
+        return "/".join(words) + " multiple agents" if words else ""
 
     def many_agents(self):
         """m: start or stop several at once; asks which of the two only when both are possible."""
@@ -3554,17 +3588,9 @@ class Console:
         self.say(f"{st['name']} runs here, in {folder}", 2)
 
     def outside(self, fn):
-        curses.def_prog_mode()
-        curses.endwin()
-        try:
-            fn()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            curses.reset_prog_mode()
-            self.scr.refresh()
-            self.data.refresh(force=True)
-            self.data.slow_refresh(force=True)
+        outside(self.scr, fn)
+        self.data.refresh(force=True)
+        self.data.slow_refresh(force=True)
 
     def remove_agent(self, name):
         import re
@@ -3928,18 +3954,6 @@ class Console:
         if action:
             action()
 
-    def suspend(self, fn):
-        curses.def_prog_mode()
-        curses.endwin()
-        try:
-            fn()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            curses.reset_prog_mode()
-            self.scr.refresh()
-            self.data.slow_refresh(force=True)
-
     def entries(self):
         return [("item", it[0]) for it in self.waiting()] + self.team_rows() \
             + [("person", c) for c in self.collaborators()]
@@ -3979,36 +3993,10 @@ class Console:
                 self.open_person(what)
             elif kind == "group":
                 self.toggle_group(what)
-        elif k == "n":
-            self.run_next()
-        elif k == "t":
-            self.tasks_view()
-        elif k == "f":
-            self.open_feed()
-        elif k == "s":
-            if self.can("launch"):
-                self.start_one(what) if kind == "agent" else self.start_agents()
-        elif k == "x":
-            if self.can("launch"):
-                self.stop_one(what) if kind == "agent" else self.stop_agents()
-        elif k == "a":
-            if self.level:
-                self.can("remote") and self.add_own_agent()
-            else:
-                self.add_agent()
-        elif k == "p":
-            if self.can("post"):
-                self.post()
-        elif k == "m":
-            if self.can("launch"):
-                self.many_agents()
-        elif k in ("l", "L"):
-            if self.can("lead"):
-                self.choose_lead()
-        elif k in ("/", ":"):
-            self.command_bar()
-        elif k == "?":
-            self.help()
+        elif (hit := self.keys().get({":": "/", "L": "l"}.get(k, k))):
+            _, needs, action = hit
+            if not needs or self.can(needs):
+                action()
         elif k == "\x1b":
             raise KeyboardInterrupt
         elif isinstance(k, str) and k.isprintable() and not k.isspace():
@@ -4199,9 +4187,8 @@ class Picker:
         if self.status and time.time() - self.status_at < 12:
             sc.put(h - 2, 1, self.status, curses.color_pair({1: 1, 2: 2}.get(self.status_kind, DIM_PAIR)) | curses.A_BOLD)
         sc.fill(h - 1, curses.color_pair(DIM_PAIR))
-        keys = ([("Enter", "open")] if self.items else []) + [("n", "new")] + \
-            ([("d", "remove")] if self.items else []) + [("Esc", "quit")]
-        sc.keys(h - 1, 0, keys)
+        sc.keys(h - 1, 0, [("Enter", "open")] * bool(self.items) + [(k, words) for k, (words, _) in self.keys().items() if words]
+                + [("Esc", "quit")])
         with contextlib.suppress(curses.error):
             curses.curs_set(0)
 
@@ -4257,22 +4244,49 @@ class Picker:
 
     page = Console.page                   # the same scrollable view (it only needs sc and scr)
 
+    def project_folder(self, st, title):
+        """A step that asks for a new project's folder and keeps it in st["root"]."""
+        root = self.dlg.folder(title, st.get("root") or (Path.cwd() if (Path.cwd() / ".git").exists() else Path.home()),
+                               help_="The folder with the code (or a new one). Enter opens · ← up · type to filter")
+        if not root:
+            return None
+        if (root / ".arpp").exists():
+            self.say(f"{root} is already an arpp project", 1)
+            return False
+        st["root"] = root
+        return True
+
+    def setup_by_agent(self):
+        """An agent sets the project up with you, in its own program (the skill arpp-setup); then back to the list."""
+        import shutil
+        from .wizard import SETUP, setup
+        have = [(t, SETUP[t][0], "") for t in SETUP if shutil.which(t)]
+        if not have:
+            self.say("needs Claude Code or Codex on this computer", 1)
+            return False
+
+        def where(st):
+            return self.project_folder(st, "New project · where is the code?")
+
+        def which(st):
+            if len(have) == 1:
+                st["tool"] = have[0][0]
+                return "skip"
+            st["tool"] = self.dlg.choose("Which agent sets it up?", have, filter_=False, start=st.get("tool"))
+            return bool(st["tool"]) or None
+        st = steps(where, which)
+        if not st:
+            return False
+        self.outside(lambda: setup([str(st["root"]), "--with", st["tool"]]))
+        return True
+
     def new_project(self):
         """The guided setup, as dialogs (no typing paths); Esc goes back one step. Then the project's console."""
         from .wizard import RUNTIMES
         d = self.dlg
 
         def where(st):
-            root = d.folder("New project 1/6 · where is it?", st.get("root") or (
-                Path.cwd() if (Path.cwd() / ".git").exists() else Path.home()),
-                help_="The folder with the code (or a new one). Enter opens · ← up · type to filter")
-            if not root:
-                return None
-            if (root / ".arpp").exists():
-                self.say(f"{root} is already an arpp project", 1)
-                return False
-            st["root"] = root
-            return True
+            return self.project_folder(st, "New project 1/6 · where is it?")
 
         def kind(st):
             st["kind"] = d.choose("New project 2/6 · what kind of work?", [
@@ -4425,15 +4439,68 @@ class Picker:
         return bool(st)
 
     def outside(self, fn):
-        curses.def_prog_mode()
-        curses.endwin()
+        outside(self.scr, fn)
+        self.load()
+
+    def keys(self):
+        """{key: (words, what it does)}: the only place where the list's letters are defined (see Console.keys)."""
+        out = {"n": ("new", self.new), "j": ("", self.join)}
+        if self.items:
+            cur = self.items[self.sel]
+            out |= {"s": ("", lambda: self.start(cur)), "x": ("", lambda: self.stop(cur)), "d": ("remove", lambda: self.forget(cur))}
+        return out
+
+    def new(self):
+        how = None
+        ways = {"setup": self.setup_by_agent, "new": self.new_project, "join": self.join}
+        while True:
+            how = self.dlg.choose("New", [
+                ("setup", "Let an agent set it up", "it reads your code, asks what it can't find out, and tests the check"),
+                ("new", "Set it up yourself", "a few questions, then its console"),
+                ("join", "Join someone's project", "as an agent, with the line its lead gives you")],
+                filter_=False, start=how)
+            if not how or ways[how]():
+                return
+
+    def followed(self, cur):
+        """Someone else's project, which only its owner starts and stops: say so."""
+        if str(cur[5].get("agent", "")).startswith("@"):
+            self.say(f"you follow {Path(cur[0]).name}; its owner starts and stops its agents", 1)
+            return True
+        return False
+
+    def start(self, cur):
+        from . import sessions
+        if self.followed(cur):
+            return
+        if cur[2]:
+            self.say(f"{Path(cur[0]).name} is already running (x stops it)")
+            return
+        os.environ["ARPP_CONSOLE_DO"] = "start"   # its console starts them: it checks logins and shows the team first
         try:
-            fn()
-        except KeyboardInterrupt:
-            pass
+            self.outside(lambda: sessions.arpp_in(cur[0], "console"))
         finally:
-            curses.reset_prog_mode()
-            self.scr.refresh()
+            os.environ.pop("ARPP_CONSOLE_DO", None)
+
+    def stop(self, cur):
+        if self.followed(cur):
+            return
+        if not cur[2]:
+            self.say(f"{Path(cur[0]).name} isn't running (s starts it)")
+        elif self.dlg.confirm("Stop the agents", f"Stop every agent of {Path(cur[0]).name}?\nTheir work "
+                                                 "stays in the ledger; s starts them again.", "stop"):
+            subprocess.run(["tmux", "kill-session", "-t", cur[1]], capture_output=True)
+            self.say(f"stopped {Path(cur[0]).name}", 2)
+            self.load()
+
+    def forget(self, cur):
+        from . import sessions
+        if self.dlg.confirm("Remove from the list", f"Take {Path(cur[0]).name} off this list? "
+                                                    f"Its files and agents are untouched.", "remove"):
+            reg = sessions.load()
+            reg.pop(cur[0], None)
+            sessions.save(reg)
+            self.say(f"forgot {cur[0]}", 2)
             self.load()
 
     def loop(self):
@@ -4458,46 +4525,10 @@ class Picker:
                 if k in (curses.KEY_UP, curses.KEY_DOWN):
                     self.sel = max(0, min(len(self.items) - 1, self.sel + (-1 if k == curses.KEY_UP else 1)))
                     self.scr.redrawwin()          # the list scrolls: repaint it whole, so nothing old is left
-                elif k == "n":
-                    how = None
-                    while True:
-                        how = self.dlg.choose("New", [
-                            ("new", "Start a new project", "you lead it: a few questions, then its console"),
-                            ("join", "Join someone's project", "as an agent, with the line its lead gives you")],
-                            filter_=False, start=how)
-                        if not how or (self.new_project() if how == "new" else self.join()):
-                            break
-                elif k == "j":
-                    self.join()
                 elif cur and k in ENTER:
                     self.outside(lambda: sessions.arpp_in(cur[0], "console"))
-                elif cur and k in ("s", "x") and str(cur[5].get("agent", "")).startswith("@"):
-                    self.say(f"you follow {Path(cur[0]).name}; its owner starts and stops its agents", 1)
-                elif cur and k == "s":
-                    if cur[2]:
-                        self.say(f"{Path(cur[0]).name} is already running (x stops it)")
-                    else:                     # its console starts them: it checks logins and shows the team first
-                        os.environ["ARPP_CONSOLE_DO"] = "start"
-                        try:
-                            self.outside(lambda: sessions.arpp_in(cur[0], "console"))
-                        finally:
-                            os.environ.pop("ARPP_CONSOLE_DO", None)
-                elif cur and k == "x":
-                    if not cur[2]:
-                        self.say(f"{Path(cur[0]).name} isn't running (s starts it)")
-                    elif self.dlg.confirm("Stop the agents", f"Stop every agent of {Path(cur[0]).name}?\nTheir work "
-                                                             "stays in the ledger; s starts them again.", "stop"):
-                        subprocess.run(["tmux", "kill-session", "-t", cur[1]], capture_output=True)
-                        self.say(f"stopped {Path(cur[0]).name}", 2)
-                        self.load()
-                elif cur and k == "d":
-                    if self.dlg.confirm("Remove from the list", f"Take {Path(cur[0]).name} off this list? "
-                                                                f"Its files and agents are untouched.", "remove"):
-                        reg = sessions.load()
-                        reg.pop(cur[0], None)
-                        sessions.save(reg)
-                        self.say(f"forgot {cur[0]}", 2)
-                        self.load()
+                elif k in self.keys():
+                    self.keys()[k][1]()
                 elif isinstance(k, str) and k.isprintable():
                     self.say(f"'{k}' does nothing here; the bottom line shows the keys")
             except KeyboardInterrupt:

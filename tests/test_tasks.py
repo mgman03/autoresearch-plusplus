@@ -308,6 +308,23 @@ class Tasks(unittest.TestCase):
                                capture_output=True, text=True, cwd=self.dir)
         self.assertIn("already an arpp project", again.stderr)
 
+    def test_setup_installs_the_skills_and_starts_the_agent_in_the_folder(self):
+        home, bin_ = self.dir / "home", self.dir / "bin"
+        bin_.mkdir()
+        (bin_ / "codex").write_text('#!/bin/sh\necho "$1 in $PWD as ${ARPP_AGENT:-nobody}"\n')
+        (bin_ / "codex").chmod(0o755)
+        env = {"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(home), "ARPP_HOME": str(home / ".arpp"), "ARPP_AGENT": "alice", "ARPP_NO_INSTALL": "1"}
+
+        def setup(*args):
+            return subprocess.run([sys.executable, str(self.dir / "arpp.py"), "setup", *args], env=env, capture_output=True, text=True, cwd=self.dir)
+        p = setup("fresh")
+        self.assertIn(f"$arpp-setup in {(self.dir / 'fresh').resolve()} as nobody", p.stdout + p.stderr)
+        for n in ("arpp-setup", "arpp-babysit", "arpp-loop"):
+            self.assertIn(f"name: {n}\n", (home / ".agents" / "skills" / n / "SKILL.md").read_text())
+        self.assertFalse((home / ".claude").exists())                        # Claude Code isn't installed there
+        self.assertIn("$arpp-babysit", setup("--skills").stdout)
+        self.assertIn("Claude Code isn't installed", setup("--with", "claude").stderr)
+
     def test_the_full_screen_console_runs_in_a_terminal(self):
         import os
         import pty

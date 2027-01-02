@@ -206,6 +206,45 @@ def tutorial(d, a, ready):
     print()
 
 
+SKILLS = Path(__file__).resolve().parent.parent / "skills"     # arpp-setup, arpp-babysit, arpp-loop
+SETUP = {"claude": ("Claude Code", ".claude", "/"), "codex": ("Codex", ".agents", "$")}   # name, skills folder, how a skill is called
+
+
+def install_skills(tools):
+    """Put arpp's skills where these programs look for skills, or renew them there. → their names."""
+    names = sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md"))
+    for tool in tools:
+        for n in names:
+            f = Path.home() / SETUP[tool][1] / "skills" / n / "SKILL.md"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text((SKILLS / n / "SKILL.md").read_text())
+    return names
+
+
+def setup(argv=None):
+    """`arpp setup`: an agent sets the project up with you, following the skill."""
+    import argparse
+    import subprocess
+    ap = argparse.ArgumentParser(prog="arpp setup", description="let an agent set a project up with you")
+    ap.add_argument("dir", nargs="?", default=".", help="the folder with the code, or a new one (default: here)")
+    ap.add_argument("--with", dest="tool", choices=list(SETUP), help="which agent does it (default: the first installed)")
+    ap.add_argument("--skills", action="store_true", help="only install arpp's skills, to call them from a session of your own")
+    a = ap.parse_args(argv or [])
+    have = [t for t in SETUP if shutil.which(t)]
+    if not have or a.tool and a.tool not in have:
+        raise Fail((f"{SETUP[a.tool][0]} isn't installed here" if a.tool else "neither Claude Code nor Codex is installed here")
+                   + "; `arpp new` asks you the questions itself")
+    if a.skills:
+        for t in [a.tool] if a.tool else have:
+            names = install_skills([t])
+            print(f"{SETUP[t][0]}: type {', '.join(SETUP[t][2] + n for n in names)} in a new session  {DIM}(~/{SETUP[t][1]}/skills){OFF}")
+        return 0
+    tool, d = a.tool or have[0], Path(a.dir).expanduser().resolve()
+    install_skills([tool])
+    d.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([tool, SETUP[tool][2] + "arpp-setup"], cwd=d, env={k: v for k, v in os.environ.items() if not k.startswith("ARPP_") or k == "ARPP_HOME"}).returncode
+
+
 def join_project(line, folder=None):
     """From the picker: run the `arpp connect ...` line the lead gave, in a new folder."""
     from .sessions import arpp_in

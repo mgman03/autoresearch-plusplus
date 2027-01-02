@@ -52,11 +52,20 @@ You need Python 3.11+, git, tmux, and at least one agent CLI you're logged in to
 ```bash
 git clone https://github.com/mgman03/autoresearch-plusplus.git
 cd autoresearch-plusplus && pip install .
-arpp
 ```
 
-Press **n** for a new project: a few questions (where the code is, the goal, how a change is checked, the team), then
-its console. The box at the top always says what comes next. Then make the team bigger:
+**Let an agent set up your project.** In the folder with your code:
+
+```bash
+arpp setup
+```
+
+Claude Code or Codex reads your code, asks only what it can't find out itself, writes the check every change has to pass,
+tests that it really catches mistakes, and files the first tasks. Then run `arpp` and press **s** to start the team. The
+box at the top always says what comes next. The bottom line shows the keys, and **?** explains them. (Rather answer a few
+questions yourself? Press **n** in `arpp`.)
+
+Then make the team bigger:
 
 | | |
 |---|---|
@@ -148,6 +157,16 @@ stays small and nothing waits for input; what an agent needs to know is in the l
 
 Everything else, and what exactly is enforced, is in the [reference](docs/reference.md).
 
+## Skills
+
+`arpp setup --skills` adds three skills to Claude Code and Codex, for your own sessions next to the team:
+
+| Claude Code | Codex | |
+|---|---|---|
+| `/arpp-setup` | `$arpp-setup` | sets up a project with you |
+| `/arpp-babysit` | `$arpp-babysit` | looks after a running team: stuck or idle agents, quota, whether results are real |
+| `/arpp-loop` | `$arpp-loop` | keeps going until you stop it: babysits, uses the results, tests new ideas and adjusts the project |
+
 ## Two kinds of projects
 
 | | A piece of work is | Good means | Example |
@@ -155,19 +174,19 @@ Everything else, and what exactly is enforced, is in the [reference](docs/refere
 | **tasks** | a task from a backlog | its tests pass and a reviewer approves | [`examples/markdown`](examples/markdown) |
 | **research** | an experiment with a hypothesis | it beats the accepted version on test cases, and holds on held-out ones | [`examples/tsp`](examples/tsp) |
 
+### Example: finding shorter tours
+
+In [`examples/tsp`](examples/tsp) the agents improve a program that looks for the shortest round trip through up to 800
+cities. Each one writes down an idea and why it should work, tries it, and arpp measures it on the same maps. The lead
+accepts only what is better, also on maps the agents didn't get to see. What failed stays in the ledger with the
+reason, so nobody tries it again. `/progress` shows how the team got there:
+
+<img src="docs/img/screens/progress.png" width="860" alt="Progress of a research project: three accepted versions with their score, gain, idea and agent, and what is being worked on">
+
+<sub>The team in the picture is made up; the programs and their scores are real (tour length, lower is better).</sub>
+
 A research project can also go without experiments (`[workflow] experiments = false`): the agents then follow
 your own instructions and share what they find as notes, and `/ledger` shows those.
-
-## Keys
-
-| Key | | Key | |
-|---|---|---|---|
-| **n** | do what the top box says | **t** | tasks: add, look at, delete |
-| **Enter** | open finished work or an agent | **s** / **x** | start / stop the selected agent (**m**: multiple agents) |
-| **f** | the whole feed | **l** | choose the lead (it decides while it runs, otherwise you do) |
-| **/** | every command by name: `/ledger`, `/progress`, `/usage`, `/share`, … | **?** | help |
-
-**Esc** always goes back one step.
 
 ---
 

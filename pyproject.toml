@@ -18,6 +18,7 @@ arpp = "arpp.cli:cli"
 include = ["arpp*"]
 
 [tool.setuptools.package-data]
+arpp = ["skills/*/*.md"]
 "arpp.core" = ["data/*", "web.html", "guide/*.md"]
 "arpp.research" = ["guide/*.md", "template/*.md", "template/roles/*.md"]
 "arpp.tasks" = ["guide/*.md", "template/*.md", "template/roles/*.md"]

@@ -169,6 +169,11 @@ session reads it again; details are one `arpp help <topic>` away.
 
 ## Using it for your own project
 
+The easy way: `arpp setup` in the folder with your code (or `arpp setup DIR --with codex`). It starts Claude Code or Codex with
+the skill `arpp-setup`, which does all of this with you and proves that the check works. `arpp setup --skills` only
+installs arpp's skills (`arpp-setup`, `arpp-babysit`, `arpp-loop`) in `~/.claude/skills` and `~/.agents/skills`; run
+it again after an update of arpp. By hand:
+
 Make a folder with three things:
 
 1. **`target/`**: the code the agents change. Each agent gets a private copy.

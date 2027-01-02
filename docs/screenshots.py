@@ -31,6 +31,11 @@ TASKS = [("unordered lists: lines starting with '- ' or '* '", "lists"), ("links
          ("inline code spans with backticks", "code"), ("fenced code blocks, keeping blank lines", "blocks"),
          ("escape & < > everywhere, and quotes in link hrefs", "escaping"), ("blockquotes: lines starting with '> '", "quotes"),
          ("horizontal rules: a line of three or more dashes", "rules"), ("strikethrough: ~~text~~", "strike")]
+RESEARCHERS = [("lead", "lead", "claude-once", "", "claude-opus-5-6"), ("alice", "researcher", "claude-once", "second", "claude-sonnet-5-6"),
+               ("bob", "researcher", "codex-once", "", "gpt-6-sol"), ("gina", "researcher", "gemini-once", "", "")]
+STEPS = [("alice", "alice-uncross", "local-search", "2-opt", "the first tours cross themselves, and every crossing is a detour", "2-opt: replace two edges by two shorter ones"),
+         ("bob", "bob-move-cities", "local-search", "or-opt", "single cities are left over and visited much too late", "or-opt: move one to three cities in a row to a better place"),
+         ("alice", "alice-kicks", "kicks", "restarts", "the repair stops early and leaves most of the time unused", "swap two small pieces, repair, keep it if it's shorter; until time is up")]
 RESOURCES = '''
 [resources.laptop]
 kind = "local"
@@ -87,8 +92,9 @@ class Sample:
         self.arpp(who, "check", name)
         self.arpp(who, "handoff", name, "--to", "lead", "done: works on every example in SPEC.md")
 
-    def build(self):
-        shutil.copytree(REPO / "examples" / "markdown", self.p)
+    def begin(self, example, members, more=""):
+        """A copy of an example project with this team, and how much of each login is used."""
+        shutil.copytree(REPO / "examples" / example, self.p)
         (self.home / ".arpp" / "usage").mkdir(parents=True)
         (self.home / ".arpp" / "accounts" / "claude-second").mkdir(parents=True)
         now = time.time()
@@ -96,14 +102,18 @@ class Sample:
             (self.home / ".arpp/usage" / f"{k}.json").write_text(json.dumps(
                 {"short": [short, now + 7400], "week": [week, now + 3.2 * 86400], "at": now}))
         toml = (self.p / "arpp.toml").read_text()
-        head, runtimes = toml[:toml.index("[[agents]]")], toml[toml.index("[runtimes]"):]
+        head, runtimes = toml[:toml.index("\n[[agents]]") + 1], toml[toml.index("\n[runtimes]") + 1:]
         team = "".join(f'[[agents]]\nname = "{n}"\nrole = "{r}"\nruntime = "{t}"\n' + (f'account = "{a}"\n' if a else "")
-                       + (f'model = "{m}"\n' if m else "") + "\n" for n, r, t, a, m in TEAM)
-        runtimes = runtimes.rstrip() + '\ngemini-once = "gemini -p {prompt_q}"\n'
-        (self.p / "arpp.toml").write_text(head + team + runtimes + RESOURCES)
+                       + (f'model = "{m}"\n' if m else "") + "\n" for n, r, t, a, m in members)
+        runtimes = runtimes.replace("[runtimes]\n", '[runtimes]\ngemini-once = "gemini -p {prompt_q}"\n', 1).rstrip() + "\n"
+        (self.p / "arpp.toml").write_text(head + team + runtimes + more)
         self.arpp("lead", "init")
-        for n, r, *_ in TEAM[1:]:
+        for n, r, *_ in members[1:]:
             self.arpp(n, "join", "--role", r)
+
+    def build(self):
+        self.begin("markdown", TEAM, RESOURCES)
+        now = time.time()
         for _, agents in PEOPLE.values():
             for n, r in agents:
                 self.arpp(n, "join", "--role", r)
@@ -129,6 +139,10 @@ class Sample:
             (runs / f"r{i}" / "run.json").write_text(json.dumps({"id": f"r{i}", "agent": who, "folder": f"work/{who}/{folder}", "cores": cores, "hours": 2, "on": "",
                 "state": state, "place": place, "at": began, "started": began, "began": began, **({"ended": now - 1800} if state == "done" else {})}))
         (runs / "machines.json").write_text(json.dumps({"google": [{"vm": "x", "at": now - 6000, "until": now + 9e4, "price": 0.37}]}))
+        self.windows(TEAM)
+
+    def windows(self, members):
+        """Make it look as if the agents run."""
         # no server runs here, so the console is told that the invited people are connected
         (self.tmp / "online.py").write_text(f"""import json, sys, time
 sys.path.insert(0, {str(REPO)!r})
@@ -143,7 +157,7 @@ tui.Data.refresh = connected
 cli.main()
 """)
         session = self.run(sys.executable, "-c", f"import sys; sys.path.insert(0, {str(REPO)!r})\nfrom arpp.core.paths import ROOT, tmux_session_for\nprint(tmux_session_for(ROOT))").strip()
-        for i, n in enumerate(["runs", *[t[0] for t in TEAM]]):
+        for i, n in enumerate(["runs", *[t[0] for t in members]]):
             self.run("tmux", "-f", "/dev/null", *(("new-session", "-d", "-s", session) if i == 0 else ("new-window", "-d", "-t", session)), "-n", n, "sleep 100000")
 
     def shot(self, name, keys, height):
@@ -163,6 +177,34 @@ cli.main()
         for extra in ((), ("-L", "shot")):
             subprocess.run(["tmux", *extra, "kill-server"], env=self.env, capture_output=True)
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+class Research(Sample):
+    """examples/tsp with a small team. The team is made up; the programs and their scores are real (docs/tsp_steps.py)."""
+    def __init__(self):
+        super().__init__()
+        self.p = self.tmp / "short-tours"
+
+    def plan(self, who, name, area, tags, why, change):
+        self.arpp(who, "prereg", name, "--area", area, "--tags", tags, "--hypothesis", why, "--change", change, "--criteria", "the mean gets at least 0.5% shorter")
+
+    def build(self):
+        from tsp_steps import text
+        self.begin("tsp", RESEARCHERS)
+        for step, (who, name, area, tags, why, change) in enumerate(STEPS, 1):
+            self.plan(who, name, area, tags, why, change)
+            (self.p / "work" / who / "solve.py").write_text(text(step))
+            print(self.arpp(who, "eval", name).splitlines()[0])
+            if step == 1:                      # one that doesn't work, tried at the same time
+                self.plan("gina", "gina-random-start", "construction", "start", "a random start leaves the repair more freedom", "start from a shuffled tour")
+                f = self.p / "work" / "gina" / "solve.py"
+                f.write_text(text(1).replace("    pos = [0] * n\n", "    rng.shuffle(tour)\n    pos = [0] * n\n", 1))
+                self.arpp("gina", "eval", "gina-random-start")
+                self.arpp("gina", "reject", "gina-random-start", "longer tours than from the nearest neighbour", "--lesson", "a good start matters while the repair is simple")
+            self.arpp(who, "handoff", name, "--to", "lead", "ready")
+            self.arpp("lead", "accept", name)
+        self.plan("gina", "gina-wider-kicks", "kicks", "kicks", "larger pieces escape more dead ends on the clustered maps", "swap pieces of up to 60 cities")
+        self.windows(RESEARCHERS)
 
 
 ANSI = ["#45475a", "#f38ba8", "#a6da95", "#f5d9a0", "#8aadf4", "#c6a0f6", "#8bd5ca", "#d5d9e6"]
@@ -227,13 +269,17 @@ def picture(text, out, height):
 
 
 SHOTS = {"console": ([], 36), "resources": (["/", "=resources", "Enter"], 20), "usage": (["/", "=usage", "Enter"], 20), "invite": (["/", "=invite", "Enter", "=sam", "Enter"], 22),
-         "decide": (["Enter"], 30), "ledger": (["/", "=ledger", "Enter"], 26)}
+         "decide": (["Enter"], 30), "ledger": (["/", "=ledger", "Enter"], 26), "progress": (["/", "=progress", "Enter"], 35)}
 
 if __name__ == "__main__":
-    sample = Sample()
-    try:
-        sample.build()
-        for name in sys.argv[1:] or SHOTS:
-            print(f"== {name}\n{sample.shot(name, *SHOTS[name])}")
-    finally:
-        sample.close()
+    names = sys.argv[1:] or list(SHOTS)
+    for kind, mine in ((Sample, [n for n in names if n != "progress"]), (Research, [n for n in names if n == "progress"])):
+        if not mine:
+            continue
+        sample = kind()
+        try:
+            sample.build()
+            for name in mine:
+                print(f"== {name}\n{sample.shot(name, *SHOTS[name])}")
+        finally:
+            sample.close()

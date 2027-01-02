@@ -28,7 +28,9 @@ def view(con):
         options = [(("place", n), f"{n} ({res.KINDS[r['kind']]['label']})", state_of(n, r, runs)) for n, r in places.items()]
         options += [(("add", ""), "+ add a place", "this computer, Google Cloud, a cluster, any computer with ssh")]
         if runs:
-            options.append((("runs", ""), "the tests so far", f"{len(runs)}, {sum(x['state'] == 'waiting' for x in runs)} waiting"))
+            count = {w: sum(x["state"] in st for x in runs) for w, st in (("running", ("starting", "running")), ("waiting", ("waiting",)),
+                                                                         ("finished", ("done", "failed", "stopped")))}
+            options.append((("runs", ""), "see all tests", ", ".join(f"{n} {w}" for w, n in count.items() if n)))
         pick = con.dlg.choose("Resources: where may agents run tests?", options, filter_=False,
                               help_="Agents hand in a test, arpp runs it there and brings the results back. They never see your logins.")
         if pick is None or not isinstance(pick, tuple):
